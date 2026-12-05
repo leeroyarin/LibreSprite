@@ -346,7 +346,7 @@ fn union_bounds(a: Rect, b: Rect) -> Result<Rect> {
     })
 }
 
-fn composite_cel(
+pub(super) fn composite_cel(
     mut output: Image,
     source: &Image,
     (x, y): (i32, i32),

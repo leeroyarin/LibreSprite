@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 mod layer_edit;
+mod timeline_edit;
 
 use std::collections::BTreeMap;
 

@@ -207,6 +207,62 @@ impl Document {
         Ok(edit)
     }
 
+    pub fn edit_frame(
+        &mut self,
+        command: crate::commands::frame::FrameCommand,
+    ) -> Result<Option<Edit>> {
+        self.finish();
+        let (edit, selected) = self.session.edit_frame(command)?;
+        if let Some(frame) = selected {
+            self.set_frame(frame);
+        }
+        Ok(edit)
+    }
+
+    /// Moves the cursor without changing history.
+    pub fn go_to_frame(&mut self, destination: crate::commands::frame::FrameDestination) {
+        use crate::commands::frame::FrameDestination::*;
+        let last = last_index(self.sprite().frames().len());
+        let tag_bounds = || {
+            let tags = self.sprite().tags();
+            tags.iter()
+                .filter(|tag| tag.from() <= self.frame && self.frame <= tag.to())
+                .min_by_key(|tag| tag.to() - tag.from())
+                .or_else(|| tags.iter().find(|tag| tag.name() == "Loop"))
+                .map_or((0, last), |tag| (tag.from(), tag.to()))
+        };
+        let next = match destination {
+            Number(frame) => frame,
+            First => 0,
+            Previous => self.frame.checked_sub(1).unwrap_or(last),
+            Next => {
+                if self.frame >= last {
+                    0
+                } else {
+                    self.frame + 1
+                }
+            }
+            Last => last,
+            PreviousInTag => {
+                let (from, to) = tag_bounds();
+                if self.frame <= from || self.frame > to {
+                    to
+                } else {
+                    self.frame - 1
+                }
+            }
+            NextInTag => {
+                let (from, to) = tag_bounds();
+                if self.frame < from || self.frame >= to {
+                    from
+                } else {
+                    self.frame + 1
+                }
+            }
+        };
+        self.set_frame(next);
+    }
+
     pub fn add_frame(&mut self) -> Result<Edit> {
         self.finish();
         let (frame, edit) = self.session.add_frame()?;
