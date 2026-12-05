@@ -74,10 +74,14 @@ impl Project {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
+        self.save_sprite(&self.sprite, path)
+    }
+
+    pub fn save_sprite(&self, sprite: &Sprite, path: &Path) -> Result<()> {
         match extension(path).as_str() {
-            "ase" | "aseprite" => self.save_ase(&self.sprite, path),
-            "anim" => pixly::save(&self.sprite, path),
-            _ => save_frame(&self.sprite, 0, path),
+            "ase" | "aseprite" => self.save_ase(sprite, path),
+            "anim" => pixly::save(sprite, path),
+            _ => save_frame(sprite, 0, path),
         }
     }
 

@@ -299,25 +299,18 @@ impl Editor {
         let result = crate::scripting::run(
             &path,
             doc.path.as_deref(),
-            Some(doc.editor.sprite()),
-            Some(doc.editor.layer()),
-            doc.editor.frame(),
+            Some(&mut doc.editor),
             false,
             Default::default(),
-        )
-        .and_then(|sprite| match sprite {
-            Some(sprite) => Ok(Some(doc.editor.replace_sprite(sprite)?)),
-            None => Ok(None),
-        });
+        );
         match result {
-            Ok(Some(edit)) => {
+            Ok(edit) => {
                 self.repaint_canvas |= edit.is_some();
                 self.status = format!(
                     "Ran {}",
                     path.file_name().unwrap_or_default().to_string_lossy()
                 );
             }
-            Ok(None) => {}
             Err(error) => self.status = error.to_string(),
         }
     }

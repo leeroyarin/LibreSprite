@@ -3,6 +3,7 @@
 use crate::{Result, atlas};
 use pixelee_codecs::{Project, extension};
 use pixelee_core::{Depth, Rect, Sprite};
+use pixelee_editor::Document;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -266,7 +267,7 @@ struct Filters {
 
 struct OpenDocument {
     path: PathBuf,
-    project: Project,
+    editor: Document,
     layers: Vec<Option<u16>>,
     split: bool,
     tag: Option<String>,
@@ -288,14 +289,13 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                 if verbose {
                     eprintln!("Opening {}", path.display());
                 }
-                let mut project =
+                let project =
                     Project::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+                let mut editor = Document::new(project);
                 if filters.all_layers {
-                    for layer in &mut project.sprite.layers {
-                        layer.set_visible(true);
-                    }
+                    editor.session_mut().show_all_layers()?;
                 }
-                let sprite = &project.sprite;
+                let sprite = editor.sprite();
                 if std::mem::take(&mut list_layers) {
                     let visible = sprite.visible_layers(None, false);
                     for (layer, _) in sprite
@@ -335,7 +335,7 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                 };
                 documents.push(OpenDocument {
                     path,
-                    project,
+                    editor,
                     layers,
                     split,
                     tag: filters.tag.clone(),
@@ -343,9 +343,7 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                 });
             }
             Action::Save(path) => {
-                let doc = documents
-                    .last_mut()
-                    .ok_or("open a sprite before --save-as")?;
+                let doc = documents.last().ok_or("open a sprite before --save-as")?;
                 save(doc, &path, crop, options.trim, &options.filename)?;
             }
             Action::Script(path) => {
@@ -359,16 +357,16 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                     return Err("--scale requires a finite positive factor".into());
                 }
                 for entry in &mut documents {
-                    entry.project.sprite.scale(factor)?;
+                    entry.editor.session_mut().scale(factor)?;
                 }
             }
             Action::Shrink(width, height) => {
                 for entry in &mut documents {
-                    let sprite = &mut entry.project.sprite;
+                    let sprite = entry.editor.sprite();
                     let factor = (f64::from(width) / f64::from(sprite.width))
                         .min(f64::from(height) / f64::from(sprite.height));
                     if factor < 1.0 {
-                        sprite.scale(factor)?;
+                        entry.editor.session_mut().scale(factor)?;
                     }
                 }
             }
@@ -404,7 +402,7 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
     if options.enabled() {
         let mut inputs = Vec::new();
         for doc in &documents {
-            let sprite = &doc.project.sprite;
+            let sprite = doc.editor.sprite();
             let tag = doc
                 .tag
                 .as_ref()
@@ -450,26 +448,13 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
 }
 
 fn save(
-    doc: &mut OpenDocument,
+    doc: &OpenDocument,
     path: &Path,
     crop: Option<Rect>,
     trim: bool,
     template: &str,
 ) -> Result<()> {
-    let original = doc.project.sprite.clone();
-    let result = save_copies(doc, path, crop, trim, template, &original);
-    doc.project.sprite = original;
-    result
-}
-
-fn save_copies(
-    doc: &mut OpenDocument,
-    path: &Path,
-    crop: Option<Rect>,
-    trim: bool,
-    template: &str,
-    original: &Sprite,
-) -> Result<()> {
+    let original = doc.editor.sprite();
     let file_type = extension(path);
     let sequence = matches!(
         file_type.as_str(),
@@ -528,9 +513,9 @@ fn save_copies(
             }
         } else {
             let destination = atlas::filename(pattern, path, name, "", "", None, None);
-            doc.project.sprite = copy;
-            doc.project
-                .save(Path::new(&destination))
+            doc.editor
+                .session()
+                .save_copy(&copy, Path::new(&destination))
                 .map_err(|error| format!("{destination}: {error}"))?;
         }
     }
@@ -579,12 +564,10 @@ fn run_script(
     doc: Option<&mut OpenDocument>,
     storage: &BTreeMap<String, String>,
 ) -> Result<()> {
-    let filename = doc.as_ref().map(|doc| doc.path.as_path());
-    let sprite = doc.as_ref().map(|doc| &doc.project.sprite);
-    let result = crate::scripting::run(path, filename, sprite, None, 0, true, storage.clone())?;
-    if let (Some(doc), Some(sprite)) = (doc, result) {
-        doc.project.set_sprite(sprite);
-    }
+    let (filename, editor) = doc.map_or((None, None), |doc| {
+        (Some(doc.path.as_path()), Some(&mut doc.editor))
+    });
+    crate::scripting::run(path, filename, editor, true, storage.clone())?;
     Ok(())
 }
 

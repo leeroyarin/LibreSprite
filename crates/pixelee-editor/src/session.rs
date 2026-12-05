@@ -85,6 +85,11 @@ impl Session {
         Ok(())
     }
 
+    /// Exports a derived sprite while preserving the document and its save state.
+    pub fn save_copy(&self, sprite: &Sprite, path: &Path) -> Result<()> {
+        self.project.save_sprite(sprite, path)
+    }
+
     /// Groups the following edits into one undo step. Does nothing if a gesture is open.
     pub fn begin_gesture(&mut self) {
         if self.gesture.is_none() {
@@ -178,6 +183,24 @@ impl Session {
         })
     }
 
+    pub fn show_all_layers(&mut self) -> Result<Option<Edit>> {
+        self.apply(|sprite| {
+            if sprite.layers.iter().all(|layer| layer.visible()) {
+                return Ok(None);
+            }
+            for layer in &mut sprite.layers {
+                layer.set_visible(true);
+            }
+            Ok(Some(Region::Document))
+        })
+    }
+
+    pub fn scale(&mut self, factor: f64) -> Result<Option<Edit>> {
+        let mut scaled = self.sprite().clone();
+        scaled.scale(factor)?;
+        self.replace_sprite(scaled)
+    }
+
     pub fn set_frame_duration(&mut self, frame: u16, duration: u16) -> Result<Option<Edit>> {
         self.apply(|sprite| {
             if duration == 0 {
@@ -218,7 +241,7 @@ impl Session {
         Ok((index, edit.expect("pasting changes the document")))
     }
 
-    /// Replaces the document with the result of a script run.
+    /// Commits a prepared document as one edit.
     pub fn replace_sprite(&mut self, sprite: Sprite) -> Result<Option<Edit>> {
         self.apply(|current| {
             if *current == sprite {

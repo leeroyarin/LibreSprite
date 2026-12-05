@@ -343,3 +343,22 @@ fn extension_readers_open_zip_and_rar_archives() {
         assert_eq!(std::fs::read(dir.join("7z").join(member)).unwrap(), content);
     }
 }
+
+#[test]
+fn batch_save_without_edits_preserves_the_original_ase_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let source = include_bytes!("../../../data/splash.ase");
+    std::fs::write(dir.join("source.ase"), source).unwrap();
+    let output = studio()
+        .current_dir(dir)
+        .args(["-b", "source.ase", "--save-as", "copy.ase"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read(dir.join("copy.ase")).unwrap(), source);
+}
