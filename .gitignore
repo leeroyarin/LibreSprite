@@ -30,3 +30,6 @@ build
 
 # Generated local code graph
 /graphify-out/
+
+# Migration heartbeat progress notes
+docs/migration/status/.*-progress

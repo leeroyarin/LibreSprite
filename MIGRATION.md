@@ -35,10 +35,31 @@ Use an actual ISO 8601 time with timezone. Each log entry includes the lane, tas
 2026-12-05T17:00:00+05:45 | A1-session | F01 | HEARTBEAT-<GUID> | claim <GUID> | Moving the paste command into Session; fixture next
 ```
 
-- **Every five minutes:** Update the task's last heartbeat and next deadline and append a progress entry while you hold a claim, including during builds, reviews and assistance. Name the work, changed paths or evidence, and exact next step. Break long commands into bounded polls so you can report on time. Check the other logs every heartbeat and before editing a shared path or interface.
+- **Every five minutes:** Your heartbeat helper (below) updates the task's last heartbeat and next deadline and appends a progress entry while you hold a claim, including during builds, reviews and assistance. Keep its progress note naming the work, changed paths or evidence, and the exact next step. Check the other logs whenever you update the note and before editing a shared path or interface.
 - **Requests:** Send a `REQUEST-<GUID>` to the named peer in your log and in the live agent channel when available. Include the task, affected paths or interface, action needed and timing. The recipient appends an `ACK` referencing the request ID by their next heartbeat, with a response, a time to act, or what is blocking them. Record resolution and any write-scope transfer before editing.
 - **Missed deadline:** At five minutes without a heartbeat, the backup or another peer logs `OVERDUE-<GUID>` and pings the owner. A returning owner who still holds the claim posts `MISSED-HEARTBEAT-<GUID>` immediately with the actual timestamp, missed deadline, reason, progress and next step, then updates the card. Each late event has its own ID.
 - **Takeover:** If five more minutes pass after the missed deadline without a fresh heartbeat or release, a peer may interrupt or self-claim. Recheck the card and the owner’s log under the lock. Confirm any prior writer running outside the lock has stopped or released the scope. While that is unconfirmed, log `Assistance required` and support the task read-only. Once safe, rotate the claim ID and record `TAKEOVER-<GUID>` with the previous owner, checkpoint, new owner and next heartbeat. A peer offering the task to a third agent asks them to acknowledge and claim it. A returning owner rechecks the claim before writing and sends remaining context to the new owner.
+
+### Heartbeat helper
+
+Run a separate heartbeat helper for every claim, so heartbeats stay on time while you are busy with a long build, test run or edit. The helper is [heartbeat.ps1](docs/migration/heartbeat.ps1). It is a background script, not an AI agent, so it uses no tokens.
+
+1. **Start it** right after your `CLAIM`, as a background process in the shared checkout:
+
+   ```sh
+   powershell -NoProfile -ExecutionPolicy Bypass -File docs/migration/heartbeat.ps1 -Lane A1 -Session <session> -Task F01 -ClaimId <claim GUID>
+   ```
+
+   - In Claude Code, run it as a background command.
+   - In Codex and other tools, use their background-process feature.
+   - Use `pwsh` in place of `powershell` on Linux and macOS.
+   - Use a subagent only if a tool cannot run background processes, and give it the same job as the script.
+2. **Keep the progress note current.** The helper cannot see your work, so you tell it. Overwrite `docs/migration/status/.A1-progress` (with your lane) with one line naming the current work, changed paths or evidence, and the next step. Do this whenever you start a step, and at least every 10 minutes. Git ignores this file, and no lock is needed for it.
+3. **What the helper writes.** Every 5 minutes it takes the shared lock, appends a `HEARTBEAT-<GUID>` entry with your claim ID and the note, and moves the task record's last heartbeat and next deadline.
+4. **A stale note.** If the note is more than 15 minutes old, the helper appends `STALLED-<GUID>` instead and leaves the deadline alone. The deadline then passes and the missed-deadline and takeover rules above apply. A helper left running by a stuck or ended session therefore cannot keep a task alive.
+5. **Stopping it.** The helper exits by itself when the record's claim ID changes or its status leaves `Taken` or `Assistance required`, for example on `Done`, `Carryover needed` or a takeover. Write `STOP` in the note to end it sooner.
+
+You still write every other entry yourself: `CLAIM`, `REQUEST`, `ACK`, `MISSED-HEARTBEAT`, `TAKEOVER`, `CARRYOVER` and `DONE`. Append to your log under the lock with a shell command such as `Add-Content -Encoding utf8`, and never rewrite the log with an editor, because the helper appends to the same file. If your log has no helper entry for more than 5 minutes, the helper has died: post `MISSED-HEARTBEAT-<GUID>` and restart it.
 
 ## 4. One shared checkout
 
