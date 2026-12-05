@@ -1,0 +1,642 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+use super::brush::{paint, stamp};
+use crate::{Command, Modifiers, Point, Tool, ToolContext};
+use pixelee_core::brush::{curve, ellipse, ellipse_fill, line, polygon, rectangle};
+use pixelee_core::{Brush as Shape, Freehand, FreehandAlgorithm};
+use std::f64::consts::PI;
+
+fn at(point: Point) -> (i32, i32) {
+    (i32::from(point.0), i32::from(point.1))
+}
+
+/// Brush centers that join `points` with lines and close the outline, like
+/// LibreSprite's filled line intertwiner. With `fill` and at least three
+/// points, the interior is filled with the polygon rule.
+fn lines(points: &[(i32, i32)], fill: bool) -> Vec<(i32, i32)> {
+    let mut centers = Vec::new();
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+        return centers;
+    };
+    if points.len() == 1 {
+        centers.push(first);
+    }
+    for pair in points.windows(2) {
+        line(pair[0].0, pair[0].1, pair[1].0, pair[1].1, |x, y| {
+            centers.push((x, y))
+        });
+    }
+    line(first.0, first.1, last.0, last.1, |x, y| {
+        centers.push((x, y))
+    });
+    if fill && points.len() >= 3 {
+        polygon(points, |x1, y, x2| {
+            line(x1, y, x2, y, |x, y| centers.push((x, y)))
+        });
+    }
+    centers
+}
+
+/// The pixels a shape tool painted in its last step. LibreSprite redraws
+/// these tools from the gesture start on every step, so each step puts them
+/// back before it paints again.
+#[derive(Default)]
+struct Preview {
+    painted: Vec<Point>,
+}
+
+impl Preview {
+    fn redraw(
+        &mut self,
+        context: &ToolContext,
+        shape: &Shape,
+        centers: &[(i32, i32)],
+    ) -> Vec<Command> {
+        let points = stamp(context.sprite, shape, centers);
+        let mut commands = Vec::new();
+        let painted = std::mem::replace(&mut self.painted, points.clone());
+        if !painted.is_empty() {
+            commands.push(Command::Restore(painted));
+        }
+        commands.extend(paint(points, context.color));
+        commands
+    }
+
+    fn clear(&mut self) {
+        self.painted.clear();
+    }
+}
+
+/// Sprays brush stamps at random spots around the pointer, like LibreSprite's
+/// spray tool.
+pub struct Spray {
+    shape: Shape,
+    width: u16,
+    speed: u16,
+    remainder: f32,
+    seed: u32,
+    last: Option<(i32, i32)>,
+}
+
+impl Default for Spray {
+    /// LibreSprite's defaults: a one-pixel brush, width 16 and speed 32.
+    fn default() -> Self {
+        Self {
+            shape: Shape::default(),
+            width: 16,
+            speed: 32,
+            remainder: 0.0,
+            seed: 0x2545_f491,
+            last: None,
+        }
+    }
+}
+
+impl Spray {
+    pub fn shape(&self) -> &Shape {
+        &self.shape
+    }
+
+    pub fn set_shape(&mut self, shape: Shape) {
+        self.shape = shape;
+    }
+
+    /// The spray radius in pixels.
+    pub fn width(&self) -> u16 {
+        self.width
+    }
+
+    pub fn set_width(&mut self, width: u16) {
+        self.width = width;
+    }
+
+    /// Stamps per sample in percent of the sprayed area.
+    pub fn speed(&self) -> u16 {
+        self.speed
+    }
+
+    pub fn set_speed(&mut self, speed: u16) {
+        self.speed = speed;
+    }
+
+    /// Starts the random sequence again, so sprays repeat.
+    pub fn set_seed(&mut self, seed: u32) {
+        self.seed = seed.max(1);
+    }
+
+    /// A number from 0 to 32767, like `rand()` on Windows.
+    fn random(&mut self) -> i32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        (self.seed & 0x7fff) as i32
+    }
+
+    /// The stamp centers for one spray at `(x, y)`.
+    fn spray(&mut self, (x, y): (i32, i32), centers: &mut Vec<(i32, i32)>) {
+        let width = f32::from(self.width);
+        let count = width * width / 4.0 * f32::from(self.speed) / 100.0 + self.remainder;
+        let whole = count as i32;
+        self.remainder = count - whole as f32;
+        for _ in 0..whole {
+            // A binary angle of 256 steps and a radius up to the width, as in LibreSprite.
+            let angle = f64::from(self.random() * 255 / 0x7fff) * PI / 128.0;
+            let radius = f64::from(self.random() * i32::from(self.width) / 0x7fff);
+            let u = (radius * angle.cos() + 0.5).floor() as i32;
+            let v = (radius * angle.sin() + 0.5).floor() as i32;
+            centers.push((x + u, y + v));
+        }
+    }
+}
+
+impl Tool for Spray {
+    fn id(&self) -> &'static str {
+        "spray"
+    }
+
+    fn label(&self) -> &'static str {
+        "Spray"
+    }
+
+    /// LibreSprite uses Shift+B, which a one-character key cannot express.
+    fn key(&self) -> char {
+        'b'
+    }
+
+    fn edits(&self) -> bool {
+        true
+    }
+
+    fn press(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+        let mut centers = Vec::new();
+        self.remainder = 0.0;
+        self.last = Some(at(point));
+        self.spray(at(point), &mut centers);
+        paint(stamp(context.sprite, &self.shape, &centers), context.color)
+    }
+
+    fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+        // Each step sprays the previous and the current sample, as LibreSprite does.
+        let mut centers = Vec::new();
+        if let Some(previous) = self.last.replace(at(point)) {
+            self.spray(previous, &mut centers);
+        }
+        self.spray(at(point), &mut centers);
+        paint(stamp(context.sprite, &self.shape, &centers), context.color)
+    }
+
+    fn release(&mut self, _context: &ToolContext, _point: Point) -> Vec<Command> {
+        self.last = None;
+        Vec::new()
+    }
+}
+
+/// Draws a freehand outline and fills it when the button is released, like
+/// LibreSprite's contour tool.
+pub struct Contour {
+    shape: Shape,
+    algorithm: FreehandAlgorithm,
+    stroke: Freehand,
+    samples: Vec<(i32, i32)>,
+}
+
+impl Default for Contour {
+    fn default() -> Self {
+        Self {
+            shape: Shape::default(),
+            algorithm: FreehandAlgorithm::Regular,
+            stroke: Freehand::new(FreehandAlgorithm::Regular, 1),
+            samples: Vec::new(),
+        }
+    }
+}
+
+impl Contour {
+    pub fn shape(&self) -> &Shape {
+        &self.shape
+    }
+
+    pub fn set_shape(&mut self, shape: Shape) {
+        self.shape = shape;
+    }
+
+    pub fn algorithm(&self) -> FreehandAlgorithm {
+        self.algorithm
+    }
+
+    /// Pixel-perfect outlines are drawn as regular lines.
+    pub fn set_algorithm(&mut self, algorithm: FreehandAlgorithm) {
+        self.algorithm = match algorithm {
+            FreehandAlgorithm::PixelPerfect => FreehandAlgorithm::Regular,
+            algorithm => algorithm,
+        };
+    }
+
+    /// The outline and interior of the whole stroke, as the final step of
+    /// LibreSprite's filled freehand tools draws them.
+    fn fill(&self) -> Vec<(i32, i32)> {
+        if self.algorithm == FreehandAlgorithm::Dots {
+            return self.samples.clone();
+        }
+        lines(&self.samples, true)
+    }
+}
+
+impl Tool for Contour {
+    fn id(&self) -> &'static str {
+        "contour"
+    }
+
+    fn label(&self) -> &'static str {
+        "Contour"
+    }
+
+    fn key(&self) -> char {
+        'd'
+    }
+
+    fn edits(&self) -> bool {
+        true
+    }
+
+    fn press(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+        let (x, y) = at(point);
+        self.stroke = Freehand::new(self.algorithm, self.shape.size());
+        self.samples = vec![(x, y)];
+        let centers = self.stroke.press(x, y);
+        paint(stamp(context.sprite, &self.shape, &centers), context.color)
+    }
+
+    fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+        let (x, y) = at(point);
+        self.samples.push((x, y));
+        let centers = self.stroke.movement(x, y);
+        paint(stamp(context.sprite, &self.shape, &centers), context.color)
+    }
+
+    fn release(&mut self, context: &ToolContext, _point: Point) -> Vec<Command> {
+        let centers = self.fill();
+        self.samples.clear();
+        paint(stamp(context.sprite, &self.shape, &centers), context.color)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outline {
+    Line,
+    Rectangle,
+    Ellipse,
+}
+
+/// The line, rectangle and ellipse tools. They draw between the press point
+/// and the pointer, and redraw on every move.
+pub struct ShapeTool {
+    outline: Outline,
+    always_filled: bool,
+    filled: bool,
+    preview_filled: bool,
+    shape: Shape,
+    first: (i32, i32),
+    stroke: [(i32, i32); 2],
+    preview: Preview,
+}
+
+impl ShapeTool {
+    fn new(outline: Outline, always_filled: bool) -> Self {
+        Self {
+            outline,
+            always_filled,
+            filled: false,
+            preview_filled: false,
+            shape: Shape::default(),
+            first: (0, 0),
+            stroke: [(0, 0); 2],
+            preview: Preview::default(),
+        }
+    }
+
+    pub fn line() -> Self {
+        Self::new(Outline::Line, false)
+    }
+
+    pub fn rectangle() -> Self {
+        Self::new(Outline::Rectangle, false)
+    }
+
+    pub fn filled_rectangle() -> Self {
+        Self::new(Outline::Rectangle, true)
+    }
+
+    pub fn ellipse() -> Self {
+        Self::new(Outline::Ellipse, false)
+    }
+
+    pub fn filled_ellipse() -> Self {
+        Self::new(Outline::Ellipse, true)
+    }
+
+    pub fn shape(&self) -> &Shape {
+        &self.shape
+    }
+
+    pub fn set_shape(&mut self, shape: Shape) {
+        self.shape = shape;
+    }
+
+    /// Whether the release fills the shape. Lines are never filled, and the
+    /// filled tools always are.
+    pub fn filled(&self) -> bool {
+        self.outline != Outline::Line && (self.always_filled || self.filled)
+    }
+
+    pub fn set_filled(&mut self, filled: bool) {
+        self.filled = filled;
+    }
+
+    /// Whether filled shapes are also filled while dragging, instead of only
+    /// outlined.
+    pub fn preview_filled(&self) -> bool {
+        self.preview_filled
+    }
+
+    pub fn set_preview_filled(&mut self, preview_filled: bool) {
+        self.preview_filled = preview_filled;
+    }
+
+    /// Moves the second point to `(x, y)` and applies the modifiers, like
+    /// LibreSprite's two-point controller.
+    fn movement(&mut self, (x, y): (i32, i32), modifiers: Modifiers) {
+        let first = self.first;
+        let mut end = (x, y);
+        if modifiers.square_aspect {
+            let (dx, dy) = (x - first.0, y - first.1);
+            let (sx, sy) = (sign(dx), sign(dy));
+            let min = dx.abs().min(dy.abs());
+            let max = dx.abs().max(dy.abs());
+            end = if self.outline == Outline::Line {
+                let angle = (f64::from(-dy) / f64::from(dx)).atan().to_degrees().abs();
+                if angle < 18.0 {
+                    (x, first.1)
+                } else if angle < 36.0 {
+                    (first.0 + sx * max, first.1 + sy * max / 2)
+                } else if angle < 54.0 {
+                    (first.0 + sx * min, first.1 + sy * min)
+                } else if angle < 72.0 {
+                    (first.0 + sx * max / 2, first.1 + sy * max)
+                } else {
+                    (first.0, y)
+                }
+            } else {
+                (first.0 + sx * min, first.1 + sy * min)
+            };
+        }
+        self.stroke = [first, end];
+        if modifiers.from_center {
+            let (rx, ry) = (end.0 - first.0, end.1 - first.1);
+            self.stroke = [(first.0 - rx, first.1 - ry), (first.0 + rx, first.1 + ry)];
+        }
+    }
+
+    /// The brush centers for the current stroke, outlined or filled.
+    fn centers(&self, fill: bool) -> Vec<(i32, i32)> {
+        let [(x1, y1), (x2, y2)] = self.stroke;
+        let mut centers = Vec::new();
+        let mut hline = |x1, y, x2| line(x1, y, x2, y, |x, y| centers.push((x, y)));
+        match (self.outline, fill) {
+            (Outline::Line, _) => line(x1, y1, x2, y2, |x, y| centers.push((x, y))),
+            (Outline::Rectangle, fill) => {
+                rectangle((x1, y1), (x2, y2), fill, |x, y| centers.push((x, y)))
+            }
+            (Outline::Ellipse, false) => {
+                ellipse(x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2), |x, y| {
+                    centers.push((x, y))
+                })
+            }
+            (Outline::Ellipse, true) => {
+                ellipse_fill(x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2), &mut hline)
+            }
+        }
+        centers
+    }
+
+    fn step(&mut self, context: &ToolContext, last: bool) -> Vec<Command> {
+        let fill = self.filled() && (last || self.preview_filled);
+        let centers = self.centers(fill);
+        self.preview.redraw(context, &self.shape, &centers)
+    }
+}
+
+/// LibreSprite's `SGN`, which counts zero as positive.
+fn sign(value: i32) -> i32 {
+    if value >= 0 { 1 } else { -1 }
+}
+
+impl Tool for ShapeTool {
+    fn id(&self) -> &'static str {
+        match (self.outline, self.always_filled) {
+            (Outline::Line, _) => "line",
+            (Outline::Rectangle, false) => "rectangle",
+            (Outline::Rectangle, true) => "filled_rectangle",
+            (Outline::Ellipse, false) => "ellipse",
+            (Outline::Ellipse, true) => "filled_ellipse",
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match (self.outline, self.always_filled) {
+            (Outline::Line, _) => "Line",
+            (Outline::Rectangle, false) => "Rectangle",
+            (Outline::Rectangle, true) => "Filled Rectangle",
+            (Outline::Ellipse, false) => "Ellipse",
+            (Outline::Ellipse, true) => "Filled Ellipse",
+        }
+    }
+
+    /// LibreSprite uses Shift+U for the ellipses, which a one-character key
+    /// cannot express.
+    fn key(&self) -> char {
+        match self.outline {
+            Outline::Line => 'l',
+            Outline::Rectangle | Outline::Ellipse => 'u',
+        }
+    }
+
+    fn edits(&self) -> bool {
+        true
+    }
+
+    fn press(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+        self.preview.clear();
+        self.first = at(point);
+        self.stroke = [self.first; 2];
+        self.step(context, false)
+    }
+
+    fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+        self.movement(at(point), context.modifiers);
+        self.step(context, false)
+    }
+
+    fn release(&mut self, context: &ToolContext, _point: Point) -> Vec<Command> {
+        let commands = if self.filled() {
+            self.step(context, true)
+        } else {
+            Vec::new()
+        };
+        self.preview.clear();
+        commands
+    }
+}
+
+/// Draws a curve over three clicks, like LibreSprite's curve tool: the first
+/// drag sets the ends, and the next two clicks set the control points.
+#[derive(Default)]
+pub struct Curve {
+    shape: Shape,
+    stroke: [(i32, i32); 4],
+    clicks: u8,
+    preview: Preview,
+}
+
+impl Curve {
+    pub fn shape(&self) -> &Shape {
+        &self.shape
+    }
+
+    pub fn set_shape(&mut self, shape: Shape) {
+        self.shape = shape;
+    }
+
+    fn step(&mut self, context: &ToolContext) -> Vec<Command> {
+        let mut centers = Vec::new();
+        curve(&self.stroke, |x, y| centers.push((x, y)));
+        self.preview.redraw(context, &self.shape, &centers)
+    }
+}
+
+impl Tool for Curve {
+    fn id(&self) -> &'static str {
+        "curve"
+    }
+
+    fn label(&self) -> &'static str {
+        "Curve"
+    }
+
+    /// LibreSprite uses Shift+L, which a one-character key cannot express.
+    fn key(&self) -> char {
+        'l'
+    }
+
+    fn edits(&self) -> bool {
+        true
+    }
+
+    fn press(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+        if context.continues {
+            self.clicks += 1;
+        } else {
+            self.preview.clear();
+            self.stroke = [at(point); 4];
+            self.clicks = 0;
+        }
+        self.step(context)
+    }
+
+    fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+        let point = at(point);
+        match self.clicks {
+            0 => self.stroke[1..].fill(point),
+            1 | 2 => self.stroke[1..3].fill(point),
+            3 => self.stroke[2] = point,
+            _ => {}
+        }
+        self.step(context)
+    }
+
+    fn release(&mut self, _context: &ToolContext, _point: Point) -> Vec<Command> {
+        self.clicks += 1;
+        if !self.holds_gesture() {
+            self.preview.clear();
+        }
+        Vec::new()
+    }
+
+    fn holds_gesture(&self) -> bool {
+        self.clicks < 4
+    }
+}
+
+/// Draws a filled polygon, like LibreSprite's polygon tool. Each drag adds a
+/// corner, and a click without moving finishes the shape.
+#[derive(Default)]
+pub struct Polygon {
+    shape: Shape,
+    points: Vec<(i32, i32)>,
+    open: bool,
+    preview: Preview,
+}
+
+impl Polygon {
+    pub fn shape(&self) -> &Shape {
+        &self.shape
+    }
+
+    pub fn set_shape(&mut self, shape: Shape) {
+        self.shape = shape;
+    }
+}
+
+impl Tool for Polygon {
+    fn id(&self) -> &'static str {
+        "polygon"
+    }
+
+    fn label(&self) -> &'static str {
+        "Polygon"
+    }
+
+    /// LibreSprite uses Shift+D, which a one-character key cannot express.
+    fn key(&self) -> char {
+        'd'
+    }
+
+    fn edits(&self) -> bool {
+        true
+    }
+
+    fn press(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+        if !context.continues {
+            self.preview.clear();
+            self.points.clear();
+        }
+        self.points.extend([at(point); 2]);
+        let centers = lines(&self.points, false);
+        self.preview.redraw(context, &self.shape, &centers)
+    }
+
+    fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+        if let Some(last) = self.points.last_mut() {
+            *last = at(point);
+        }
+        let centers = lines(&self.points, false);
+        self.preview.redraw(context, &self.shape, &centers)
+    }
+
+    fn release(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+        let point = at(point);
+        self.open = !self.points.ends_with(&[point, point]);
+        if self.open {
+            return Vec::new();
+        }
+        let centers = lines(&self.points, true);
+        let commands = self.preview.redraw(context, &self.shape, &centers);
+        self.preview.clear();
+        self.points.clear();
+        commands
+    }
+
+    fn holds_gesture(&self) -> bool {
+        self.open
+    }
+}

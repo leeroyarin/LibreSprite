@@ -11,6 +11,18 @@ pub struct ToolContext<'a> {
     pub color: Rgba,
     /// Optional composited RGBA pixels for the current frame.
     pub rendered: Option<&'a Image>,
+    pub modifiers: Modifiers,
+    /// Whether this press continues a gesture held open between clicks.
+    pub continues: bool,
+}
+
+/// Keys held during a gesture that change how shape tools draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    /// Keeps a square aspect, or snaps lines to 45 degree steps (Shift).
+    pub square_aspect: bool,
+    /// Draws from the press point as the center (Ctrl).
+    pub from_center: bool,
 }
 
 /// A change that a tool asks the document to make.
@@ -18,6 +30,9 @@ pub struct ToolContext<'a> {
 pub enum Command {
     /// Paints canvas points on the current cel. Points outside the selection are skipped.
     Paint { points: Vec<Point>, color: Rgba },
+    /// Puts canvas points of the current cel back to how they were when the
+    /// gesture began, so a tool can redraw its preview.
+    Restore(Vec<Point>),
     /// Replaces the selection.
     Select(Option<Rect>),
     /// Reports a color for the frontend to make current.
@@ -39,5 +54,11 @@ pub trait Tool {
     fn drag(&mut self, context: &ToolContext, at: Point) -> Vec<Command>;
     fn release(&mut self, _context: &ToolContext, _at: Point) -> Vec<Command> {
         Vec::new()
+    }
+    /// Whether the gesture stays open after the release, for tools that take
+    /// several clicks. Pointer moves then go to `drag` and the next press
+    /// continues the same undo step.
+    fn holds_gesture(&self) -> bool {
+        false
     }
 }

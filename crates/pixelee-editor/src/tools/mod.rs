@@ -3,12 +3,16 @@
 //! Built-in tools. Add a tool by writing a `Tool` and listing it in `all`.
 
 mod brush;
+mod fill;
 mod picker;
 mod select;
+mod shapes;
 
 pub use brush::Brush;
+pub use fill::{FillReference, PaintBucket};
 pub use picker::{Picker, sample};
 pub use select::RectangleSelect;
+pub use shapes::{Contour, Curve, Polygon, ShapeTool, Spray};
 
 use crate::Tool;
 
@@ -19,5 +23,15 @@ pub fn all() -> Vec<Box<dyn Tool>> {
         Box::new(Brush::eraser()),
         Box::new(Picker),
         Box::new(RectangleSelect::default()),
+        Box::new(PaintBucket::default()),
+        Box::new(Spray::default()),
+        Box::new(Contour::default()),
+        Box::new(ShapeTool::line()),
+        Box::new(Curve::default()),
+        Box::new(ShapeTool::rectangle()),
+        Box::new(ShapeTool::filled_rectangle()),
+        Box::new(ShapeTool::ellipse()),
+        Box::new(ShapeTool::filled_ellipse()),
+        Box::new(Polygon::default()),
     ]
 }

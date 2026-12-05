@@ -378,6 +378,205 @@ pub fn polygon(points: &[(i32, i32)], mut hline: impl FnMut(i32, i32, i32)) {
     }
 }
 
+/// Visits the outline pixels of an ellipse inside the rectangle between two
+/// corners, as Allegro's `do_ellipse` with LibreSprite's even-diameter
+/// adjustment does. Pixels may repeat.
+pub fn ellipse(x1: i32, y1: i32, x2: i32, y2: i32, mut pixel: impl FnMut(i32, i32)) {
+    let mx = (x1 + x2) / 2;
+    let mx2 = (x1 + x2 + 1) / 2;
+    let my = (y1 + y2) / 2;
+    let my2 = (y1 + y2 + 1) / 2;
+    let mut rx = (x1 - x2).abs();
+    let mut ry = (y1 - y2).abs();
+
+    if rx == 1 {
+        line(x2, y1, x2, y2, &mut pixel);
+        rx -= 1;
+    }
+    if rx == 0 {
+        line(x1, y1, x1, y2, &mut pixel);
+        return;
+    }
+    if ry == 1 {
+        line(x1, y2, x2, y2, &mut pixel);
+        ry -= 1;
+    }
+    if ry == 0 {
+        line(x1, y1, x2, y1, &mut pixel);
+        return;
+    }
+
+    rx /= 2;
+    ry /= 2;
+
+    pixel(mx, my2 + ry);
+    pixel(mx, my - ry);
+    pixel(mx2 + rx, my);
+    pixel(mx - rx, my);
+    if mx != mx2 {
+        pixel(mx2, my2 + ry);
+        pixel(mx2, my - ry);
+    }
+    if my != my2 {
+        pixel(mx2 + rx, my2);
+        pixel(mx - rx, my2);
+    }
+
+    let xx = rx * rx;
+    let yy = ry * ry;
+
+    let mut x = 0;
+    let mut y = ry;
+    let mut xa = 0;
+    let mut ya = xx * 2 * ry;
+    let mut err = xx / 4 - xx * ry;
+    loop {
+        err += xa + yy;
+        if err >= 0 {
+            ya -= xx * 2;
+            err -= ya;
+            y -= 1;
+        }
+        xa += yy * 2;
+        x += 1;
+        if xa >= ya {
+            break;
+        }
+        pixel(mx2 + x, my - y);
+        pixel(mx - x, my - y);
+        pixel(mx2 + x, my2 + y);
+        pixel(mx - x, my2 + y);
+    }
+    // Thin ellipses can skip pixels because the steps above are one pixel each.
+    if y == 0 {
+        while x < rx {
+            pixel(mx2 + x, my - 1);
+            pixel(mx2 + x, my2 + 1);
+            pixel(mx - x, my - 1);
+            pixel(mx - x, my2 + 1);
+            x += 1;
+        }
+    }
+
+    let mut x = rx;
+    let mut y = 0;
+    let mut xa = yy * 2 * rx;
+    let mut ya = 0;
+    let mut err = yy / 4 - yy * rx;
+    loop {
+        err += ya + xx;
+        if err >= 0 {
+            xa -= yy * 2;
+            err -= xa;
+            x -= 1;
+        }
+        ya += xx * 2;
+        y += 1;
+        if ya > xa {
+            break;
+        }
+        pixel(mx2 + x, my - y);
+        pixel(mx - x, my - y);
+        pixel(mx2 + x, my2 + y);
+        pixel(mx - x, my2 + y);
+    }
+    if x == 0 {
+        while y < ry {
+            pixel(mx - 1, my - y);
+            pixel(mx2 + 1, my - y);
+            pixel(mx - 1, my2 + y);
+            pixel(mx2 + 1, my2 + y);
+            y += 1;
+        }
+    }
+}
+
+/// Approximates a cubic Bezier curve with line segments, calling
+/// `segment(x1, y1, x2, y2)` for each, as Allegro's `calc_spline` does.
+pub fn spline(points: [(i32, i32); 4], mut segment: impl FnMut(i32, i32, i32, i32)) {
+    let [p0, p1, p2, p3] = points.map(|(x, y)| (f64::from(x), f64::from(y)));
+    let distance = |a: (f64, f64), b: (f64, f64)| {
+        let (dx, dy) = (a.0 - b.0, a.1 - b.1);
+        (dx * dx + dy * dy).sqrt()
+    };
+    let count = ((distance(p1, p0) + distance(p2, p1) + distance(p3, p2)).sqrt() * 1.2) as i32;
+    let count = count.clamp(4, 64);
+
+    let dt = 1.0 / f64::from(count - 1);
+    let dt2 = dt * dt;
+    let dt3 = dt2 * dt;
+    let xdt2 = dt2 * (3.0 * (p2.0 - 2.0 * p1.0 + p0.0));
+    let ydt2 = dt2 * (3.0 * (p2.1 - 2.0 * p1.1 + p0.1));
+    let xdt3 = dt3 * (p3.0 + 3.0 * (-p2.0 + p1.0) - p0.0);
+    let ydt3 = dt3 * (p3.1 + 3.0 * (-p2.1 + p1.1) - p0.1);
+
+    let dddx = 6.0 * xdt3;
+    let dddy = 6.0 * ydt3;
+    let mut ddx = -6.0 * xdt3 + 2.0 * xdt2;
+    let mut ddy = -6.0 * ydt3 + 2.0 * ydt2;
+    let mut dx = xdt3 - xdt2 + 3.0 * dt * (p1.0 - p0.0);
+    let mut dy = ydt3 - ydt2 + dt * 3.0 * (p1.1 - p0.1);
+    let (mut out_x, mut out_y) = (p0.0 as i32, p0.1 as i32);
+    let mut x = p0.0 + 0.5;
+    let mut y = p0.1 + 0.5;
+    for _ in 1..count {
+        ddx += dddx;
+        ddy += dddy;
+        dx += ddx;
+        dy += ddy;
+        x += dx;
+        y += dy;
+        let (next_x, next_y) = (x as i32, y as i32);
+        segment(out_x, out_y, next_x, next_y);
+        (out_x, out_y) = (next_x, next_y);
+    }
+}
+
+/// Visits the brush centers of a rectangle between two corners, as
+/// LibreSprite's rectangle tools do. Pixels may repeat.
+pub fn rectangle(
+    (x1, y1): (i32, i32),
+    (x2, y2): (i32, i32),
+    filled: bool,
+    mut pixel: impl FnMut(i32, i32),
+) {
+    let (x1, x2) = (x1.min(x2), x1.max(x2));
+    let (y1, y2) = (y1.min(y2), y1.max(y2));
+    if filled {
+        for y in y1..=y2 {
+            line(x1, y, x2, y, &mut pixel);
+        }
+        return;
+    }
+    line(x1, y1, x2, y1, &mut pixel);
+    line(x1, y2, x2, y2, &mut pixel);
+    for y in y1..=y2 {
+        pixel(x1, y);
+        pixel(x2, y);
+    }
+}
+
+/// Visits the brush centers of LibreSprite's curve tool for its control
+/// points: a point, a line, or one Bezier curve for each group of four.
+pub fn curve(points: &[(i32, i32)], mut pixel: impl FnMut(i32, i32)) {
+    for group in points.chunks(4) {
+        let controls = match *group {
+            [(x, y)] => {
+                pixel(x, y);
+                continue;
+            }
+            [a, b] => {
+                line(a.0, a.1, b.0, b.1, &mut pixel);
+                continue;
+            }
+            [a, b, c] => [a, b, b, c],
+            [a, b, c, d] => [a, b, c, d],
+            _ => continue,
+        };
+        spline(controls, |x1, y1, x2, y2| line(x1, y1, x2, y2, &mut pixel));
+    }
+}
+
 /// How a freehand tool joins pointer samples.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FreehandAlgorithm {

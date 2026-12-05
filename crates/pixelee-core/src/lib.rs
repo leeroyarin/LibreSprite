@@ -4,6 +4,7 @@
 
 mod blend;
 pub mod brush;
+pub mod floodfill;
 mod image;
 mod model;
 mod render;

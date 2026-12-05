@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+use super::brush::{Area, paint};
+use crate::{Command, Point, Tool, ToolContext};
+use pixelee_core::floodfill::{flood_fill, pixels_match};
+use pixelee_core::{Depth, Image, Sprite};
+
+/// Which pixels the paint bucket compares.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FillReference {
+    /// The current cel, with transparent pixels outside it.
+    #[default]
+    ActiveLayer,
+    /// The composited frame.
+    AllLayers,
+}
+
+/// Fills the area around the pressed pixel with the current color.
+pub struct PaintBucket {
+    tolerance: u8,
+    contiguous: bool,
+    reference: FillReference,
+}
+
+impl Default for PaintBucket {
+    /// LibreSprite's defaults: tolerance 0, contiguous, active layer.
+    fn default() -> Self {
+        Self {
+            tolerance: 0,
+            contiguous: true,
+            reference: FillReference::ActiveLayer,
+        }
+    }
+}
+
+impl PaintBucket {
+    pub fn tolerance(&self) -> u8 {
+        self.tolerance
+    }
+
+    pub fn set_tolerance(&mut self, tolerance: u8) {
+        self.tolerance = tolerance;
+    }
+
+    pub fn contiguous(&self) -> bool {
+        self.contiguous
+    }
+
+    pub fn set_contiguous(&mut self, contiguous: bool) {
+        self.contiguous = contiguous;
+    }
+
+    pub fn reference(&self) -> FillReference {
+        self.reference
+    }
+
+    pub fn set_reference(&mut self, reference: FillReference) {
+        self.reference = reference;
+    }
+}
+
+/// Native pixels of the fill reference in canvas coordinates.
+enum Source<'a> {
+    Layer {
+        image: Option<(&'a Image, i32, i32)>,
+        transparent: Vec<u8>,
+    },
+    Frame(Image),
+    Rendered(&'a Image),
+}
+
+fn from(image: &Image, x: i32, y: i32) -> Option<&[u8]> {
+    image.pixel(u16::try_from(x).ok()?, u16::try_from(y).ok()?)
+}
+
+impl Source<'_> {
+    fn depth(&self, sprite: &Sprite) -> Depth {
+        match self {
+            Source::Layer { .. } => sprite.depth,
+            Source::Frame(_) | Source::Rendered(_) => Depth::Rgba,
+        }
+    }
+
+    fn pixel(&self, x: i32, y: i32) -> &[u8] {
+        match self {
+            Source::Layer { image, transparent } => image
+                .and_then(|(image, left, top)| from(image, x - left, y - top))
+                .unwrap_or(transparent),
+            Source::Frame(image) => from(image, x, y).unwrap_or(&[0; 4]),
+            Source::Rendered(image) => from(image, x, y).unwrap_or(&[0; 4]),
+        }
+    }
+}
+
+fn source<'a>(context: &ToolContext<'a>, reference: FillReference) -> Option<Source<'a>> {
+    let sprite = context.sprite;
+    match reference {
+        FillReference::AllLayers => Some(match context.rendered {
+            Some(image) => Source::Rendered(image),
+            None => Source::Frame(sprite.render(context.frame, None, false).ok()?),
+        }),
+        FillReference::ActiveLayer => {
+            let layer = context.layer?;
+            let image = sprite.image(context.frame, layer).and_then(|image| {
+                let cel = sprite.cel(context.frame, layer)?;
+                Some((image, i32::from(cel.x), i32::from(cel.y)))
+            });
+            let transparent = match sprite.depth {
+                Depth::Rgba => vec![0; 4],
+                Depth::Grayscale => vec![0; 2],
+                Depth::Indexed => vec![sprite.transparent],
+            };
+            Some(Source::Layer { image, transparent })
+        }
+    }
+}
+
+impl Tool for PaintBucket {
+    fn id(&self) -> &'static str {
+        "paint_bucket"
+    }
+
+    fn label(&self) -> &'static str {
+        "Paint Bucket"
+    }
+
+    fn key(&self) -> char {
+        'g'
+    }
+
+    fn edits(&self) -> bool {
+        true
+    }
+
+    fn press(&mut self, context: &ToolContext, at: Point) -> Vec<Command> {
+        let sprite = context.sprite;
+        let Some(source) = source(context, self.reference) else {
+            return Vec::new();
+        };
+        let Some(mut area) = Area::new(
+            sprite,
+            0,
+            0,
+            i32::from(sprite.width) - 1,
+            i32::from(sprite.height) - 1,
+        ) else {
+            return Vec::new();
+        };
+        let depth = source.depth(sprite);
+        let start = (i32::from(at.0), i32::from(at.1));
+        let seed = source.pixel(start.0, start.1).to_vec();
+        flood_fill(
+            sprite.width,
+            sprite.height,
+            start,
+            self.contiguous,
+            |x, y| pixels_match(depth, source.pixel(x, y), &seed, self.tolerance),
+            |x1, y, x2| area.hline(x1, y, x2),
+        );
+        paint(area.points(), context.color)
+    }
+
+    fn drag(&mut self, _context: &ToolContext, _at: Point) -> Vec<Command> {
+        Vec::new()
+    }
+}

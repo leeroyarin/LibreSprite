@@ -195,6 +195,55 @@ impl Session {
         })
     }
 
+    /// Puts cel pixels back to their state when the open gesture began, so a
+    /// tool can redraw a preview. Only changed points are written, in the
+    /// sprite's native format. Does nothing outside a gesture.
+    pub fn restore(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        points: &[(u16, u16)],
+    ) -> Result<Option<Edit>> {
+        let Some(gesture) = &self.gesture else {
+            return Ok(None);
+        };
+        let current = &self.history.sprite;
+        let changes: Vec<_> = points
+            .iter()
+            .filter_map(|&point| {
+                let before = native_pixel(&gesture.before, frame, layer, point);
+                (before != native_pixel(current, frame, layer, point)).then_some((point, before))
+            })
+            .collect();
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let points: Vec<_> = changes.iter().map(|(point, _)| *point).collect();
+        self.apply(|sprite| {
+            let old_bounds = cel_bounds(sprite, frame, layer);
+            let Some(origin) = old_bounds else {
+                return Ok(None);
+            };
+            let Ok(changed) =
+                sprite.edit_image::<std::convert::Infallible>(frame, layer, |image| {
+                    for ((x, y), pixel) in &changes {
+                        let u = u16::try_from(i32::from(*x) - origin.x);
+                        let v = u16::try_from(i32::from(*y) - origin.y);
+                        if let (Ok(u), Ok(v)) = (u, v) {
+                            image.set_pixel(u, v, pixel);
+                        }
+                    }
+                    Ok(())
+                });
+            if !changed {
+                return Ok(None);
+            }
+            Ok(Some(paint_region(
+                sprite, frame, layer, &points, old_bounds,
+            )))
+        })
+    }
+
     pub fn add_layer(&mut self) -> Result<(LayerId, Edit)> {
         let mut layer = None;
         let edit = self.apply(|sprite| {
@@ -335,6 +384,23 @@ impl Session {
             revision: self.revision,
             region,
         }
+    }
+}
+
+/// A canvas pixel of a cel in the sprite's format; transparent outside the cel.
+fn native_pixel(sprite: &Sprite, frame: u16, layer: LayerId, (x, y): (u16, u16)) -> Vec<u8> {
+    let inside = sprite
+        .cel(frame, layer)
+        .zip(sprite.image(frame, layer))
+        .and_then(|(cel, image)| {
+            let u = u16::try_from(i32::from(x) - i32::from(cel.x)).ok()?;
+            let v = u16::try_from(i32::from(y) - i32::from(cel.y)).ok()?;
+            image.pixel(u, v)
+        });
+    match inside {
+        Some(pixel) => pixel.to_vec(),
+        None if sprite.depth == Depth::Indexed => vec![sprite.transparent],
+        None => vec![0; sprite.depth.channels()],
     }
 }
 
@@ -787,6 +853,87 @@ mod tests {
         assert!(session.undo().is_none());
         assert!(session.redo().is_some());
         assert_eq!(session.sprite().frames()[0].duration(), 160);
+    }
+
+    #[test]
+    fn restore_puts_back_gesture_pixels_and_keeps_one_undo_step() {
+        let mut session = session(1);
+        let layer = session.sprite().layers()[0].id();
+        session.paint(0, layer, &[(2, 2)], RED).unwrap();
+        let blue = [0, 0, 255, 255];
+        assert!(
+            session.restore(0, layer, &[(2, 2)]).unwrap().is_none(),
+            "no gesture"
+        );
+
+        session.begin_gesture();
+        session
+            .paint(0, layer, &[(2, 2), (3, 2), (4, 2)], blue)
+            .unwrap();
+        let edit = session
+            .restore(0, layer, &[(2, 2), (3, 2), (9, 9)])
+            .unwrap()
+            .unwrap();
+        // Only the changed points are restored and reported.
+        assert_eq!(
+            edit.region,
+            Region::Frame {
+                frame: 0,
+                area: Rect {
+                    x: 2,
+                    y: 2,
+                    w: 2,
+                    h: 1
+                }
+            }
+        );
+        assert_eq!(pixel(&session, 0, 2, 2), RED);
+        assert_eq!(pixel(&session, 0, 3, 2), [0; 4]);
+        assert_eq!(pixel(&session, 0, 4, 2), blue);
+        assert!(
+            session.restore(0, layer, &[(2, 2)]).unwrap().is_none(),
+            "already restored"
+        );
+        session.end_gesture();
+
+        session.undo().unwrap();
+        assert_eq!(pixel(&session, 0, 4, 2), [0; 4]);
+        assert_eq!(pixel(&session, 0, 2, 2), RED);
+        session.redo().unwrap();
+        assert_eq!(pixel(&session, 0, 4, 2), blue);
+    }
+
+    #[test]
+    fn restore_writes_native_indexed_values() {
+        let mut sprite = Sprite::blank(4, 1, Depth::Indexed).unwrap();
+        let entry = |color| pixelee_core::PaletteEntry { color, name: None };
+        // Indices 1 and 2 hold the same color, which painting cannot tell apart.
+        sprite.palettes.insert(
+            0,
+            vec![
+                entry([0; 4]),
+                entry(RED),
+                entry(RED),
+                entry([0, 0, 255, 255]),
+            ],
+        );
+        let layer = sprite.layers()[0].id();
+        let mut cel =
+            Cel::image(Image::from_bytes(4, 1, Depth::Indexed, vec![2, 2, 2, 2]).unwrap());
+        cel.x = 0;
+        sprite.set_cel(0, layer, cel).unwrap();
+        let mut session = Session::new(Project::new(sprite));
+        session.begin_gesture();
+        session
+            .paint(0, layer, &[(1, 0), (2, 0)], [0, 0, 255, 255])
+            .unwrap();
+        session
+            .restore(0, layer, &[(1, 0), (2, 0)])
+            .unwrap()
+            .unwrap();
+        session.end_gesture();
+        let image = session.sprite().image(0, layer).unwrap();
+        assert_eq!(image.to_bytes(), [2, 2, 2, 2]);
     }
 
     #[test]

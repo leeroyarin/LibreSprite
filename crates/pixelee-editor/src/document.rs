@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use crate::geometry::contains;
-use crate::{Command, Edit, Point, Session, Tool, ToolContext};
+use crate::{Command, Edit, Modifiers, Point, Session, Tool, ToolContext};
 use pixelee_codecs::{Project, Result};
 use pixelee_core::{Image, Layer, LayerId, Rect, Rgba, Sprite};
 
@@ -16,11 +16,16 @@ pub struct Document {
     frame: u16,
     layer: Option<LayerId>,
     selection: Option<Rect>,
+    modifiers: Modifiers,
     gesture: Option<Gesture>,
 }
 
 enum Gesture {
-    Tool { last: Point },
+    /// `held` names the tool whose gesture stays open between clicks.
+    Tool {
+        last: Point,
+        held: Option<&'static str>,
+    },
     Control,
 }
 
@@ -39,6 +44,7 @@ impl Document {
             frame: 0,
             layer,
             selection: None,
+            modifiers: Modifiers::default(),
             gesture: None,
         }
     }
@@ -86,6 +92,11 @@ impl Document {
         self.selection = selection;
     }
 
+    /// The keys that tools see from now on.
+    pub fn set_modifiers(&mut self, modifiers: Modifiers) {
+        self.modifiers = modifiers;
+    }
+
     pub fn press(&mut self, tool: &mut dyn Tool, at: Point, color: Rgba) -> Result<Feedback> {
         self.press_with_render(tool, at, color, None)
     }
@@ -97,12 +108,23 @@ impl Document {
         color: Rgba,
         rendered: Option<&Image>,
     ) -> Result<Feedback> {
-        self.finish();
-        if tool.edits() {
-            self.session.begin_gesture();
+        let continues = matches!(
+            self.gesture,
+            Some(Gesture::Tool { held: Some(id), .. }) if id == tool.id()
+        );
+        if !continues {
+            self.finish();
+            if tool.edits() {
+                self.session.begin_gesture();
+            }
         }
-        self.gesture = Some(Gesture::Tool { last: at });
-        let commands = tool.press(&self.context(color, rendered), at);
+        self.gesture = Some(Gesture::Tool {
+            last: at,
+            held: None,
+        });
+        let mut context = self.context(color, rendered);
+        context.continues = continues;
+        let commands = tool.press(&context, at);
         self.run(commands)
     }
 
@@ -119,7 +141,7 @@ impl Document {
         color: Rgba,
         rendered: Option<&Image>,
     ) -> Result<Feedback> {
-        let Some(Gesture::Tool { last }) = &mut self.gesture else {
+        let Some(Gesture::Tool { last, .. }) = &mut self.gesture else {
             return self.press_with_render(tool, at, color, rendered);
         };
         *last = at;
@@ -127,14 +149,35 @@ impl Document {
         self.run(commands)
     }
 
+    /// Passes a pointer move without a pressed button to a tool whose
+    /// gesture is open between clicks, such as the curve and polygon tools.
+    pub fn hover(&mut self, tool: &mut dyn Tool, at: Point, color: Rgba) -> Result<Feedback> {
+        match &mut self.gesture {
+            Some(Gesture::Tool {
+                last,
+                held: Some(id),
+            }) if *id == tool.id() => *last = at,
+            _ => return Ok(Feedback::default()),
+        }
+        let commands = tool.drag(&self.context(color, None), at);
+        self.run(commands)
+    }
+
     /// Ends the tool gesture at the last pointer position.
     pub fn release(&mut self, tool: &mut dyn Tool, color: Rgba) -> Result<Feedback> {
-        let Some(Gesture::Tool { last }) = self.gesture else {
+        let Some(Gesture::Tool { last, held: None }) = self.gesture else {
             return Ok(Feedback::default());
         };
         let commands = tool.release(&self.context(color, None), last);
         let result = self.run(commands);
-        self.finish();
+        if tool.holds_gesture() && result.is_ok() {
+            self.gesture = Some(Gesture::Tool {
+                last,
+                held: Some(tool.id()),
+            });
+        } else {
+            self.finish();
+        }
         result
     }
 
@@ -319,6 +362,8 @@ impl Document {
             layer: self.layer,
             color,
             rendered,
+            modifiers: self.modifiers,
+            continues: false,
         }
     }
 
@@ -337,6 +382,13 @@ impl Document {
                         &points,
                         color,
                     )?;
+                    feedback.edits.extend(edit);
+                }
+                Command::Restore(points) => {
+                    let layer = self
+                        .layer
+                        .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
+                    let edit = self.session.restore(self.frame, layer, &points)?;
                     feedback.edits.extend(edit);
                 }
                 Command::Select(selection) => self.selection = selection,
