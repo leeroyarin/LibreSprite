@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use crate::{Result, atlas};
-use pixelee_codecs::{Project, extension};
+use pixelee_codecs::{Capabilities, FormatId, Project, format_for_path};
 use pixelee_core::{Depth, LayerId, Rect, Sprite};
 use pixelee_editor::Document;
 use std::collections::BTreeMap;
@@ -454,11 +454,9 @@ fn save(
     template: &str,
 ) -> Result<()> {
     let original = doc.editor.sprite();
-    let file_type = extension(path);
-    let sequence = matches!(
-        file_type.as_str(),
-        "png" | "bmp" | "ico" | "jpeg" | "jpg" | "qoi" | "tga" | "pcx" | "webp"
-    ) && original.frames().len() > 1;
+    let sequence = format_for_path(path)
+        .is_some_and(|format| format.capabilities().contains(Capabilities::SEQUENCES))
+        && original.frames().len() > 1;
     for &layer in &doc.layers {
         let mut copy = original.clone();
         if let Some(layer) = layer {
@@ -586,7 +584,8 @@ fn run_script(
 }
 
 pub fn thumbnail(input: &Path, output: &Path, size: Option<u16>) -> Result<()> {
-    if matches!(extension(output).as_str(), "ase" | "aseprite") || input == output {
+    if format_for_path(output).is_some_and(|format| format.id() == FormatId::Ase) || input == output
+    {
         return Err("use a separate output path for the PNG thumbnail".into());
     }
     let sprite = Project::open(input)?.sprite;

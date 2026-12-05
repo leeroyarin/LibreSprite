@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use crate::{Error, Result, flic, pcx, png_codec};
+use crate::{Error, FormatId, Result, flic, pcx, png_codec};
 use image::codecs::{
     gif::{GifDecoder, GifEncoder, Repeat},
     jpeg::JpegEncoder,
@@ -10,19 +10,16 @@ use pixelee_core::{Cel, Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Spri
 use std::io::{Cursor, Seek, Write};
 
 const MAX_ANIMATION_BYTES: usize = 256 * 1024 * 1024;
-pub const EXTENSIONS: &[&str] = &[
-    "png", "bmp", "gif", "ico", "jpeg", "jpg", "qoi", "tga", "webp", "pcx", "fli", "flc",
-];
 
-pub fn decode(extension: &str, bytes: &[u8]) -> Result<Sprite> {
-    match extension {
-        "png" => png_codec::decode(bytes),
-        "gif" => decode_gif(bytes),
-        "webp" => decode_webp(bytes),
-        "pcx" => pcx::decode(bytes),
-        "fli" | "flc" => flic::decode(bytes),
+pub fn decode(id: FormatId, bytes: &[u8]) -> Result<Sprite> {
+    match id {
+        FormatId::Png => png_codec::decode(bytes),
+        FormatId::Gif => decode_gif(bytes),
+        FormatId::Webp => decode_webp(bytes),
+        FormatId::Pcx => pcx::decode(bytes),
+        FormatId::Flic => flic::decode(bytes),
         _ => {
-            let format = still_format(extension)?;
+            let format = still_format(id)?;
             let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
             reader.limits(limits());
             let decoder = reader.into_decoder().map_err(raster_error)?;
@@ -37,12 +34,15 @@ pub fn decode(extension: &str, bytes: &[u8]) -> Result<Sprite> {
 }
 
 pub fn encode_frame(
+    id: FormatId,
     sprite: &Sprite,
     frame: u16,
-    extension: &str,
     writer: &mut (impl Write + Seek),
 ) -> Result<()> {
-    if extension == "png" {
+    if usize::from(frame) >= sprite.frames().len() {
+        return Err(Error::Invalid("missing frame"));
+    }
+    if id == FormatId::Png {
         let palette = sprite.palette(frame);
         let background = sprite
             .layers()
@@ -69,14 +69,14 @@ pub fn encode_frame(
             writer,
         );
     }
-    match extension {
-        "gif" => return encode_gif(sprite, writer),
-        "pcx" => return pcx::encode(sprite, frame, writer),
-        "fli" | "flc" => return flic::encode(sprite, writer),
+    match id {
+        FormatId::Gif => return encode_gif(sprite, writer),
+        FormatId::Pcx => return pcx::encode(sprite, frame, writer),
+        FormatId::Flic => return flic::encode(sprite, writer),
         _ => {}
     }
     let rendered = sprite.render(frame, None, false)?;
-    if extension == "webp" {
+    if id == FormatId::Webp {
         let bytes = oxideav_webp::encode_rgba8(
             rendered.width().into(),
             rendered.height().into(),
@@ -87,14 +87,20 @@ pub fn encode_frame(
         writer.write_all(&bytes)?;
         return Ok(());
     }
+    let rendered_bytes = rendered.to_bytes();
+    if id == FormatId::Jpeg && rendered_bytes.chunks_exact(4).any(|pixel| pixel[3] != 255) {
+        return Err(Error::Unsupported(
+            "JPEG does not support alpha transparency".into(),
+        ));
+    }
     let image = RgbaImage::from_raw(
         rendered.width().into(),
         rendered.height().into(),
-        rendered.to_bytes(),
+        rendered_bytes,
     )
     .ok_or(Error::Invalid("invalid rendered image"))?;
     let image = DynamicImage::ImageRgba8(image);
-    let format = still_format(extension)?;
+    let format = still_format(id)?;
     if format == ImageFormat::Jpeg {
         let rgb = DynamicImage::ImageRgb8(image.into_rgb8());
         return JpegEncoder::new_with_quality(writer, 90)
@@ -104,16 +110,14 @@ pub fn encode_frame(
     image.write_to(writer, format).map_err(raster_error)
 }
 
-fn still_format(extension: &str) -> Result<ImageFormat> {
-    match extension {
-        "bmp" => Ok(ImageFormat::Bmp),
-        "ico" => Ok(ImageFormat::Ico),
-        "jpeg" | "jpg" => Ok(ImageFormat::Jpeg),
-        "qoi" => Ok(ImageFormat::Qoi),
-        "tga" => Ok(ImageFormat::Tga),
-        _ => Err(Error::Unsupported(format!(
-            "unsupported format {extension}"
-        ))),
+fn still_format(id: FormatId) -> Result<ImageFormat> {
+    match id {
+        FormatId::Bmp => Ok(ImageFormat::Bmp),
+        FormatId::Ico => Ok(ImageFormat::Ico),
+        FormatId::Jpeg => Ok(ImageFormat::Jpeg),
+        FormatId::Qoi => Ok(ImageFormat::Qoi),
+        FormatId::Tga => Ok(ImageFormat::Tga),
+        _ => Err(Error::Unsupported(format!("unsupported format {id:?}"))),
     }
 }
 
@@ -176,6 +180,9 @@ fn decode_gif(bytes: &[u8]) -> Result<Sprite> {
 }
 
 fn encode_gif(sprite: &Sprite, writer: impl Write) -> Result<()> {
+    if sprite.frames().is_empty() {
+        return Err(Error::Invalid("GIF requires at least one frame"));
+    }
     let mut encoder = GifEncoder::new(writer);
     encoder.set_repeat(Repeat::Infinite).map_err(raster_error)?;
     for (index, frame) in sprite.frames().iter().enumerate() {

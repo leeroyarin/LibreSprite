@@ -304,6 +304,11 @@ pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
 fn frame_pixels(sprite: &Sprite, frame: u16) -> Result<Vec<u8>> {
     let image = sprite.render_indexed(frame, None, false)?;
     let palette = sprite.palette(frame);
+    if palette.len() > 256 {
+        return Err(Error::Unsupported(
+            "FLI/FLC supports at most 256 palette entries".into(),
+        ));
+    }
     let mut bytes = vec![0; 16];
     bytes[4..6].copy_from_slice(&FRAME.to_le_bytes());
     bytes[6..8].copy_from_slice(&2_u16.to_le_bytes());

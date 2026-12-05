@@ -7,7 +7,7 @@ use canvas::Canvas;
 use eframe::egui::{
     self, Align2, Color32, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
-use pixelee_codecs::{Project, extension};
+use pixelee_codecs::{Format, FormatId, Project, extension, format_by_id, read_extensions};
 use pixelee_core::{Depth, Image, Rgba, Sprite};
 use pixelee_editor::{Feedback, Point, Tool};
 use std::path::{Path, PathBuf};
@@ -226,14 +226,9 @@ impl Editor {
     }
 
     fn open_dialog(&mut self) {
+        let extensions = open_picker_extensions();
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter(
-                "Sprites and images",
-                &[
-                    "ase", "aseprite", "png", "gif", "webp", "bmp", "jpg", "jpeg", "ico", "pcx",
-                    "qoi", "tga", "fli", "flc", "anim",
-                ],
-            )
+            .add_filter("Sprites and images", &extensions)
             .pick_file()
         {
             self.open(path);
@@ -242,11 +237,13 @@ impl Editor {
 
     fn save(&mut self, choose_path: bool) {
         self.finish_gesture();
+        let ase = save_picker_format();
+        let default_ext = ase.primary_extension();
         let existing = self
             .doc()
             .path
             .clone()
-            .filter(|path| matches!(extension(path).as_str(), "ase" | "aseprite"));
+            .filter(|path| ase.supports_extension(&extension(path)));
         let destination = if choose_path || existing.is_none() {
             let name = self
                 .doc()
@@ -255,12 +252,12 @@ impl Editor {
                 .and_then(|path| path.file_stem())
                 .map_or_else(|| "sprite".into(), |name| name.to_string_lossy());
             rfd::FileDialog::new()
-                .add_filter("ASE sprite", &["ase", "aseprite"])
-                .set_file_name(format!("{name}.ase"))
+                .add_filter(ase.name(), ase.extensions())
+                .set_file_name(format!("{name}.{default_ext}"))
                 .save_file()
                 .map(|path| {
                     if path.extension().is_none() {
-                        path.with_extension("ase")
+                        path.with_extension(default_ext)
                     } else {
                         path
                     }
@@ -269,7 +266,7 @@ impl Editor {
             existing
         };
         let Some(path) = destination else { return };
-        if !matches!(extension(&path).as_str(), "ase" | "aseprite") {
+        if !ase.supports_extension(&extension(&path)) {
             self.status = "Choose an ASE or ASEPRITE filename to save the project.".into();
             return;
         }
@@ -316,6 +313,8 @@ impl Editor {
     }
 
     fn export_png(&mut self) {
+        let png = export_picker_format();
+        let ext = png.primary_extension();
         let name = self
             .doc()
             .path
@@ -323,13 +322,13 @@ impl Editor {
             .and_then(|path| path.file_stem())
             .map_or_else(|| "sprite".into(), |name| name.to_string_lossy());
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("PNG", &["png"])
-            .set_file_name(format!("{name}.png"))
+            .add_filter(png.name(), png.extensions())
+            .set_file_name(format!("{name}.{ext}"))
             .save_file()
         else {
             return;
         };
-        let path = path.with_extension("png");
+        let path = path.with_extension(ext);
         let doc = self.doc();
         match pixelee_codecs::save_frame(doc.editor.sprite(), doc.editor.frame(), &path) {
             Ok(()) => self.status = format!("Exported {}", path.display()),
@@ -949,6 +948,18 @@ impl eframe::App for Editor {
     }
 }
 
+fn open_picker_extensions() -> Vec<&'static str> {
+    read_extensions()
+}
+
+fn save_picker_format() -> &'static Format {
+    format_by_id(FormatId::Ase)
+}
+
+fn export_picker_format() -> &'static Format {
+    format_by_id(FormatId::Png)
+}
+
 fn frame_delay(doc: &Document) -> Duration {
     Duration::from_millis(u64::from(
         doc.editor.sprite().frames()[usize::from(doc.editor.frame())]
@@ -976,5 +987,19 @@ fn checkerboard(painter: &egui::Painter, rect: Rect, square: f32) {
                 painter.rect_filled(tile, 0.0, Color32::from_rgb(68, 82, 76));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picker_filters_come_from_the_codec_registry() {
+        assert_eq!(open_picker_extensions(), pixelee_codecs::read_extensions());
+        assert_eq!(save_picker_format().id(), FormatId::Ase);
+        assert_eq!(export_picker_format().id(), FormatId::Png);
+        assert!(save_picker_format().supports_extension("ASEPRITE"));
+        assert!(export_picker_format().supports_extension("png"));
     }
 }

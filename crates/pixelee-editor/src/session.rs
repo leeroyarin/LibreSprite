@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use pixelee_codecs::{Error, Project, Result};
+use pixelee_codecs::{EncodedFile, Error, Project, Result};
 use pixelee_core::{Cel, Depth, History, Image, LayerId, Rect, Rgba, Sprite};
 use std::io::{Seek, Write};
 use std::path::Path;
@@ -95,6 +95,21 @@ impl Session {
 
     pub fn from_bytes(extension: &str, bytes: Vec<u8>) -> Result<Self> {
         Ok(Self::new(Project::from_bytes(extension, bytes)?))
+    }
+
+    pub fn from_bytes_with_sidecar(
+        extension: &str,
+        bytes: Vec<u8>,
+        sidecar: Option<&[u8]>,
+    ) -> Result<Self> {
+        Ok(Self::new(Project::from_bytes_with_sidecar(
+            extension, bytes, sidecar,
+        )?))
+    }
+
+    pub fn to_bytes(&self, extension: &str) -> Result<EncodedFile> {
+        self.project
+            .to_bytes_sprite(&self.history.sprite, extension)
     }
 
     pub fn sprite(&self) -> &Sprite {
@@ -859,5 +874,19 @@ mod tests {
         assert!(session.replace_sprite(sprite).unwrap().is_some());
         assert!(session.undo().is_some());
         assert_eq!(session.sprite().frames().len(), 1);
+    }
+
+    #[test]
+    fn session_round_trips_pixly_bytes_with_sidecar() {
+        let mut session = session(2);
+        let layer = session.sprite().layers()[0].id();
+        session.paint(0, layer, &[(2, 3)], RED).unwrap();
+        let encoded = session.to_bytes("anim").unwrap();
+        let (ext, sheet) = encoded.sidecar.as_ref().unwrap();
+        assert_eq!(*ext, "png");
+        let reopened =
+            Session::from_bytes_with_sidecar("anim", encoded.primary, Some(sheet)).unwrap();
+        assert_eq!(reopened.sprite().frames().len(), 2);
+        assert_eq!(pixel(&reopened, 0, 2, 3), RED);
     }
 }

@@ -99,9 +99,24 @@ pub fn decode(bytes: &[u8]) -> Result<Sprite> {
 
 pub fn encode(sprite: &Sprite, frame: u16, mut writer: impl Write) -> Result<()> {
     let image = if sprite.depth == Depth::Indexed {
+        if sprite.palette(frame).len() > 256 {
+            return Err(Error::Unsupported(
+                "PCX supports at most 256 palette entries".into(),
+            ));
+        }
         sprite.render_indexed(frame, None, false)?
     } else {
-        sprite.render(frame, None, false)?
+        let image = sprite.render(frame, None, false)?;
+        if image
+            .to_bytes()
+            .chunks_exact(4)
+            .any(|pixel| pixel[3] != 255)
+        {
+            return Err(Error::Unsupported(
+                "PCX export does not support alpha transparency".into(),
+            ));
+        }
+        image
     };
     let planes = if sprite.depth == Depth::Rgba { 3 } else { 1 };
     let width = usize::from(image.width());

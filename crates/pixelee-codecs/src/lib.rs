@@ -5,9 +5,15 @@
 pub mod ase;
 mod flic;
 mod pcx;
-mod pixly;
+pub mod pixly;
 pub mod png_codec;
 mod raster;
+pub mod registry;
+
+pub use registry::{
+    Capabilities, EncodedFile, Format, FormatId, format_by_extension, format_by_id,
+    format_for_path, formats, frame_export_extensions, read_extensions, write_extensions,
+};
 
 use pixelee_core::Sprite;
 use std::fs::File;
@@ -51,26 +57,40 @@ impl Project {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        let extension = extension(path);
-        if extension == "anim" {
-            return pixly::open(path);
-        }
-        if !matches!(extension.as_str(), "ase" | "aseprite")
-            && !raster::EXTENSIONS.contains(&extension.as_str())
-        {
+        let format = format_for_path(path).ok_or_else(|| unsupported_format(path))?;
+        if !format.capabilities().can_read() {
             return Err(unsupported_format(path));
         }
-        Self::from_bytes(&extension, read_file(path, MAX_FILE_BYTES)?)
+        let bytes = read_file(path, format.max_read_bytes())?;
+        let sidecar = format
+            .sidecar_extension()
+            .map(|extension| read_file(&path.with_extension(extension), MAX_FILE_BYTES))
+            .transpose()?;
+        format.read(bytes, sidecar.as_deref())
     }
 
     pub fn from_bytes(extension: &str, bytes: Vec<u8>) -> Result<Self> {
-        if bytes.len() > MAX_FILE_BYTES {
-            return Err(Error::Invalid("input file is too large"));
-        }
-        match extension {
-            "ase" | "aseprite" => ase::decode(bytes),
-            extension => Ok(Self::new(raster::decode(extension, &bytes)?)),
-        }
+        Self::from_bytes_with_sidecar(extension, bytes, None)
+    }
+
+    pub fn from_bytes_with_sidecar(
+        extension: &str,
+        bytes: Vec<u8>,
+        sidecar: Option<&[u8]>,
+    ) -> Result<Self> {
+        let format = format_by_extension(extension)
+            .ok_or_else(|| Error::Unsupported(format!("unsupported file format: {extension}")))?;
+        format.read(bytes, sidecar)
+    }
+
+    pub fn to_bytes(&self, extension: &str) -> Result<EncodedFile> {
+        self.to_bytes_sprite(&self.sprite, extension)
+    }
+
+    pub fn to_bytes_sprite(&self, sprite: &Sprite, extension: &str) -> Result<EncodedFile> {
+        let format = format_by_extension(extension)
+            .ok_or_else(|| Error::Unsupported(format!("unsupported file format: {extension}")))?;
+        format.write(Some(self), sprite)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -78,11 +98,26 @@ impl Project {
     }
 
     pub fn save_sprite(&self, sprite: &Sprite, path: &Path) -> Result<()> {
-        match extension(path).as_str() {
-            "ase" | "aseprite" => self.save_ase(sprite, path),
-            "anim" => pixly::save(sprite, path),
-            _ => save_frame(sprite, 0, path),
+        let format = format_for_path(path).ok_or_else(|| unsupported_format(path))?;
+        if !format.capabilities().can_write() {
+            return Err(unsupported_format(path));
         }
+        if format.id() == FormatId::Ase {
+            return self.save_ase(sprite, path);
+        }
+        let encoded = format.write(Some(self), sprite)?;
+        if let Some(sidecar_ext) = format.sidecar_extension() {
+            let (_, sheet) = encoded
+                .sidecar
+                .ok_or(Error::Invalid("format encoder produced no sidecar bytes"))?;
+            return pixly::save_pair(
+                path,
+                &path.with_extension(sidecar_ext),
+                &encoded.primary,
+                &sheet,
+            );
+        }
+        atomic_write(path, |file| Ok(file.write_all(&encoded.primary)?))
     }
 
     pub fn write_ase(
@@ -132,13 +167,15 @@ fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
 }
 
 pub fn save_frame(sprite: &Sprite, frame: u16, path: &Path) -> Result<()> {
-    let extension = extension(path);
-    if !raster::EXTENSIONS.contains(&extension.as_str()) {
-        return Err(unsupported_format(path));
-    }
-    atomic_write(path, |file| {
-        raster::encode_frame(sprite, frame, &extension, file)
-    })
+    let format = format_for_path(path).ok_or_else(|| unsupported_format(path))?;
+    let bytes = format.write_frame(sprite, frame)?;
+    atomic_write(path, |file| Ok(file.write_all(&bytes)?))
+}
+
+pub fn encode_frame_bytes(sprite: &Sprite, frame: u16, extension: &str) -> Result<Vec<u8>> {
+    let format = format_by_extension(extension)
+        .ok_or_else(|| Error::Unsupported(format!("unsupported file format: {extension}")))?;
+    format.write_frame(sprite, frame)
 }
 
 pub fn atomic_write(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {

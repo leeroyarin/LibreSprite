@@ -2,7 +2,7 @@
 // Layout follows the LibreSprite DocumentExporter and the MIT-licensed Aseprite PackingRects.
 
 use crate::{APP_ID, Result, VERSION};
-use pixelee_codecs::{atomic_write, png_codec};
+use pixelee_codecs::{Format, FormatId, atomic_write, format_for_path, png_codec};
 use pixelee_core::{CelData, Depth, Image, LayerId, PaletteEntry, Rect, Sprite, UserData};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -80,7 +80,7 @@ pub fn export(inputs: &[Input<'_>], options: &Options) -> Result<()> {
         return Err("--sheet and --data need different output paths".into());
     }
     if let Some(path) = &options.image
-        && pixelee_codecs::extension(path) != "png"
+        && format_for_path(path).map(Format::id) != Some(FormatId::Png)
     {
         return Err("--sheet requires a PNG output path".into());
     }

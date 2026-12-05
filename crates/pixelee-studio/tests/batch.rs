@@ -355,3 +355,46 @@ fn batch_save_without_edits_preserves_the_original_ase_bytes() {
     );
     assert_eq!(std::fs::read(dir.join("copy.ase")).unwrap(), source);
 }
+
+#[test]
+fn cli_save_as_uses_registry_sequence_capabilities_and_rejects_unsupported_alpha() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fixture(&dir.join("source.ase"));
+
+    let sequence = studio()
+        .current_dir(dir)
+        .args(["-b", "source.ase", "--save-as", "frame.qoi"])
+        .output()
+        .unwrap();
+    assert!(
+        sequence.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sequence.stderr)
+    );
+    assert!(dir.join("frame1.qoi").exists());
+    assert!(dir.join("frame2.qoi").exists());
+    assert!(!dir.join("frame.qoi").exists());
+
+    let animated = studio()
+        .current_dir(dir)
+        .args(["-b", "source.ase", "--save-as", "anim.gif"])
+        .output()
+        .unwrap();
+    assert!(
+        animated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&animated.stderr)
+    );
+    assert!(dir.join("anim.gif").exists());
+    assert!(!dir.join("anim1.gif").exists());
+
+    let unsupported = studio()
+        .current_dir(dir)
+        .args(["-b", "source.ase", "--save-as", "alpha.jpg"])
+        .output()
+        .unwrap();
+    assert!(!unsupported.status.success());
+    assert!(!dir.join("alpha1.jpg").exists());
+    assert!(!dir.join("alpha.jpg").exists());
+}

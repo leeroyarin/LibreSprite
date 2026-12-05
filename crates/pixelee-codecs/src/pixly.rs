@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use crate::{Error, Project, Result, png_codec, read_file, stage_write};
-use pixelee_core::{Cel, CelData, Depth, Image, Layer, Rect, Sprite};
+use pixelee_core::{BlendMode, Cel, CelData, Depth, Image, Layer, Rect, Sprite};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
+
+pub const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
+
+/// Byte-based Pixly representation: `.anim` XML metadata and `.png` sprite-sheet bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PixlyBytes {
+    pub metadata: Vec<u8>,
+    pub sheet: Vec<u8>,
+}
 
 #[derive(Deserialize)]
 struct Animation {
@@ -63,9 +72,20 @@ struct Index {
 }
 
 pub fn open(path: &Path) -> Result<Project> {
-    let xml = read_file(path, 16 * 1024 * 1024)?;
-    let animation: Animation = quick_xml::de::from_reader(xml.as_slice())
-        .map_err(|error| Error::Codec(error.to_string()))?;
+    let xml = read_file(path, MAX_METADATA_BYTES)?;
+    let png = read_file(&path.with_extension("png"), crate::MAX_FILE_BYTES)?;
+    decode(&xml, &png)
+}
+
+pub fn decode(metadata: &[u8], sheet: &[u8]) -> Result<Project> {
+    if metadata.len() > MAX_METADATA_BYTES {
+        return Err(Error::Invalid("Pixly metadata exceeds size limit"));
+    }
+    if sheet.len() > crate::MAX_FILE_BYTES {
+        return Err(Error::Invalid("Pixly sheet exceeds size limit"));
+    }
+    let animation: Animation =
+        quick_xml::de::from_reader(metadata).map_err(|error| Error::Codec(error.to_string()))?;
     let Info {
         layers,
         width,
@@ -96,13 +116,12 @@ pub fn open(path: &Path) -> Result<Project> {
     for _ in 0..frame_count {
         sprite.append_frame(200)?;
     }
-    let png = Project::open(&path.with_extension("png"))?;
-    if png.sprite.depth != Depth::Rgba {
+    let png = png_codec::decode(sheet)?;
+    if png.depth != Depth::Rgba {
         return Err(Error::Invalid("Pixly requires an RGB or RGBA PNG sidecar"));
     }
     let sheet = png
-        .sprite
-        .image(0, png.sprite.layers()[0].id())
+        .image(0, png.layers()[0].id())
         .ok_or(Error::Invalid("missing Pixly PNG image"))?;
     let mut visible = vec![0; layer_count];
     let mut seen = HashSet::new();
@@ -160,7 +179,7 @@ pub fn open(path: &Path) -> Result<Project> {
     Ok(Project::new(sprite))
 }
 
-pub fn save(sprite: &Sprite, path: &Path) -> Result<()> {
+pub fn encode(sprite: &Sprite) -> Result<PixlyBytes> {
     if sprite.depth != Depth::Rgba
         || sprite.layers().iter().any(|layer| layer.is_group())
         || sprite.layers().is_empty()
@@ -170,6 +189,35 @@ pub fn save(sprite: &Sprite, path: &Path) -> Result<()> {
             "Pixly export requires an RGBA sprite with ungrouped layers",
         ));
     }
+    for layer in sprite.layers() {
+        if layer.blend() != BlendMode::Normal {
+            return Err(Error::Unsupported(format!(
+                "Pixly export does not support layer blend mode {:?}",
+                layer.blend()
+            )));
+        }
+        if layer.opacity() != 255 {
+            return Err(Error::Unsupported(
+                "Pixly export does not support layer opacity".into(),
+            ));
+        }
+    }
+    for frame in sprite.frames() {
+        for layer in sprite.layers() {
+            if let Some(cel) = frame.cel(layer.id()) {
+                if cel.opacity != 255 {
+                    return Err(Error::Unsupported(
+                        "Pixly export does not support cel opacity".into(),
+                    ));
+                }
+                if cel.z != 0 {
+                    return Err(Error::Unsupported(
+                        "Pixly export does not support cel z-index".into(),
+                    ));
+                }
+            }
+        }
+    }
     let count = sprite.frames().len() * sprite.layers().len();
     let side = (count as f64).sqrt().ceil() as usize;
     let dimension = |value: u16| {
@@ -178,15 +226,31 @@ pub fn save(sprite: &Sprite, path: &Path) -> Result<()> {
     };
     let (width, height) = (dimension(sprite.width)?, dimension(sprite.height)?);
     let mut sheet = Image::blank(width, height, Depth::Rgba, 0)?;
+    let metadata = save_metadata(sprite, width, height, side, count, &mut sheet)?;
+    let mut png = Vec::new();
+    png_codec::encode(&sheet, &[], None, &mut png)?;
+    Ok(PixlyBytes {
+        metadata,
+        sheet: png,
+    })
+}
+
+pub fn save(sprite: &Sprite, path: &Path) -> Result<()> {
     let png_path = path.with_extension("png");
+    let encoded = encode(sprite)?;
+    save_pair(path, &png_path, &encoded.metadata, &encoded.sheet)
+}
+
+/// Stages both Pixly files and replaces the PNG sheet before the `.anim` metadata,
+/// restoring or removing the PNG sheet if metadata replacement returns an error.
+pub(crate) fn save_pair(path: &Path, png_path: &Path, metadata: &[u8], sheet: &[u8]) -> Result<()> {
     if path.is_dir() || png_path.is_dir() {
         return Err(Error::Invalid("Pixly output path is a directory"));
     }
-    let xml = save_metadata(sprite, width, height, side, count, &mut sheet)?;
-    let metadata = stage_write(path, |file| Ok(file.write_all(&xml)?))?;
-    let sheet = stage_write(&png_path, |file| png_codec::encode(&sheet, &[], None, file))?;
-    replace_pair(&png_path, sheet, || {
-        metadata.persist(path).map_err(|error| error.error)?;
+    let staged_metadata = stage_write(path, |file| Ok(file.write_all(metadata)?))?;
+    let staged_sheet = stage_write(png_path, |file| Ok(file.write_all(sheet)?))?;
+    replace_pair(png_path, staged_sheet, || {
+        staged_metadata.persist(path).map_err(|error| error.error)?;
         Ok(())
     })
 }
@@ -311,5 +375,20 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fs::read(&png).unwrap(), previous);
         assert_eq!(open(&path).unwrap().sprite.width, 3);
+    }
+
+    #[test]
+    fn metadata_failure_removes_a_newly_created_sheet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("first.anim");
+        let png = path.with_extension("png");
+        let replacement = stage_write(&png, |file| Ok(file.write_all(b"new sheet")?)).unwrap();
+        let result = replace_pair(&png, replacement, || {
+            assert_eq!(fs::read(&png)?, b"new sheet");
+            Err(io::Error::other("injected first-save metadata failure"))
+        });
+        assert!(result.is_err());
+        assert!(!png.exists());
+        assert!(!path.exists());
     }
 }
