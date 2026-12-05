@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use super::brush::{paint, stamp};
-use crate::{Command, Modifiers, Point, Tool, ToolContext};
+use super::ink::{InkOptions, ink_options};
+use crate::{Command, InkSource, Modifiers, Point, Tool, ToolContext};
 use pixelee_core::brush::{curve, ellipse, ellipse_fill, line, polygon, rectangle};
 use pixelee_core::{Brush as Shape, Freehand, FreehandAlgorithm};
 use std::f64::consts::PI;
@@ -51,6 +52,7 @@ impl Preview {
         context: &ToolContext,
         shape: &Shape,
         centers: &[(i32, i32)],
+        ink: &InkOptions,
     ) -> Vec<Command> {
         let points = stamp(context.sprite, shape, centers);
         let mut commands = Vec::new();
@@ -58,7 +60,7 @@ impl Preview {
         if !painted.is_empty() {
             commands.push(Command::Restore(painted));
         }
-        commands.extend(paint(points, context.color));
+        commands.extend(paint(points, ink.paint(context), InkSource::Start));
         commands
     }
 
@@ -70,6 +72,7 @@ impl Preview {
 /// Sprays brush stamps at random spots around the pointer, like LibreSprite's
 /// spray tool.
 pub struct Spray {
+    ink: InkOptions,
     shape: Shape,
     width: u16,
     speed: u16,
@@ -82,6 +85,7 @@ impl Default for Spray {
     /// LibreSprite's defaults: a one-pixel brush, width 16 and speed 32.
     fn default() -> Self {
         Self {
+            ink: InkOptions::default(),
             shape: Shape::default(),
             width: 16,
             speed: 32,
@@ -93,6 +97,8 @@ impl Default for Spray {
 }
 
 impl Spray {
+    ink_options!();
+
     pub fn shape(&self) -> &Shape {
         &self.shape
     }
@@ -172,7 +178,11 @@ impl Tool for Spray {
         self.remainder = 0.0;
         self.last = Some(at(point));
         self.spray(at(point), &mut centers);
-        paint(stamp(context.sprite, &self.shape, &centers), context.color)
+        paint(
+            stamp(context.sprite, &self.shape, &centers),
+            self.ink.paint(context),
+            InkSource::Current,
+        )
     }
 
     fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
@@ -182,7 +192,11 @@ impl Tool for Spray {
             self.spray(previous, &mut centers);
         }
         self.spray(at(point), &mut centers);
-        paint(stamp(context.sprite, &self.shape, &centers), context.color)
+        paint(
+            stamp(context.sprite, &self.shape, &centers),
+            self.ink.paint(context),
+            InkSource::Current,
+        )
     }
 
     fn release(&mut self, _context: &ToolContext, _point: Point) -> Vec<Command> {
@@ -194,6 +208,7 @@ impl Tool for Spray {
 /// Draws a freehand outline and fills it when the button is released, like
 /// LibreSprite's contour tool.
 pub struct Contour {
+    ink: InkOptions,
     shape: Shape,
     algorithm: FreehandAlgorithm,
     stroke: Freehand,
@@ -203,6 +218,7 @@ pub struct Contour {
 impl Default for Contour {
     fn default() -> Self {
         Self {
+            ink: InkOptions::default(),
             shape: Shape::default(),
             algorithm: FreehandAlgorithm::Regular,
             stroke: Freehand::new(FreehandAlgorithm::Regular, 1),
@@ -212,6 +228,8 @@ impl Default for Contour {
 }
 
 impl Contour {
+    ink_options!();
+
     pub fn shape(&self) -> &Shape {
         &self.shape
     }
@@ -264,20 +282,32 @@ impl Tool for Contour {
         self.stroke = Freehand::new(self.algorithm, self.shape.size());
         self.samples = vec![(x, y)];
         let centers = self.stroke.press(x, y);
-        paint(stamp(context.sprite, &self.shape, &centers), context.color)
+        paint(
+            stamp(context.sprite, &self.shape, &centers),
+            self.ink.paint(context),
+            InkSource::Start,
+        )
     }
 
     fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
         let (x, y) = at(point);
         self.samples.push((x, y));
         let centers = self.stroke.movement(x, y);
-        paint(stamp(context.sprite, &self.shape, &centers), context.color)
+        paint(
+            stamp(context.sprite, &self.shape, &centers),
+            self.ink.paint(context),
+            InkSource::Start,
+        )
     }
 
     fn release(&mut self, context: &ToolContext, _point: Point) -> Vec<Command> {
         let centers = self.fill();
         self.samples.clear();
-        paint(stamp(context.sprite, &self.shape, &centers), context.color)
+        paint(
+            stamp(context.sprite, &self.shape, &centers),
+            self.ink.paint(context),
+            InkSource::Start,
+        )
     }
 }
 
@@ -291,6 +321,7 @@ enum Outline {
 /// The line, rectangle and ellipse tools. They draw between the press point
 /// and the pointer, and redraw on every move.
 pub struct ShapeTool {
+    ink: InkOptions,
     outline: Outline,
     always_filled: bool,
     filled: bool,
@@ -304,6 +335,7 @@ pub struct ShapeTool {
 impl ShapeTool {
     fn new(outline: Outline, always_filled: bool) -> Self {
         Self {
+            ink: InkOptions::default(),
             outline,
             always_filled,
             filled: false,
@@ -334,6 +366,8 @@ impl ShapeTool {
     pub fn filled_ellipse() -> Self {
         Self::new(Outline::Ellipse, true)
     }
+
+    ink_options!();
 
     pub fn shape(&self) -> &Shape {
         &self.shape
@@ -392,7 +426,8 @@ impl ShapeTool {
     fn step(&mut self, context: &ToolContext, last: bool) -> Vec<Command> {
         let fill = self.filled() && (last || self.preview_filled);
         let centers = self.centers(fill);
-        self.preview.redraw(context, &self.shape, &centers)
+        self.preview
+            .redraw(context, &self.shape, &centers, &self.ink)
     }
 }
 
@@ -501,6 +536,7 @@ impl Tool for ShapeTool {
 /// drag sets the ends, and the next two clicks set the control points.
 #[derive(Default)]
 pub struct Curve {
+    ink: InkOptions,
     shape: Shape,
     stroke: [(i32, i32); 4],
     clicks: u8,
@@ -508,6 +544,8 @@ pub struct Curve {
 }
 
 impl Curve {
+    ink_options!();
+
     pub fn shape(&self) -> &Shape {
         &self.shape
     }
@@ -519,7 +557,8 @@ impl Curve {
     fn step(&mut self, context: &ToolContext) -> Vec<Command> {
         let mut centers = Vec::new();
         curve(&self.stroke, |x, y| centers.push((x, y)));
-        self.preview.redraw(context, &self.shape, &centers)
+        self.preview
+            .redraw(context, &self.shape, &centers, &self.ink)
     }
 }
 
@@ -580,6 +619,7 @@ impl Tool for Curve {
 /// corner, and a click without moving finishes the shape.
 #[derive(Default)]
 pub struct Polygon {
+    ink: InkOptions,
     shape: Shape,
     points: Vec<(i32, i32)>,
     open: bool,
@@ -587,6 +627,8 @@ pub struct Polygon {
 }
 
 impl Polygon {
+    ink_options!();
+
     pub fn shape(&self) -> &Shape {
         &self.shape
     }
@@ -621,7 +663,8 @@ impl Tool for Polygon {
         }
         self.points.extend([at(point); 2]);
         let centers = lines(&self.points, false);
-        self.preview.redraw(context, &self.shape, &centers)
+        self.preview
+            .redraw(context, &self.shape, &centers, &self.ink)
     }
 
     fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
@@ -629,7 +672,8 @@ impl Tool for Polygon {
             *last = at(point);
         }
         let centers = lines(&self.points, false);
-        self.preview.redraw(context, &self.shape, &centers)
+        self.preview
+            .redraw(context, &self.shape, &centers, &self.ink)
     }
 
     fn release(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
@@ -639,7 +683,9 @@ impl Tool for Polygon {
             return Vec::new();
         }
         let centers = lines(&self.points, true);
-        let commands = self.preview.redraw(context, &self.shape, &centers);
+        let commands = self
+            .preview
+            .redraw(context, &self.shape, &centers, &self.ink);
         self.preview.clear();
         self.points.clear();
         commands

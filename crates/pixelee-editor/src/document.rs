@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use crate::commands::select::SelectCommand;
-use crate::{Command, Edit, Modifiers, Point, Session, Tool, ToolContext};
+use crate::{Button, Command, Edit, Modifiers, Point, Session, Tool, ToolContext};
 use pixelee_codecs::{Project, Result};
 use pixelee_core::{Image, Layer, LayerId, Mask, Rect, Rgba, Sprite};
 
@@ -16,6 +16,9 @@ pub struct Document {
     frame: u16,
     layer: Option<LayerId>,
     modifiers: Modifiers,
+    background: Rgba,
+    button: Button,
+    shade: Vec<u8>,
     gesture: Option<Gesture>,
 }
 
@@ -43,6 +46,9 @@ impl Document {
             frame: 0,
             layer,
             modifiers: Modifiers::default(),
+            background: [0, 0, 0, 255],
+            button: Button::Primary,
+            shade: Vec::new(),
             gesture: None,
         }
     }
@@ -151,6 +157,22 @@ impl Document {
     /// The keys that tools see from now on.
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
         self.modifiers = modifiers;
+    }
+
+    /// The background color that tools see from now on. LibreSprite starts
+    /// with black.
+    pub fn set_background_color(&mut self, color: Rgba) {
+        self.background = color;
+    }
+
+    /// The pointer button of the following gestures.
+    pub fn set_button(&mut self, button: Button) {
+        self.button = button;
+    }
+
+    /// The palette indices that the shading ink steps through.
+    pub fn set_shade(&mut self, shade: Vec<u8>) {
+        self.shade = shade;
     }
 
     pub fn press(&mut self, tool: &mut dyn Tool, at: Point, color: Rgba) -> Result<Feedback> {
@@ -429,6 +451,9 @@ impl Document {
             color,
             rendered,
             modifiers: self.modifiers,
+            background: self.background,
+            button: self.button,
+            shade: &self.shade,
             continues: false,
         }
     }
@@ -437,16 +462,21 @@ impl Document {
         let mut feedback = Feedback::default();
         for command in commands {
             match command {
-                Command::Paint { mut points, color } => {
+                Command::Paint {
+                    mut points,
+                    ink,
+                    source,
+                } => {
                     if let Some(mask) = self.mask() {
                         points.retain(|&(x, y)| mask.contains(x.into(), y.into()));
                     }
-                    let edit = self.session.paint(
+                    let edit = self.session.paint_ink(
                         self.frame,
                         self.layer
                             .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?,
                         &points,
-                        color,
+                        &ink,
+                        source,
                     )?;
                     feedback.edits.extend(edit);
                 }

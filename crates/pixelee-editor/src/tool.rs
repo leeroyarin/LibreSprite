@@ -1,19 +1,45 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use crate::Point;
-use pixelee_core::{Image, LayerId, Mask, Rgba, Sprite};
+use pixelee_core::{Image, InkPaint, LayerId, Mask, Rgba, Sprite};
 
 /// What a tool can read while it handles input.
 pub struct ToolContext<'a> {
     pub sprite: &'a Sprite,
     pub frame: u16,
     pub layer: Option<LayerId>,
+    /// The foreground color.
     pub color: Rgba,
+    pub background: Rgba,
+    pub button: Button,
+    /// Palette indices for the shading ink. With fewer than two, shading
+    /// steps through the whole palette.
+    pub shade: &'a [u8],
     /// Optional composited RGBA pixels for the current frame.
     pub rendered: Option<&'a Image>,
     pub modifiers: Modifiers,
     /// Whether this press continues a gesture held open between clicks.
     pub continues: bool,
+}
+
+/// The pointer button of a gesture. The secondary button swaps the
+/// foreground and background colors and changes some inks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Button {
+    #[default]
+    Primary,
+    Secondary,
+}
+
+/// Which pixels an ink reads, after LibreSprite's trace policies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InkSource {
+    /// The pixels when the gesture began, so a stroke does not build up
+    /// over itself.
+    #[default]
+    Start,
+    /// The pixels as they are now, so each step works on the last one.
+    Current,
 }
 
 /// Keys held during a gesture that change how shape tools draw.
@@ -33,8 +59,13 @@ pub struct Modifiers {
 /// A change that a tool asks the document to make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Paints canvas points on the current cel. Points outside the selection are skipped.
-    Paint { points: Vec<Point>, color: Rgba },
+    /// Paints canvas points on the current cel with an ink. Points outside
+    /// the selection are skipped.
+    Paint {
+        points: Vec<Point>,
+        ink: InkPaint,
+        source: InkSource,
+    },
     /// Puts canvas points of the current cel back to how they were when the
     /// gesture began, so a tool can redraw its preview.
     Restore(Vec<Point>),

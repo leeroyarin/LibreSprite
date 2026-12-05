@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+use crate::InkSource;
 use pixelee_codecs::{EncodedFile, Error, Project, Result};
-use pixelee_core::{Cel, Depth, History, Image, LayerId, Rect, Rgba, Sprite};
+use pixelee_core::{Cel, Depth, History, Image, InkPaint, LayerId, Rect, Rgba, Sprite};
 use std::io::{Seek, Write};
 use std::path::Path;
 
@@ -192,6 +193,37 @@ impl Session {
                 return Ok(None);
             }
             Ok(Some(paint_region(sprite, frame, layer, points, old_bounds)))
+        })
+    }
+
+    /// Paints canvas points with an ink. Inside a gesture, `InkSource::Start`
+    /// reads the pixels as they were when the gesture began, like
+    /// LibreSprite's accumulate and last trace policies.
+    pub fn paint_ink(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        points: &[(u16, u16)],
+        ink: &InkPaint,
+        source: InkSource,
+    ) -> Result<Option<Edit>> {
+        let reader = match (&self.gesture, source) {
+            (Some(gesture), InkSource::Start) => &gesture.before,
+            _ => &self.history.sprite,
+        };
+        let pixels = reader.ink_pixels(frame, layer, points, ink);
+        if pixels.is_empty() {
+            return Ok(None);
+        }
+        let points: Vec<_> = pixels.iter().map(|(point, _)| *point).collect();
+        self.apply(|sprite| {
+            let old_bounds = cel_bounds(sprite, frame, layer);
+            if !sprite.paint_native(frame, layer, &pixels)? {
+                return Ok(None);
+            }
+            Ok(Some(paint_region(
+                sprite, frame, layer, &points, old_bounds,
+            )))
         })
     }
 

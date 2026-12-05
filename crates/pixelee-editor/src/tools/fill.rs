@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use super::brush::{Area, paint};
-use crate::{Command, Point, Tool, ToolContext};
+use super::ink::{InkOptions, ink_options};
+use crate::{Command, InkSource, Point, Tool, ToolContext};
 use pixelee_core::floodfill::{flood_fill, pixels_match};
 use pixelee_core::{Depth, Image, Mask, Sprite};
 
@@ -17,6 +18,7 @@ pub enum FillReference {
 
 /// Fills the area around the pressed pixel with the current color.
 pub struct PaintBucket {
+    ink: InkOptions,
     tolerance: u8,
     contiguous: bool,
     reference: FillReference,
@@ -26,6 +28,7 @@ impl Default for PaintBucket {
     /// LibreSprite's defaults: tolerance 0, contiguous, active layer.
     fn default() -> Self {
         Self {
+            ink: InkOptions::default(),
             tolerance: 0,
             contiguous: true,
             reference: FillReference::ActiveLayer,
@@ -34,6 +37,8 @@ impl Default for PaintBucket {
 }
 
 impl PaintBucket {
+    ink_options!();
+
     pub fn tolerance(&self) -> u8 {
         self.tolerance
     }
@@ -177,7 +182,7 @@ impl Tool for PaintBucket {
         flood(context, at, settings, mask, |x1, y, x2| {
             area.hline(x1, y, x2)
         });
-        paint(area.points(), context.color)
+        paint(area.points(), self.ink.paint(context), InkSource::Start)
     }
 
     fn drag(&mut self, _context: &ToolContext, _at: Point) -> Vec<Command> {

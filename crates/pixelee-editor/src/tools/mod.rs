@@ -4,12 +4,14 @@
 
 mod brush;
 mod fill;
+mod ink;
 mod picker;
 mod select;
 mod shapes;
 
 pub use brush::Brush;
 pub use fill::{FillReference, PaintBucket};
+pub use ink::{InkOptions, Replace};
 pub use picker::{Picker, sample};
 pub use select::{Lasso, MagicWand, Marquee, PolygonalLasso};
 pub use shapes::{Contour, Curve, Polygon, ShapeTool, Spray};
@@ -37,5 +39,7 @@ pub fn all() -> Vec<Box<dyn Tool>> {
         Box::new(ShapeTool::ellipse()),
         Box::new(ShapeTool::filled_ellipse()),
         Box::new(Polygon::default()),
+        Box::new(Brush::blur()),
+        Box::new(Brush::jumble()),
     ]
 }

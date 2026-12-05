@@ -1,34 +1,63 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use crate::{Command, Point, Tool, ToolContext};
-use pixelee_core::{Brush as Shape, Freehand, FreehandAlgorithm, Rgba, Sprite};
+use super::ink::{InkOptions, Replace, eraser};
+use crate::{Command, InkSource, Point, Tool, ToolContext};
+use pixelee_core::{Brush as Shape, BrushType, Freehand, FreehandAlgorithm, Ink, InkPaint, Sprite};
 
-/// A freehand tool that stamps a brush shape along the pointer path, painting
-/// the current color or erasing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Pencil,
+    Eraser,
+    Blur,
+    Jumble,
+}
+
+/// A freehand tool that stamps a brush shape along the pointer path: the
+/// pencil, the eraser, and the blur and jumble tools.
 pub struct Brush {
-    eraser: bool,
+    kind: Kind,
     shape: Shape,
     algorithm: FreehandAlgorithm,
     stroke: Freehand,
+    ink: InkOptions,
+    replace: Replace,
+    /// The last pointer position and a counter, for the jumble ink.
+    last: (i32, i32),
+    seed: u32,
 }
 
 impl Brush {
     pub fn pencil() -> Self {
-        Self::new(false)
+        Self::new(Kind::Pencil, Shape::default())
     }
 
     pub fn eraser() -> Self {
-        Self::new(true)
+        Self::new(Kind::Eraser, Shape::default())
     }
 
-    fn new(eraser: bool) -> Self {
-        let shape = Shape::default();
+    /// Blurs pixels under the brush, like LibreSprite's blur tool. Its brush
+    /// starts at 16 pixels.
+    pub fn blur() -> Self {
+        Self::new(Kind::Blur, sized(16))
+    }
+
+    /// Moves pixels under the brush around at random, like LibreSprite's
+    /// jumble tool. Its brush starts at 16 pixels.
+    pub fn jumble() -> Self {
+        Self::new(Kind::Jumble, sized(16))
+    }
+
+    fn new(kind: Kind, shape: Shape) -> Self {
         let algorithm = FreehandAlgorithm::default();
         Self {
-            eraser,
+            kind,
             stroke: Freehand::new(algorithm, shape.size()),
             shape,
             algorithm,
+            ink: InkOptions::default(),
+            replace: Replace::default(),
+            last: (0, 0),
+            seed: 0,
         }
     }
 
@@ -49,6 +78,29 @@ impl Brush {
     pub fn set_algorithm(&mut self, algorithm: FreehandAlgorithm) {
         self.algorithm = algorithm;
     }
+
+    /// The ink option and opacity. The eraser, blur and jumble tools use
+    /// only the opacity.
+    pub fn ink(&self) -> InkOptions {
+        self.ink
+    }
+
+    pub fn set_ink(&mut self, ink: InkOptions) {
+        self.ink = ink;
+    }
+
+    /// What the eraser's secondary button replaces.
+    pub fn replace(&self) -> Replace {
+        self.replace
+    }
+
+    pub fn set_replace(&mut self, replace: Replace) {
+        self.replace = replace;
+    }
+}
+
+fn sized(size: u16) -> Shape {
+    Shape::new(BrushType::Circle, size, 0)
 }
 
 /// Stamps `shape` at each center and returns the covered canvas pixels once
@@ -140,31 +192,73 @@ impl Area {
 }
 
 /// One paint command, or none when no pixel is covered.
-pub(crate) fn paint(points: Vec<Point>, color: Rgba) -> Vec<Command> {
+pub(crate) fn paint(points: Vec<Point>, ink: InkPaint, source: InkSource) -> Vec<Command> {
     if points.is_empty() {
         return Vec::new();
     }
-    vec![Command::Paint { points, color }]
+    vec![Command::Paint {
+        points,
+        ink,
+        source,
+    }]
 }
 
 impl Brush {
-    fn paint(&self, context: &ToolContext, centers: &[(i32, i32)]) -> Vec<Command> {
-        let color = if self.eraser { [0; 4] } else { context.color };
-        paint(stamp(context.sprite, &self.shape, centers), color)
+    fn paint(
+        &mut self,
+        context: &ToolContext,
+        centers: &[(i32, i32)],
+        at: (i32, i32),
+    ) -> Vec<Command> {
+        let (ink, source) = match self.kind {
+            Kind::Pencil => (self.ink.paint(context), InkSource::Start),
+            Kind::Eraser => (
+                eraser(context, self.ink.opacity, self.replace),
+                InkSource::Start,
+            ),
+            Kind::Blur => (self.ink.effect(context, Ink::Blur), InkSource::Start),
+            Kind::Jumble => {
+                // LibreSprite moves pixels against the pointer movement and
+                // reads each step's result.
+                let speed = (at.0 - self.last.0, at.1 - self.last.1);
+                self.seed = self.seed.wrapping_add(1);
+                let ink = Ink::Jumble {
+                    speed,
+                    seed: self.seed,
+                };
+                (self.ink.effect(context, ink), InkSource::Current)
+            }
+        };
+        self.last = at;
+        paint(stamp(context.sprite, &self.shape, centers), ink, source)
     }
 }
 
 impl Tool for Brush {
     fn id(&self) -> &'static str {
-        if self.eraser { "eraser" } else { "pencil" }
+        match self.kind {
+            Kind::Pencil => "pencil",
+            Kind::Eraser => "eraser",
+            Kind::Blur => "blur",
+            Kind::Jumble => "jumble",
+        }
     }
 
     fn label(&self) -> &'static str {
-        if self.eraser { "Eraser" } else { "Pencil" }
+        match self.kind {
+            Kind::Pencil => "Pencil",
+            Kind::Eraser => "Eraser",
+            Kind::Blur => "Blur",
+            Kind::Jumble => "Jumble",
+        }
     }
 
     fn key(&self) -> char {
-        if self.eraser { 'e' } else { 'b' }
+        match self.kind {
+            Kind::Pencil => 'b',
+            Kind::Eraser => 'e',
+            Kind::Blur | Kind::Jumble => 'r',
+        }
     }
 
     fn edits(&self) -> bool {
@@ -173,17 +267,20 @@ impl Tool for Brush {
 
     fn press(&mut self, context: &ToolContext, at: Point) -> Vec<Command> {
         self.stroke = Freehand::new(self.algorithm, self.shape.size());
-        let centers = self.stroke.press(i32::from(at.0), i32::from(at.1));
-        self.paint(context, &centers)
+        let at = (i32::from(at.0), i32::from(at.1));
+        self.last = at;
+        let centers = self.stroke.press(at.0, at.1);
+        self.paint(context, &centers, at)
     }
 
     fn drag(&mut self, context: &ToolContext, at: Point) -> Vec<Command> {
-        let centers = self.stroke.movement(i32::from(at.0), i32::from(at.1));
-        self.paint(context, &centers)
+        let at = (i32::from(at.0), i32::from(at.1));
+        let centers = self.stroke.movement(at.0, at.1);
+        self.paint(context, &centers, at)
     }
 
-    fn release(&mut self, context: &ToolContext, _at: Point) -> Vec<Command> {
+    fn release(&mut self, context: &ToolContext, at: Point) -> Vec<Command> {
         let centers = self.stroke.release();
-        self.paint(context, &centers)
+        self.paint(context, &centers, (i32::from(at.0), i32::from(at.1)))
     }
 }

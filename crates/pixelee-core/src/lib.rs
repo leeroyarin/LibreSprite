@@ -6,6 +6,7 @@ mod blend;
 pub mod brush;
 pub mod floodfill;
 mod image;
+pub mod ink;
 pub mod mask;
 mod model;
 mod render;
@@ -13,6 +14,7 @@ mod tile;
 
 pub use brush::{Brush, BrushType, Freehand, FreehandAlgorithm};
 pub use image::{Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Rect, Rgba};
+pub use ink::{Ink, InkPaint, InkType};
 pub use mask::{Mask, Modification, Selection, SelectionMode};
 pub use model::{
     BlendMode, Cel, CelData, Frame, Layer, LayerFlag, LayerFlags, LayerId, PaletteEntry, Tag,
@@ -580,62 +582,99 @@ impl Sprite {
         points: &[(u16, u16)],
         color: Rgba,
     ) -> Result<bool> {
+        self.paint_layer(layer)?;
+        let native = self.native_color(frame, color)?;
+        let mut value = [0; 4];
+        value[..native.len()].copy_from_slice(&native);
+        self.write_pixels(frame, layer, points, |_| value)
+    }
+
+    /// Writes values in the sprite's format, such as those from
+    /// [`Sprite::ink_pixels`]. Only the first channels of each value are used.
+    pub fn paint_native(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        pixels: &[((u16, u16), ink::Pixel)],
+    ) -> Result<bool> {
+        self.paint_layer(layer)?;
+        let points: Vec<_> = pixels.iter().map(|(point, _)| *point).collect();
+        self.write_pixels(frame, layer, &points, |index| pixels[index].1)
+    }
+
+    fn paint_layer(&self, layer: LayerId) -> Result<()> {
         let layer_info = self.layer(layer).ok_or(Error::Invalid("missing layer"))?;
         if layer_info.is_group() || !layer_info.editable() {
             return Err(Error::Invalid("choose an editable image layer"));
         }
-        let native = self.native_color(frame, color)?;
+        Ok(())
+    }
+
+    /// Writes `value(index)` at each canvas point, growing the cel as
+    /// needed. Transparent values never grow the cel.
+    fn write_pixels(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        points: &[(u16, u16)],
+        value: impl Fn(usize) -> ink::Pixel,
+    ) -> Result<bool> {
         let Some(current) = self.frames.get(usize::from(frame)) else {
             return Err(Error::Invalid("missing frame"));
         };
-        let origin = current.cels.get(&layer);
-        let previous = self.image(frame, layer);
+        let channels = self.depth.channels();
         let fill = if self.depth == Depth::Indexed {
             self.transparent
         } else {
             0
         };
+        let clear = |pixel: &ink::Pixel| {
+            if self.depth == Depth::Indexed {
+                pixel[0] == fill
+            } else {
+                pixel[channels - 1] == 0
+            }
+        };
+        let origin = current.cels.get(&layer);
+        let previous = self.image(frame, layer);
+        let inside = |x, y| x < self.width && y < self.height;
         let mut left = i32::from(self.width);
         let mut top = i32::from(self.height);
         let mut right = 0;
         let mut bottom = 0;
-        for &(x, y) in points {
-            if x < self.width && y < self.height {
+        for (index, &(x, y)) in points.iter().enumerate() {
+            if inside(x, y) && !clear(&value(index)) {
                 left = left.min(i32::from(x));
                 top = top.min(i32::from(y));
                 right = right.max(i32::from(x) + 1);
                 bottom = bottom.max(i32::from(y) + 1);
             }
         }
-        if left >= right || top >= bottom || (previous.is_none() && color[3] == 0) {
-            return Ok(false);
-        }
         let (old_x, old_y) = origin.map_or((0, 0), |cel| (i32::from(cel.x), i32::from(cel.y)));
         if let Some(image) = previous {
-            if color[3] == 0
-                && (right <= old_x
-                    || bottom <= old_y
-                    || left >= old_x + i32::from(image.width())
-                    || top >= old_y + i32::from(image.height()))
-            {
-                return Ok(false);
-            }
             left = left.min(old_x);
             top = top.min(old_y);
             right = right.max(old_x + i32::from(image.width()));
             bottom = bottom.max(old_y + i32::from(image.height()));
         }
+        if left >= right || top >= bottom {
+            return Ok(false);
+        }
         let w = u16::try_from(right - left).map_err(|_| Error::ImageTooLarge)?;
         let h = u16::try_from(bottom - top).map_err(|_| Error::ImageTooLarge)?;
-        let inside = |x, y| x < self.width && y < self.height;
+        let within = |x: u16, y: u16| {
+            inside(x, y)
+                && (left..right).contains(&i32::from(x))
+                && (top..bottom).contains(&i32::from(y))
+        };
         let paint = |image: &mut Image| {
             let mut changed = false;
-            for &(x, y) in points {
-                if inside(x, y) {
+            for (index, &(x, y)) in points.iter().enumerate() {
+                if within(x, y) {
                     changed |= image.set_pixel(
                         (i32::from(x) - left) as u16,
                         (i32::from(y) - top) as u16,
-                        &native,
+                        &value(index)[..channels],
                     );
                 }
             }
@@ -645,8 +684,9 @@ impl Sprite {
             (left, top, w, h) == (old_x, old_y, image.width(), image.height())
         });
         if !same_bounds
-            && !points.iter().any(|&(x, y)| {
-                inside(x, y)
+            && !points.iter().enumerate().any(|(index, &(x, y))| {
+                let value = value(index);
+                within(x, y)
                     && previous
                         .and_then(|image| {
                             let x = u16::try_from(i32::from(x) - old_x).ok()?;
@@ -654,8 +694,8 @@ impl Sprite {
                             image.pixel(x, y)
                         })
                         .map_or_else(
-                            || native.iter().any(|&byte| byte != fill),
-                            |pixel| pixel != native,
+                            || value[..channels].iter().any(|&byte| byte != fill),
+                            |pixel| pixel != &value[..channels],
                         )
             })
         {
