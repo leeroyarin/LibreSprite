@@ -2,14 +2,10 @@
 
 use super::brush::{paint, stamp};
 use super::ink::{InkOptions, ink_options};
-use crate::{Command, InkSource, Modifiers, Point, Tool, ToolContext};
+use crate::{Command, InkSource, Modifiers, Point, Position, Tool, ToolContext};
 use pixelee_core::brush::{curve, ellipse, ellipse_fill, line, polygon, rectangle};
 use pixelee_core::{Brush as Shape, Freehand, FreehandAlgorithm};
 use std::f64::consts::PI;
-
-pub(crate) fn at(point: Point) -> (i32, i32) {
-    (i32::from(point.0), i32::from(point.1))
-}
 
 /// Brush centers that join `points` with lines and close the outline, like
 /// LibreSprite's filled line intertwiner. With `fill` and at least three
@@ -54,7 +50,7 @@ impl Preview {
         centers: &[(i32, i32)],
         ink: &InkOptions,
     ) -> Vec<Command> {
-        let points = stamp(context.sprite, shape, centers);
+        let points = stamp(context, shape, centers);
         let mut commands = Vec::new();
         let painted = std::mem::replace(&mut self.painted, points.clone());
         if !painted.is_empty() {
@@ -173,33 +169,33 @@ impl Tool for Spray {
         true
     }
 
-    fn press(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+    fn press(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         let mut centers = Vec::new();
         self.remainder = 0.0;
-        self.last = Some(at(point));
-        self.spray(at(point), &mut centers);
+        self.last = Some(point);
+        self.spray(point, &mut centers);
         paint(
-            stamp(context.sprite, &self.shape, &centers),
+            stamp(context, &self.shape, &centers),
             self.ink.paint(context),
             InkSource::Current,
         )
     }
 
-    fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+    fn drag(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         // Each step sprays the previous and the current sample, as LibreSprite does.
         let mut centers = Vec::new();
-        if let Some(previous) = self.last.replace(at(point)) {
+        if let Some(previous) = self.last.replace(point) {
             self.spray(previous, &mut centers);
         }
-        self.spray(at(point), &mut centers);
+        self.spray(point, &mut centers);
         paint(
-            stamp(context.sprite, &self.shape, &centers),
+            stamp(context, &self.shape, &centers),
             self.ink.paint(context),
             InkSource::Current,
         )
     }
 
-    fn release(&mut self, _context: &ToolContext, _point: Point) -> Vec<Command> {
+    fn release(&mut self, _context: &ToolContext, _point: Position) -> Vec<Command> {
         self.last = None;
         Vec::new()
     }
@@ -277,34 +273,34 @@ impl Tool for Contour {
         true
     }
 
-    fn press(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
-        let (x, y) = at(point);
+    fn press(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
+        let (x, y) = point;
         self.stroke = Freehand::new(self.algorithm, self.shape.size());
         self.samples = vec![(x, y)];
         let centers = self.stroke.press(x, y);
         paint(
-            stamp(context.sprite, &self.shape, &centers),
+            stamp(context, &self.shape, &centers),
             self.ink.paint(context),
             InkSource::Start,
         )
     }
 
-    fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
-        let (x, y) = at(point);
+    fn drag(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
+        let (x, y) = point;
         self.samples.push((x, y));
         let centers = self.stroke.movement(x, y);
         paint(
-            stamp(context.sprite, &self.shape, &centers),
+            stamp(context, &self.shape, &centers),
             self.ink.paint(context),
             InkSource::Start,
         )
     }
 
-    fn release(&mut self, context: &ToolContext, _point: Point) -> Vec<Command> {
+    fn release(&mut self, context: &ToolContext, _point: Position) -> Vec<Command> {
         let centers = self.fill();
         self.samples.clear();
         paint(
-            stamp(context.sprite, &self.shape, &centers),
+            stamp(context, &self.shape, &centers),
             self.ink.paint(context),
             InkSource::Start,
         )
@@ -509,19 +505,19 @@ impl Tool for ShapeTool {
         true
     }
 
-    fn press(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+    fn press(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         self.preview.clear();
-        self.first = at(point);
+        self.first = point;
         self.stroke = [self.first; 2];
         self.step(context, false)
     }
 
-    fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
-        self.movement(at(point), context.modifiers);
+    fn drag(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
+        self.movement(point, context.modifiers);
         self.step(context, false)
     }
 
-    fn release(&mut self, context: &ToolContext, _point: Point) -> Vec<Command> {
+    fn release(&mut self, context: &ToolContext, _point: Position) -> Vec<Command> {
         let commands = if self.filled() {
             self.step(context, true)
         } else {
@@ -580,19 +576,18 @@ impl Tool for Curve {
         true
     }
 
-    fn press(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+    fn press(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         if context.continues {
             self.clicks += 1;
         } else {
             self.preview.clear();
-            self.stroke = [at(point); 4];
+            self.stroke = [point; 4];
             self.clicks = 0;
         }
         self.step(context)
     }
 
-    fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
-        let point = at(point);
+    fn drag(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         match self.clicks {
             0 => self.stroke[1..].fill(point),
             1 | 2 => self.stroke[1..3].fill(point),
@@ -602,7 +597,7 @@ impl Tool for Curve {
         self.step(context)
     }
 
-    fn release(&mut self, _context: &ToolContext, _point: Point) -> Vec<Command> {
+    fn release(&mut self, _context: &ToolContext, _point: Position) -> Vec<Command> {
         self.clicks += 1;
         if !self.holds_gesture() {
             self.preview.clear();
@@ -656,28 +651,27 @@ impl Tool for Polygon {
         true
     }
 
-    fn press(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+    fn press(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         if !context.continues {
             self.preview.clear();
             self.points.clear();
         }
-        self.points.extend([at(point); 2]);
+        self.points.extend([point; 2]);
         let centers = lines(&self.points, false);
         self.preview
             .redraw(context, &self.shape, &centers, &self.ink)
     }
 
-    fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+    fn drag(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         if let Some(last) = self.points.last_mut() {
-            *last = at(point);
+            *last = point;
         }
         let centers = lines(&self.points, false);
         self.preview
             .redraw(context, &self.shape, &centers, &self.ink)
     }
 
-    fn release(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
-        let point = at(point);
+    fn release(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         self.open = !self.points.ends_with(&[point, point]);
         if self.open {
             return Vec::new();

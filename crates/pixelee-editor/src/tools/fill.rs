@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use super::brush::{Area, paint};
+use super::brush::{Area, paint, symmetric};
 use super::ink::{InkOptions, ink_options};
-use crate::{Command, InkSource, Point, Tool, ToolContext};
+use crate::{Command, InkSource, Position, Tool, ToolContext};
 use pixelee_core::floodfill::{flood_fill, pixels_match};
 use pixelee_core::{Depth, Image, Mask, Sprite};
 
@@ -124,7 +124,7 @@ fn source<'a>(context: &ToolContext<'a>, reference: FillReference) -> Option<Sou
 /// LibreSprite's flood fill point shape. Pixels outside `mask` do not match.
 pub(crate) fn flood(
     context: &ToolContext,
-    at: Point,
+    at: Position,
     (tolerance, contiguous, reference): (u8, bool, FillReference),
     mask: Option<&Mask>,
     hline: impl FnMut(i32, i32, i32),
@@ -134,7 +134,12 @@ pub(crate) fn flood(
         return;
     };
     let depth = source.depth(sprite);
-    let start = (i32::from(at.0), i32::from(at.1));
+    let start = at;
+    if !(0..i32::from(sprite.width)).contains(&start.0)
+        || !(0..i32::from(sprite.height)).contains(&start.1)
+    {
+        return;
+    }
     let seed = source.pixel(start.0, start.1).to_vec();
     flood_fill(
         sprite.width,
@@ -166,7 +171,7 @@ impl Tool for PaintBucket {
         true
     }
 
-    fn press(&mut self, context: &ToolContext, at: Point) -> Vec<Command> {
+    fn press(&mut self, context: &ToolContext, at: Position) -> Vec<Command> {
         let Some(mut area) = Area::new(
             context.sprite,
             0,
@@ -179,13 +184,16 @@ impl Tool for PaintBucket {
         // Like LibreSprite, the fill does not cross the selection edge.
         let mask = context.sprite.selection().active();
         let settings = (self.tolerance, self.contiguous, self.reference);
-        flood(context, at, settings, mask, |x1, y, x2| {
-            area.hline(x1, y, x2)
-        });
+        // Each symmetry copy of the pressed point fills from the same pixels.
+        for seed in symmetric(context, at, (1, 1)) {
+            flood(context, seed, settings, mask, |x1, y, x2| {
+                area.hline(x1, y, x2)
+            });
+        }
         paint(area.points(), self.ink.paint(context), InkSource::Start)
     }
 
-    fn drag(&mut self, _context: &ToolContext, _at: Point) -> Vec<Command> {
+    fn drag(&mut self, _context: &ToolContext, _at: Position) -> Vec<Command> {
         Vec::new()
     }
 }

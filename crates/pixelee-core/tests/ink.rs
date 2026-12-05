@@ -5,7 +5,9 @@
 //! `src/doc/palette.cpp`.
 
 use pixelee_core::ink::{find_bestfit, find_exact_match};
-use pixelee_core::{Depth, Ink, InkPaint, LayerFlag, LayerId, PaletteEntry, Rgba, Sprite};
+use pixelee_core::{
+    Depth, Ink, InkPaint, LayerFlag, LayerId, PaletteEntry, Rgba, Sprite, TiledMode,
+};
 
 const BLACK: Rgba = [0, 0, 0, 255];
 const RED: Rgba = [255, 0, 0, 255];
@@ -45,6 +47,7 @@ fn ink(ink: Ink, primary: Rgba, secondary: Rgba, opacity: u8) -> InkPaint {
         primary,
         secondary,
         opacity,
+        tiled: TiledMode::default(),
     }
 }
 
@@ -335,4 +338,35 @@ fn paint_native_writes_values_and_grows_the_cel() {
     let (mut sprite, layer) = make(Depth::Rgba, &[&RED]);
     assert!(!sprite.paint_native(0, layer, &[((2, 2), [0; 4])]).unwrap());
     assert_eq!(sprite.image(0, layer).unwrap().width(), 1);
+}
+
+#[test]
+fn tiled_blur_reads_across_the_edges() {
+    let clear: &[u8] = &[0, 0, 0, 0];
+    let (sprite, layer) = make(
+        Depth::Rgba,
+        &[
+            clear,
+            clear,
+            clear,
+            clear,
+            clear,
+            clear,
+            clear,
+            clear,
+            &[90, 90, 90, 255],
+        ],
+    );
+    let mut blur = ink(Ink::Blur, BLACK, BLACK, 255);
+    // Without tiling the corner repeats itself and sees nothing opaque.
+    assert_eq!(at(&sprite, layer, (0, 0), &blur), Some(clear.to_vec()));
+    // Tiled on both axes, (-1, -1) is the opposite corner.
+    blur.tiled = TiledMode { x: true, y: true };
+    assert_eq!(
+        at(&sprite, layer, (0, 0), &blur),
+        Some(vec![90, 90, 90, 28])
+    );
+    // Tiled on one axis, the other still clamps.
+    blur.tiled = TiledMode { x: true, y: false };
+    assert_eq!(at(&sprite, layer, (0, 0), &blur), Some(clear.to_vec()));
 }

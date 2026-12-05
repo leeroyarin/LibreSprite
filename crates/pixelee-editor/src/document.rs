@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use crate::commands::select::SelectCommand;
-use crate::{Button, Command, Edit, Modifiers, Point, Session, Tool, ToolContext};
+use crate::tools::Symmetry;
+use crate::{Button, Command, Edit, Modifiers, Point, Position, Session, Tool, ToolContext};
 use pixelee_codecs::{Project, Result};
-use pixelee_core::{Image, Layer, LayerId, Mask, Rect, Rgba, Sprite};
+use pixelee_core::ink::wrap;
+use pixelee_core::{Image, Layer, LayerId, Mask, Rect, Rgba, Sprite, TiledMode};
 
 /// The editing state of one open document: its session, the current frame and
 /// layer, the selection, and the gesture in progress.
@@ -19,13 +21,15 @@ pub struct Document {
     background: Rgba,
     button: Button,
     shade: Vec<u8>,
+    symmetry: Symmetry,
+    tiled: TiledMode,
     gesture: Option<Gesture>,
 }
 
 enum Gesture {
     /// `held` names the tool whose gesture stays open between clicks.
     Tool {
-        last: Point,
+        last: Position,
         held: Option<&'static str>,
     },
     Control,
@@ -49,6 +53,8 @@ impl Document {
             background: [0, 0, 0, 255],
             button: Button::Primary,
             shade: Vec::new(),
+            symmetry: Symmetry::default(),
+            tiled: TiledMode::default(),
             gesture: None,
         }
     }
@@ -175,6 +181,51 @@ impl Document {
         self.shade = shade;
     }
 
+    pub fn symmetry(&self) -> Symmetry {
+        self.symmetry
+    }
+
+    /// The symmetry that painting tools use from the next press.
+    pub fn set_symmetry(&mut self, symmetry: Symmetry) {
+        self.symmetry = symmetry;
+    }
+
+    pub fn tiled_mode(&self) -> TiledMode {
+        self.tiled
+    }
+
+    /// In tiled mode painting wraps at the canvas edges, and pointer
+    /// positions may be given within the canvas: a move across an edge
+    /// continues the stroke past it instead of jumping back.
+    pub fn set_tiled_mode(&mut self, tiled: TiledMode) {
+        self.tiled = tiled;
+    }
+
+    /// The tool position of a pointer position. In tiled mode a gesture
+    /// takes the shortest way to the pointer, so strokes cross the edges.
+    fn position(&self, at: Point) -> Position {
+        let at = (i32::from(at.0), i32::from(at.1));
+        let Some(Gesture::Tool { last, .. }) = self.gesture else {
+            return at;
+        };
+        let sprite = self.sprite();
+        let unwrap = |value: i32, last: i32, size: u16, tiled: bool| {
+            let size = i32::from(size);
+            if !tiled || size == 0 {
+                return value;
+            }
+            let mut step = wrap(value - last, size);
+            if step > size / 2 {
+                step -= size;
+            }
+            last + step
+        };
+        (
+            unwrap(at.0, last.0, sprite.width, self.tiled.x),
+            unwrap(at.1, last.1, sprite.height, self.tiled.y),
+        )
+    }
+
     pub fn press(&mut self, tool: &mut dyn Tool, at: Point, color: Rgba) -> Result<Feedback> {
         self.press_with_render(tool, at, color, None)
     }
@@ -190,6 +241,11 @@ impl Document {
             self.gesture,
             Some(Gesture::Tool { held: Some(id), .. }) if id == tool.id()
         );
+        let at = if continues {
+            self.position(at)
+        } else {
+            (i32::from(at.0), i32::from(at.1))
+        };
         if !continues {
             self.finish();
             if tool.edits() {
@@ -219,10 +275,13 @@ impl Document {
         color: Rgba,
         rendered: Option<&Image>,
     ) -> Result<Feedback> {
-        let Some(Gesture::Tool { last, .. }) = &mut self.gesture else {
+        if !matches!(self.gesture, Some(Gesture::Tool { .. })) {
             return self.press_with_render(tool, at, color, rendered);
-        };
-        *last = at;
+        }
+        let at = self.position(at);
+        if let Some(Gesture::Tool { last, .. }) = &mut self.gesture {
+            *last = at;
+        }
         let commands = tool.drag(&self.context(color, rendered), at);
         self.run(commands)
     }
@@ -230,6 +289,7 @@ impl Document {
     /// Passes a pointer move without a pressed button to a tool whose
     /// gesture is open between clicks, such as the curve and polygon tools.
     pub fn hover(&mut self, tool: &mut dyn Tool, at: Point, color: Rgba) -> Result<Feedback> {
+        let at = self.position(at);
         match &mut self.gesture {
             Some(Gesture::Tool {
                 last,
@@ -454,6 +514,8 @@ impl Document {
             background: self.background,
             button: self.button,
             shade: &self.shade,
+            symmetry: self.symmetry,
+            tiled: self.tiled,
             continues: false,
         }
     }

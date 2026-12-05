@@ -57,6 +57,25 @@ pub enum Ink {
     Shading { ramp: Vec<u8>, forward: bool },
 }
 
+/// LibreSprite's tiled mode: painting past an edge continues on the
+/// opposite edge, along the x axis, the y axis or both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TiledMode {
+    pub x: bool,
+    pub y: bool,
+}
+
+impl TiledMode {
+    pub fn any(self) -> bool {
+        self.x || self.y
+    }
+}
+
+/// `value` wrapped into `0..size`, like LibreSprite's `wrap_value`.
+pub fn wrap(value: i32, size: i32) -> i32 {
+    value.rem_euclid(size.max(1))
+}
+
 /// One ink application. Colors become the target layer's pixel format as in
 /// LibreSprite: RGBA as they are, grayscale by HSV value, and indexed by
 /// the first exact palette match or else the closest entry.
@@ -66,6 +85,8 @@ pub struct InkPaint {
     pub primary: Rgba,
     pub secondary: Rgba,
     pub opacity: u8,
+    /// Wraps the neighbours that blur and jumble read.
+    pub tiled: TiledMode,
 }
 
 /// A pixel value in the sprite's format; only the first channels are used.
@@ -207,6 +228,7 @@ struct Target<'a> {
     mask: Option<u8>,
     background: bool,
     transparent: u8,
+    tiled: TiledMode,
     cel: Option<(&'a Image, i32, i32)>,
     /// LibreSprite's `RgbMap`, filled as colors are used.
     rgbmap: HashMap<usize, u8>,
@@ -261,11 +283,21 @@ impl Target<'_> {
         }
     }
 
-    /// The source pixel at a canvas point, clamped to the canvas. Pixels
-    /// outside the cel are transparent.
+    /// The source pixel at a canvas point, wrapped in tiled mode and
+    /// clamped to the canvas otherwise. Pixels outside the cel are
+    /// transparent.
     fn source(&self, x: i32, y: i32) -> Pixel {
-        let x = x.clamp(0, i32::from(self.width) - 1);
-        let y = y.clamp(0, i32::from(self.height) - 1);
+        let (width, height) = (i32::from(self.width), i32::from(self.height));
+        let x = if self.tiled.x {
+            wrap(x, width)
+        } else {
+            x.clamp(0, width - 1)
+        };
+        let y = if self.tiled.y {
+            wrap(y, height)
+        } else {
+            y.clamp(0, height - 1)
+        };
         let inside = self.cel.and_then(|(image, left, top)| {
             let u = u16::try_from(x - left).ok()?;
             let v = u16::try_from(y - top).ok()?;
@@ -498,7 +530,7 @@ impl InkPaint {
 }
 
 impl Sprite {
-    fn ink_target(&self, frame: u16, layer: LayerId) -> Target<'_> {
+    fn ink_target(&self, frame: u16, layer: LayerId, tiled: TiledMode) -> Target<'_> {
         let cel = self.cel(frame, layer).zip(self.image(frame, layer));
         let background = self.layer(layer).is_some_and(|layer| layer.background());
         Target {
@@ -509,6 +541,7 @@ impl Sprite {
             mask: (self.depth == Depth::Indexed && !background).then_some(self.transparent),
             background,
             transparent: self.transparent,
+            tiled,
             cel: cel.map(|(cel, image)| (image, i32::from(cel.x), i32::from(cel.y))),
             rgbmap: HashMap::new(),
         }
@@ -517,7 +550,7 @@ impl Sprite {
     /// Whether `color` paints fully opaque on `layer`. Indexed sprites use
     /// the alpha of the palette entry the color maps to.
     pub fn paints_opaque(&self, frame: u16, layer: LayerId, color: Rgba) -> bool {
-        let target = self.ink_target(frame, layer);
+        let target = self.ink_target(frame, layer, TiledMode::default());
         let pixel = target.color(color);
         match self.depth {
             Depth::Rgba => pixel[3] == 255,
@@ -537,7 +570,7 @@ impl Sprite {
         points: &[(u16, u16)],
         ink: &InkPaint,
     ) -> Vec<((u16, u16), Pixel)> {
-        let mut target = self.ink_target(frame, layer);
+        let mut target = self.ink_target(frame, layer, ink.tiled);
         let seed = match ink.ink {
             Ink::Jumble { seed, .. } => seed.max(1),
             _ => 1,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use crate::{Command, Point, Tool, ToolContext};
+use crate::{Command, Point, Position, Tool, ToolContext};
 use pixelee_core::{Rect, Rgba, Sprite};
 
 /// Picks the composited color under the pointer.
@@ -23,7 +23,11 @@ impl Tool for Picker {
         false
     }
 
-    fn press(&mut self, context: &ToolContext, at: Point) -> Vec<Command> {
+    fn press(&mut self, context: &ToolContext, at: Position) -> Vec<Command> {
+        let (Ok(x), Ok(y)) = (u16::try_from(at.0), u16::try_from(at.1)) else {
+            return Vec::new();
+        };
+        let at = (x, y);
         let color = match context.rendered {
             Some(image) => image
                 .pixel(at.0, at.1)
@@ -33,7 +37,7 @@ impl Tool for Picker {
         color.map(Command::Pick).into_iter().collect()
     }
 
-    fn drag(&mut self, context: &ToolContext, at: Point) -> Vec<Command> {
+    fn drag(&mut self, context: &ToolContext, at: Position) -> Vec<Command> {
         self.press(context, at)
     }
 }

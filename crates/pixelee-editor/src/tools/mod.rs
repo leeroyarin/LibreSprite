@@ -8,6 +8,7 @@ mod ink;
 mod picker;
 mod select;
 mod shapes;
+mod symmetry;
 
 pub use brush::Brush;
 pub use fill::{FillReference, PaintBucket};
@@ -15,6 +16,7 @@ pub use ink::{InkOptions, Replace};
 pub use picker::{Picker, sample};
 pub use select::{Lasso, MagicWand, Marquee, PolygonalLasso};
 pub use shapes::{Contour, Curve, Polygon, ShapeTool, Spray};
+pub use symmetry::{Rotation, Symmetry};
 
 use crate::Tool;
 

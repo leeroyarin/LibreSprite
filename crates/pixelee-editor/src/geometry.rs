@@ -5,6 +5,10 @@ use pixelee_core::Rect;
 /// A canvas pixel position.
 pub type Point = (u16, u16);
 
+/// A pointer position in canvas pixels. It may lie outside the canvas, for
+/// example while a stroke crosses the edge in tiled mode.
+pub type Position = (i32, i32);
+
 /// The smallest rectangle that contains both corners.
 pub fn rect_between(from: Point, to: Point) -> Rect {
     Rect {

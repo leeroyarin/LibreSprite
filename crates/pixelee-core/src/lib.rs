@@ -14,7 +14,7 @@ mod tile;
 
 pub use brush::{Brush, BrushType, Freehand, FreehandAlgorithm};
 pub use image::{Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Rect, Rgba};
-pub use ink::{Ink, InkPaint, InkType};
+pub use ink::{Ink, InkPaint, InkType, TiledMode};
 pub use mask::{Mask, Modification, Selection, SelectionMode};
 pub use model::{
     BlendMode, Cel, CelData, Frame, Layer, LayerFlag, LayerFlags, LayerId, PaletteEntry, Tag,

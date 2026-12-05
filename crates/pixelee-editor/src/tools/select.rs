@@ -5,8 +5,8 @@
 //! `src/app/ui/editor/tool_loop_impl.cpp`.
 
 use super::fill::{FillReference, flood};
-use super::shapes::{at, lines, two_points};
-use crate::{Command, Point, Tool, ToolContext};
+use super::shapes::{lines, two_points};
+use crate::{Command, Position, Tool, ToolContext};
 use pixelee_core::brush::ellipse_fill;
 use pixelee_core::{Mask, Rect, SelectionMode};
 
@@ -134,16 +134,16 @@ impl Tool for Marquee {
         true
     }
 
-    fn press(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+    fn press(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         let commands;
         (self.selecting, commands) = Selecting::begin(context, self.mode);
-        self.first = at(point);
+        self.first = point;
         commands
     }
 
-    fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+    fn drag(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         self.selecting.moved = true;
-        let [(x1, y1), (x2, y2)] = two_points(self.first, at(point), context.modifiers, false);
+        let [(x1, y1), (x2, y2)] = two_points(self.first, point, context.modifiers, false);
         let (left, top, right, bottom) = (x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2));
         let mut spans = Vec::new();
         if self.ellipse {
@@ -186,21 +186,21 @@ impl Tool for Lasso {
         true
     }
 
-    fn press(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+    fn press(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         let commands;
         (self.selecting, commands) = Selecting::begin(context, self.mode);
-        self.points = vec![at(point)];
+        self.points = vec![point];
         commands
     }
 
-    fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+    fn drag(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         self.selecting.moved = true;
-        self.points.push(at(point));
+        self.points.push(point);
         self.selecting
             .shape(context, &pixels(&lines(&self.points, true)))
     }
 
-    fn release(&mut self, _context: &ToolContext, _point: Point) -> Vec<Command> {
+    fn release(&mut self, _context: &ToolContext, _point: Position) -> Vec<Command> {
         self.points.clear();
         Vec::new()
     }
@@ -238,27 +238,26 @@ impl Tool for PolygonalLasso {
         true
     }
 
-    fn press(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+    fn press(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         let mut commands = Vec::new();
         if !context.continues {
             (self.selecting, commands) = Selecting::begin(context, self.mode);
             self.points.clear();
         }
-        self.points.extend([at(point); 2]);
+        self.points.extend([point; 2]);
         commands
     }
 
-    fn drag(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+    fn drag(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         self.selecting.moved = true;
         if let Some(last) = self.points.last_mut() {
-            *last = at(point);
+            *last = point;
         }
         self.selecting
             .shape(context, &pixels(&lines(&self.points, true)))
     }
 
-    fn release(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
-        let point = at(point);
+    fn release(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         self.open = self.selecting.moved && !self.points.ends_with(&[point, point]);
         if self.open || !self.selecting.moved {
             return Vec::new();
@@ -343,7 +342,7 @@ impl Tool for MagicWand {
         true
     }
 
-    fn press(&mut self, context: &ToolContext, point: Point) -> Vec<Command> {
+    fn press(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         let mut commands;
         (self.selecting, commands) = Selecting::begin(context, self.mode);
         let mut spans = Vec::new();
@@ -355,7 +354,7 @@ impl Tool for MagicWand {
         commands
     }
 
-    fn drag(&mut self, _context: &ToolContext, _point: Point) -> Vec<Command> {
+    fn drag(&mut self, _context: &ToolContext, _point: Position) -> Vec<Command> {
         Vec::new()
     }
 }

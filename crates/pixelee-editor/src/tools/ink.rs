@@ -81,6 +81,7 @@ impl InkOptions {
             primary,
             secondary,
             opacity,
+            tiled: context.tiled,
         }
     }
 
@@ -93,6 +94,7 @@ impl InkOptions {
             primary,
             secondary,
             opacity: self.opacity,
+            tiled: context.tiled,
         }
     }
 }
@@ -122,6 +124,7 @@ pub(crate) fn eraser(context: &ToolContext, opacity: u8, replace: Replace) -> In
             primary,
             secondary,
             opacity,
+            tiled: context.tiled,
         };
     }
     let background = context
@@ -145,5 +148,6 @@ pub(crate) fn eraser(context: &ToolContext, opacity: u8, replace: Replace) -> In
         primary: clear,
         secondary: clear,
         opacity,
+        tiled: context.tiled,
     }
 }

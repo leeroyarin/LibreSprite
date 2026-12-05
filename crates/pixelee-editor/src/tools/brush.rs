@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use super::ink::{InkOptions, Replace, eraser};
-use crate::{Command, InkSource, Point, Tool, ToolContext};
+use super::symmetry::Symmetry;
+use crate::{Command, InkSource, Point, Position, Tool, ToolContext};
+use pixelee_core::ink::wrap;
 use pixelee_core::{Brush as Shape, BrushType, Freehand, FreehandAlgorithm, Ink, InkPaint, Sprite};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,30 +105,92 @@ fn sized(size: u16) -> Shape {
     Shape::new(BrushType::Circle, size, 0)
 }
 
-/// Stamps `shape` at each center and returns the covered canvas pixels once
-/// each, row by row.
-pub(crate) fn stamp(sprite: &Sprite, shape: &Shape, centers: &[(i32, i32)]) -> Vec<Point> {
+/// A brush center and its symmetry copies. `brush` is the brush width and
+/// height.
+pub(crate) fn symmetric(
+    context: &ToolContext,
+    center: Position,
+    brush: (u16, u16),
+) -> Vec<Position> {
+    let symmetry: Symmetry = context.symmetry;
+    if symmetry.active() {
+        symmetry.points(center, brush)
+    } else {
+        vec![center]
+    }
+}
+
+/// Puts a run on the canvas like LibreSprite's `PointShape::doInkHline`:
+/// wrapped on tiled axes and clipped on the others.
+fn canvas_run(
+    context: &ToolContext,
+    (x1, y, x2): (i32, i32, i32),
+    runs: &mut Vec<(i32, i32, i32)>,
+) {
+    let tiled = context.tiled;
+    let width = i32::from(context.sprite.width);
+    let height = i32::from(context.sprite.height);
+    if width == 0 || height == 0 || x1 > x2 {
+        return;
+    }
+    let y = if tiled.y {
+        wrap(y, height)
+    } else if (0..height).contains(&y) {
+        y
+    } else {
+        return;
+    };
+    if !tiled.x {
+        let (x1, x2) = (x1.max(0), x2.min(width - 1));
+        if x1 <= x2 {
+            runs.push((x1, y, x2));
+        }
+        return;
+    }
+    let length = x2 - x1 + 1;
+    if length >= width {
+        runs.push((0, y, width - 1));
+        return;
+    }
+    let x = wrap(x1, width);
+    if x + length - 1 < width {
+        runs.push((x, y, x + length - 1));
+    } else {
+        runs.push((x, y, width - 1));
+        runs.push((0, y, length - (width - x) - 1));
+    }
+}
+
+/// Stamps `shape` at each center and its symmetry copies, and returns the
+/// covered canvas pixels once each, row by row.
+pub(crate) fn stamp(context: &ToolContext, shape: &Shape, centers: &[(i32, i32)]) -> Vec<Point> {
     let bounds = shape.bounds();
+    let mut runs = Vec::new();
+    for &center in centers {
+        for (x, y) in symmetric(context, center, (bounds.w, bounds.h)) {
+            shape.stamp(x, y, |x1, y, x2| {
+                canvas_run(context, (x1, y, x2), &mut runs)
+            });
+        }
+    }
+    covered(context.sprite, &runs)
+}
+
+/// The pixels of canvas runs once each, row by row.
+pub(crate) fn covered(sprite: &Sprite, runs: &[(i32, i32, i32)]) -> Vec<Point> {
     let (Some(left), Some(top), Some(right), Some(bottom)) = (
-        centers.iter().map(|center| center.0).min(),
-        centers.iter().map(|center| center.1).min(),
-        centers.iter().map(|center| center.0).max(),
-        centers.iter().map(|center| center.1).max(),
+        runs.iter().map(|run| run.0).min(),
+        runs.iter().map(|run| run.1).min(),
+        runs.iter().map(|run| run.2).max(),
+        runs.iter().map(|run| run.1).max(),
     ) else {
         return Vec::new();
     };
-    let area = Area::new(
-        sprite,
-        left + bounds.x,
-        top + bounds.y,
-        right + bounds.x + i32::from(bounds.w) - 1,
-        bottom + bounds.y + i32::from(bounds.h) - 1,
-    );
-    let Some(mut area) = area else {
+    let Some(mut area) = Area::new(sprite, left, top, right, bottom) else {
         return Vec::new();
     };
-    for &(x, y) in centers {
-        shape.stamp(x, y, |x1, y, x2| area.hline(x1, y, x2));
+    for &(x1, y, x2) in runs {
+        area.hline(x1, y, x2);
     }
     area.points()
 }
@@ -230,7 +294,7 @@ impl Brush {
             }
         };
         self.last = at;
-        paint(stamp(context.sprite, &self.shape, centers), ink, source)
+        paint(stamp(context, &self.shape, centers), ink, source)
     }
 }
 
@@ -265,22 +329,20 @@ impl Tool for Brush {
         true
     }
 
-    fn press(&mut self, context: &ToolContext, at: Point) -> Vec<Command> {
+    fn press(&mut self, context: &ToolContext, at: Position) -> Vec<Command> {
         self.stroke = Freehand::new(self.algorithm, self.shape.size());
-        let at = (i32::from(at.0), i32::from(at.1));
         self.last = at;
         let centers = self.stroke.press(at.0, at.1);
         self.paint(context, &centers, at)
     }
 
-    fn drag(&mut self, context: &ToolContext, at: Point) -> Vec<Command> {
-        let at = (i32::from(at.0), i32::from(at.1));
+    fn drag(&mut self, context: &ToolContext, at: Position) -> Vec<Command> {
         let centers = self.stroke.movement(at.0, at.1);
         self.paint(context, &centers, at)
     }
 
-    fn release(&mut self, context: &ToolContext, at: Point) -> Vec<Command> {
+    fn release(&mut self, context: &ToolContext, at: Position) -> Vec<Command> {
         let centers = self.stroke.release();
-        self.paint(context, &centers, (i32::from(at.0), i32::from(at.1)))
+        self.paint(context, &centers, at)
     }
 }

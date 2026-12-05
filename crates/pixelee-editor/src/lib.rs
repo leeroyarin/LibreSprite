@@ -13,6 +13,6 @@ mod tool;
 pub mod tools;
 
 pub use document::{Document, Feedback};
-pub use geometry::{Point, line, rect_between};
+pub use geometry::{Point, Position, line, rect_between};
 pub use session::{Edit, Region, Session};
 pub use tool::{Button, Command, InkSource, Modifiers, Tool, ToolContext};
