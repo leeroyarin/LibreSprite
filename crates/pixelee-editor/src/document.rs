@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+use crate::commands::clipboard::{
+    Clipboard, ClipboardCels, ClipboardContent, ClipboardImage, PasteTarget,
+};
 use crate::commands::select::SelectCommand;
 use crate::tools::Symmetry;
 use crate::{Button, Command, Edit, Modifiers, Point, Position, Session, Tool, ToolContext};
 use pixelee_codecs::{Project, Result};
 use pixelee_core::ink::wrap;
 use pixelee_core::{Image, Layer, LayerId, Mask, Rect, Rgba, Sprite, TiledMode};
+use std::ops::RangeInclusive;
 
 /// The editing state of one open document: its session, the current frame and
 /// layer, the selection, and the gesture in progress.
@@ -23,6 +27,7 @@ pub struct Document {
     shade: Vec<u8>,
     symmetry: Symmetry,
     tiled: TiledMode,
+    view: Option<Rect>,
     gesture: Option<Gesture>,
 }
 
@@ -55,6 +60,7 @@ impl Document {
             shade: Vec::new(),
             symmetry: Symmetry::default(),
             tiled: TiledMode::default(),
+            view: None,
             gesture: None,
         }
     }
@@ -491,6 +497,112 @@ impl Document {
         let (layer, edit) = self.session.paste(self.frame, image, x, y)?;
         self.layer = Some(layer);
         Ok(edit)
+    }
+
+    /// The part of the canvas that the frontend shows, which places pasted
+    /// images. `None`, the default, is the whole canvas.
+    pub fn set_view(&mut self, view: Option<Rect>) {
+        self.view = view;
+    }
+
+    /// Copies the selected pixels of the current cel, like LibreSprite's
+    /// copy. Returns `false` and leaves the clipboard alone when the
+    /// selection is hidden or the current layer is not a shown image layer
+    /// with a cel.
+    pub fn copy_to(&self, clipboard: &mut dyn Clipboard) -> Result<bool> {
+        self.copy_image_to(clipboard, false)
+    }
+
+    /// Copies the selected pixels of the frame as shown, like LibreSprite's
+    /// copy merged. Returns `false` when the selection is hidden.
+    pub fn copy_merged_to(&self, clipboard: &mut dyn Clipboard) -> Result<bool> {
+        self.copy_image_to(clipboard, true)
+    }
+
+    fn copy_image_to(&self, clipboard: &mut dyn Clipboard, merged: bool) -> Result<bool> {
+        let copied = ClipboardImage::copy(self.sprite(), self.frame, self.layer, merged)?;
+        Ok(copied
+            .map(|image| clipboard.set(ClipboardContent::Image(image)))
+            .is_some())
+    }
+
+    /// Copies the selected pixels of the current cel, clears them and
+    /// deselects, as one undo step. Background layers are cleared to the
+    /// background color. Returns `None` and leaves the clipboard alone when
+    /// the layer cannot be cut.
+    pub fn cut_to(&mut self, clipboard: &mut dyn Clipboard) -> Result<Option<Edit>> {
+        self.finish();
+        let Some(layer) = self.layer else {
+            return Ok(None);
+        };
+        let Some((image, edit)) = self.session.cut(self.frame, layer, self.background)? else {
+            return Ok(None);
+        };
+        clipboard.set(ClipboardContent::Image(image));
+        Ok(Some(edit))
+    }
+
+    /// Copies the cels of `frames` on the layers at `layers`, which are
+    /// indices into [`Sprite::layers`] counted from the bottom.
+    pub fn copy_cels_to(
+        &self,
+        clipboard: &mut dyn Clipboard,
+        frames: RangeInclusive<u16>,
+        layers: RangeInclusive<usize>,
+    ) -> Result<()> {
+        let cels = ClipboardCels::copy(self.sprite(), frames, layers)?;
+        clipboard.set(ClipboardContent::Cels(cels));
+        Ok(())
+    }
+
+    /// Copies the current cel, like a one-cel timeline range.
+    pub fn copy_cel_to(&self, clipboard: &mut dyn Clipboard) -> Result<()> {
+        let index = self
+            .layer
+            .and_then(|layer| {
+                self.sprite()
+                    .layers()
+                    .iter()
+                    .position(|info| info.id() == layer)
+            })
+            .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
+        self.copy_cels_to(clipboard, self.frame..=self.frame, index..=index)
+    }
+
+    /// Pastes the clipboard. An image goes to `target` and becomes the
+    /// selection; a new layer becomes the current layer. Copied cels land
+    /// with their top layer on the current layer, from the current frame
+    /// on. An empty clipboard does nothing.
+    pub fn paste_from(
+        &mut self,
+        clipboard: &mut dyn Clipboard,
+        target: PasteTarget,
+    ) -> Result<Option<Edit>> {
+        self.finish();
+        match clipboard.get() {
+            None => Ok(None),
+            Some(ClipboardContent::Image(image)) => {
+                let view = self.view.unwrap_or(Rect {
+                    x: 0,
+                    y: 0,
+                    w: self.sprite().width,
+                    h: self.sprite().height,
+                });
+                let (layer, edit) = self
+                    .session
+                    .paste_image(self.frame, self.layer, &image, target, view)?;
+                if layer.is_some() {
+                    self.layer = layer;
+                }
+                Ok(edit)
+            }
+            Some(ClipboardContent::Cels(cels)) => {
+                let layer = self
+                    .layer
+                    .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
+                self.session.paste_cels(self.frame, layer, &cels)
+            }
+        }
     }
 
     /// Replaces the document with a script result as one undo step.

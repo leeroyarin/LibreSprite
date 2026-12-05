@@ -455,7 +455,7 @@ fn native_pixel(sprite: &Sprite, frame: u16, layer: LayerId, (x, y): (u16, u16))
     }
 }
 
-fn cel_bounds(sprite: &Sprite, frame: u16, layer: LayerId) -> Option<Rect> {
+pub(crate) fn cel_bounds(sprite: &Sprite, frame: u16, layer: LayerId) -> Option<Rect> {
     let cel = sprite.cel(frame, layer)?;
     let image = sprite.image(frame, layer)?;
     Some(Rect {
@@ -485,7 +485,7 @@ fn points_bounds(sprite: &Sprite, points: &[(u16, u16)]) -> Rect {
     }
 }
 
-fn paint_region(
+pub(crate) fn paint_region(
     sprite: &Sprite,
     frame: u16,
     layer: LayerId,

@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use crate::{Depth, Image, LayerId, PaletteEntry, Rgba, Sprite};
+use crate::{Depth, Image, LayerId, Mask, PaletteEntry, Rgba, Sprite};
 
 /// The ink option of a painting tool, as in LibreSprite's context bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -230,8 +230,43 @@ struct Target<'a> {
     transparent: u8,
     tiled: TiledMode,
     cel: Option<(&'a Image, i32, i32)>,
-    /// LibreSprite's `RgbMap`, filled as colors are used.
-    rgbmap: HashMap<usize, u8>,
+    rgbmap: RgbMap<'a>,
+}
+
+/// LibreSprite's `RgbMap`: the closest palette entry for colors reduced to
+/// 5 bits per color channel and 3 bits of alpha, filled as colors are used.
+pub(crate) struct RgbMap<'a> {
+    palette: &'a [PaletteEntry],
+    mask: Option<u8>,
+    map: HashMap<usize, u8>,
+}
+
+impl<'a> RgbMap<'a> {
+    /// `mask` is the transparent index that colors never map to.
+    pub(crate) fn new(palette: &'a [PaletteEntry], mask: Option<u8>) -> Self {
+        Self {
+            palette,
+            mask,
+            map: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn map_color(&mut self, [r, g, b, a]: Rgba) -> u8 {
+        let key = usize::from(a >> 5)
+            | usize::from(b >> 3) << 3
+            | usize::from(g >> 3) << 8
+            | usize::from(r >> 3) << 13;
+        let (palette, mask) = (self.palette, self.mask);
+        *self.map.entry(key).or_insert_with(|| {
+            let color = [
+                SCALE_5[usize::from(r >> 3)],
+                SCALE_5[usize::from(g >> 3)],
+                SCALE_5[usize::from(b >> 3)],
+                SCALE_3[usize::from(a >> 5)],
+            ];
+            find_bestfit(palette, color, mask)
+        })
+    }
 }
 
 impl Target<'_> {
@@ -250,21 +285,8 @@ impl Target<'_> {
         color
     }
 
-    fn map_color(&mut self, [r, g, b, a]: Rgba) -> u8 {
-        let key = usize::from(a >> 5)
-            | usize::from(b >> 3) << 3
-            | usize::from(g >> 3) << 8
-            | usize::from(r >> 3) << 13;
-        let (palette, mask) = (self.palette, self.mask);
-        *self.rgbmap.entry(key).or_insert_with(|| {
-            let color = [
-                SCALE_5[usize::from(r >> 3)],
-                SCALE_5[usize::from(g >> 3)],
-                SCALE_5[usize::from(b >> 3)],
-                SCALE_3[usize::from(a >> 5)],
-            ];
-            find_bestfit(palette, color, mask)
-        })
+    fn map_color(&mut self, color: Rgba) -> u8 {
+        self.rgbmap.map_color(color)
     }
 
     /// An application color in the layer's format, like LibreSprite's
@@ -533,17 +555,19 @@ impl Sprite {
     fn ink_target(&self, frame: u16, layer: LayerId, tiled: TiledMode) -> Target<'_> {
         let cel = self.cel(frame, layer).zip(self.image(frame, layer));
         let background = self.layer(layer).is_some_and(|layer| layer.background());
+        let palette = self.palette(frame);
+        let mask = (self.depth == Depth::Indexed && !background).then_some(self.transparent);
         Target {
             depth: self.depth,
             width: self.width,
             height: self.height,
-            palette: self.palette(frame),
-            mask: (self.depth == Depth::Indexed && !background).then_some(self.transparent),
+            palette,
+            mask,
             background,
             transparent: self.transparent,
             tiled,
             cel: cel.map(|(cel, image)| (image, i32::from(cel.x), i32::from(cel.y))),
-            rgbmap: HashMap::new(),
+            rgbmap: RgbMap::new(palette, mask),
         }
     }
 
@@ -584,6 +608,50 @@ impl Sprite {
                 Some((point, ink.pixel(&mut target, &mut random, at)?))
             })
             .collect()
+    }
+
+    /// The new values of the canvas points where `image` is dropped onto
+    /// `layer`, like the end of LibreSprite's pasted moving pixels. `image`
+    /// is in the sprite's format and `mask` places it: the image's corner
+    /// is at the mask's bounds, and only pixels inside the mask and the
+    /// canvas are dropped. RGBA and grayscale pixels blend over the layer;
+    /// indexed pixels replace it, except for the transparent index.
+    pub fn paste_pixels(
+        &self,
+        frame: u16,
+        layer: LayerId,
+        image: &Image,
+        mask: &Mask,
+    ) -> Vec<((u16, u16), Pixel)> {
+        let Some(area) = mask.bounds() else {
+            return Vec::new();
+        };
+        if image.depth() != self.depth {
+            return Vec::new();
+        }
+        let target = self.ink_target(frame, layer, TiledMode::default());
+        let channels = self.depth.channels();
+        let mut pixels = Vec::new();
+        for v in 0..image.height() {
+            for u in 0..image.width() {
+                let (x, y) = (area.x + i32::from(u), area.y + i32::from(v));
+                let inside = (0..i32::from(self.width)).contains(&x)
+                    && (0..i32::from(self.height)).contains(&y);
+                if !inside || !mask.contains(x, y) {
+                    continue;
+                }
+                let mut src = [0; 4];
+                src[..channels].copy_from_slice(image.pixel(u, v).expect("inside the image"));
+                let value = match self.depth {
+                    Depth::Rgba => rgba_normal(target.source(x, y), src, 255),
+                    Depth::Grayscale => gray_normal(target.source(x, y), src, 255),
+                    Depth::Indexed if src[0] == self.transparent => continue,
+                    Depth::Indexed => src,
+                };
+                pixels.push(((x as u16, y as u16), value));
+            }
+        }
+        pixels
     }
 }
 

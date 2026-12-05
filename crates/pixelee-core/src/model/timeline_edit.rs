@@ -237,40 +237,67 @@ impl Sprite {
                 ));
             }
             incoming.data = CelData::Link(from.0);
-        } else {
-            let source = self
-                .image(from.0, from.1)
-                .ok_or(Error::Invalid("missing source pixels"))?;
-            if self.layer(to.1).is_some_and(crate::Layer::background) {
-                let background = self.make_background_cel(background_fill)?;
-                let CelData::Pixels(mut fill) = background.data else {
-                    unreachable!("background pixels")
-                };
-                let position = (i32::from(incoming.x), i32::from(incoming.y));
-                if self.layer(from.1).is_some_and(crate::Layer::background) {
-                    fill.blit(source, position.0, position.1)?;
-                } else {
-                    fill = composite_cel(
-                        fill,
-                        source,
-                        position,
-                        255,
-                        BlendMode::Normal,
-                        self.transparent,
-                    )?;
-                }
-                incoming = Cel::image(fill);
-            } else {
-                incoming.data = CelData::Pixels(source.clone());
-            }
+            return Ok(self.insert_timeline_cel(to, incoming));
         }
+        let source = self
+            .image(from.0, from.1)
+            .ok_or(Error::Invalid("missing source pixels"))?;
+        incoming.data = CelData::Pixels(source.clone());
+        let from_background = self.layer(from.1).is_some_and(crate::Layer::background);
+        self.put_timeline_cel(to, incoming, from_background, background_fill)
+    }
+
+    /// Puts an unlinked copy of a cel at `to`. The cel may come from another
+    /// sprite, but its pixels must be in this sprite's format. On a
+    /// background layer the pixels are drawn over the background fill, and
+    /// replace it if they come from a background layer too.
+    pub fn put_timeline_cel(
+        &mut self,
+        to: (u16, LayerId),
+        cel: Cel,
+        from_background: bool,
+        background_fill: Option<&[u8]>,
+    ) -> Result<bool> {
+        self.validate_cel_slot(to)?;
+        let CelData::Pixels(source) = &cel.data else {
+            return Err(Error::Invalid("a copied cel needs its own pixels"));
+        };
+        if source.depth() != self.depth {
+            return Err(Error::Invalid("cel depth differs from the sprite depth"));
+        }
+        let incoming = if self.layer(to.1).is_some_and(crate::Layer::background) {
+            let background = self.make_background_cel(background_fill)?;
+            let CelData::Pixels(mut fill) = background.data else {
+                unreachable!("background pixels")
+            };
+            let position = (i32::from(cel.x), i32::from(cel.y));
+            if from_background {
+                fill.blit(source, position.0, position.1)?;
+            } else {
+                fill = composite_cel(
+                    fill,
+                    source,
+                    position,
+                    255,
+                    BlendMode::Normal,
+                    self.transparent,
+                )?;
+            }
+            Cel::image(fill)
+        } else {
+            cel
+        };
+        Ok(self.insert_timeline_cel(to, incoming))
+    }
+
+    fn insert_timeline_cel(&mut self, to: (u16, LayerId), incoming: Cel) -> bool {
         if self.cel(to.0, to.1) == Some(&incoming) {
-            return Ok(false);
+            return false;
         }
         // Replacing a link with another link must not alter the cels that used its former pixels.
         self.detach_cel_dependents(to);
         self.frames[usize::from(to.0)].cels.insert(to.1, incoming);
-        Ok(true)
+        true
     }
 
     pub fn move_timeline_cel(
