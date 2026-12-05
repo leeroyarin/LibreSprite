@@ -54,7 +54,7 @@ pub fn encode_frame(
             Depth::Grayscale => {
                 let image = sprite.render(frame, None, false)?;
                 let bytes = image
-                    .bytes()
+                    .to_bytes()
                     .chunks_exact(4)
                     .flat_map(|pixel| [pixel[0], pixel[3]])
                     .collect();
@@ -80,7 +80,7 @@ pub fn encode_frame(
         let bytes = oxideav_webp::encode_rgba8(
             rendered.width().into(),
             rendered.height().into(),
-            rendered.bytes(),
+            &rendered.to_bytes(),
             &oxideav_webp::EncodeOptions::default(),
         )
         .map_err(raster_error)?;
@@ -90,7 +90,7 @@ pub fn encode_frame(
     let image = RgbaImage::from_raw(
         rendered.width().into(),
         rendered.height().into(),
-        rendered.bytes().to_vec(),
+        rendered.to_bytes(),
     )
     .ok_or(Error::Invalid("invalid rendered image"))?;
     let image = DynamicImage::ImageRgba8(image);
@@ -183,7 +183,7 @@ fn encode_gif(sprite: &Sprite, writer: impl Write) -> Result<()> {
         let buffer = RgbaImage::from_raw(
             image.width().into(),
             image.height().into(),
-            image.bytes().to_vec(),
+            image.to_bytes(),
         )
         .ok_or(Error::Invalid("invalid rendered GIF frame"))?;
         let delay = image::Delay::from_numer_denom_ms(frame.duration.into(), 1);

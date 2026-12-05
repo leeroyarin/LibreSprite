@@ -117,14 +117,14 @@ fn run_benchmarks(smoke: bool) {
         }
     );
 
-    let image_a = make_rgba_image(dim, dim, 1);
-    let image_b = make_rgba_image(dim, dim, 2);
+    let image_a = make_rgba_image(dim, dim, 1).to_bytes();
+    let image_b = make_rgba_image(dim, dim, 2).to_bytes();
 
     let ctx = egui::Context::default();
     let size = [usize::from(dim), usize::from(dim)];
     let mut handle = ctx.load_texture(
         "bench_sprite",
-        ColorImage::from_rgba_unmultiplied(size, image_a.bytes()),
+        ColorImage::from_rgba_unmultiplied(size, &image_a),
         TextureOptions::NEAREST,
     );
     let tex_id = handle.id();
@@ -134,7 +134,7 @@ fn run_benchmarks(smoke: bool) {
     for i in 0..iters {
         let src = if i % 2 == 0 { &image_b } else { &image_a };
         let start = Instant::now();
-        let pixels = ColorImage::from_rgba_unmultiplied(size, src.bytes());
+        let pixels = ColorImage::from_rgba_unmultiplied(size, src);
         handle.set(pixels, TextureOptions::NEAREST);
         let delta = ctx.tex_manager().write().take_delta();
         egui_samples.push(start.elapsed().as_nanos());
@@ -146,11 +146,11 @@ fn run_benchmarks(smoke: bool) {
         full_bytes,
     );
 
-    let patch_img = make_rgba_image(patch_dim as u16, patch_dim as u16, 9);
+    let patch_img = make_rgba_image(patch_dim as u16, patch_dim as u16, 9).to_bytes();
     let mut egui_partial_samples = Vec::with_capacity(iters);
     for _ in 0..iters {
         let start = Instant::now();
-        let pixels = ColorImage::from_rgba_unmultiplied([patch_dim, patch_dim], patch_img.bytes());
+        let pixels = ColorImage::from_rgba_unmultiplied([patch_dim, patch_dim], &patch_img);
         let tex_manager = ctx.tex_manager();
         let mut manager = tex_manager.write();
         manager.set(
@@ -192,7 +192,7 @@ fn run_benchmarks(smoke: bool) {
     );
 
     let init_delta = ImageDelta::full(
-        ImageData::Color(ColorImage::from_rgba_unmultiplied(size, image_a.bytes()).into()),
+        ImageData::Color(ColorImage::from_rgba_unmultiplied(size, &image_a).into()),
         TextureOptions::NEAREST,
     );
     renderer.update_texture(&device, &queue, tex_id, &init_delta);
@@ -200,11 +200,11 @@ fn run_benchmarks(smoke: bool) {
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
 
     let full_delta_a = ImageDelta::full(
-        ImageData::Color(ColorImage::from_rgba_unmultiplied(size, image_a.bytes()).into()),
+        ImageData::Color(ColorImage::from_rgba_unmultiplied(size, &image_a).into()),
         TextureOptions::NEAREST,
     );
     let full_delta_b = ImageDelta::full(
-        ImageData::Color(ColorImage::from_rgba_unmultiplied(size, image_b.bytes()).into()),
+        ImageData::Color(ColorImage::from_rgba_unmultiplied(size, &image_b).into()),
         TextureOptions::NEAREST,
     );
     let mut wgpu_full_samples = Vec::with_capacity(iters);
@@ -229,7 +229,7 @@ fn run_benchmarks(smoke: bool) {
     let partial_delta = ImageDelta::partial(
         [64, 64],
         ImageData::Color(
-            ColorImage::from_rgba_unmultiplied([patch_dim, patch_dim], patch_img.bytes()).into(),
+            ColorImage::from_rgba_unmultiplied([patch_dim, patch_dim], &patch_img).into(),
         ),
         TextureOptions::NEAREST,
     );

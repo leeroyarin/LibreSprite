@@ -374,7 +374,7 @@ impl Editor {
                     let _ = clipboard.set_image(arboard::ImageData {
                         width: usize::from(image.width()),
                         height: usize::from(image.height()),
-                        bytes: std::borrow::Cow::Borrowed(image.bytes()),
+                        bytes: std::borrow::Cow::Owned(image.to_bytes()),
                     });
                 }
                 self.status = format!("Copied {} × {} pixels", image.width(), image.height());
@@ -750,13 +750,13 @@ impl Editor {
         self.onion_texture = previous.map(|image| {
             ctx.load_texture(
                 "onion",
-                ColorImage::from_rgba_unmultiplied(size, image.bytes()),
+                ColorImage::from_rgba_unmultiplied(size, &image.to_bytes()),
                 TextureOptions::NEAREST,
             )
         });
         match current {
             Ok(image) => {
-                let pixels = ColorImage::from_rgba_unmultiplied(size, image.bytes());
+                let pixels = ColorImage::from_rgba_unmultiplied(size, &image.to_bytes());
                 if let Some(texture) = &mut self.texture {
                     texture.set(pixels, TextureOptions::NEAREST);
                 } else {

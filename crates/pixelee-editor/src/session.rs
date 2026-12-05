@@ -16,6 +16,33 @@ pub enum Region {
     Document,
 }
 
+impl Region {
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (
+                Self::Frame { frame, area },
+                Self::Frame {
+                    frame: other_frame,
+                    area: other_area,
+                },
+            ) if frame == other_frame => Self::Frame {
+                frame,
+                area: union(area, other_area),
+            },
+            (Self::Document, _) | (_, Self::Document) => Self::Document,
+            (
+                Self::Frame { area, .. } | Self::AllFrames { area },
+                Self::Frame {
+                    area: other_area, ..
+                }
+                | Self::AllFrames { area: other_area },
+            ) => Self::AllFrames {
+                area: union(area, other_area),
+            },
+        }
+    }
+}
+
 /// A successful change: the new document revision and what it touched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edit {
@@ -30,7 +57,7 @@ pub struct Edit {
 /// one undo step. Failed and no-op edits leave the document and history alone.
 pub struct Session {
     project: Project,
-    history: History,
+    history: History<Region>,
     saved: Sprite,
     revision: u64,
     gesture: Option<Gesture>,
@@ -38,7 +65,7 @@ pub struct Session {
 
 struct Gesture {
     before: Sprite,
-    changed: bool,
+    region: Option<Region>,
 }
 
 impl Session {
@@ -95,7 +122,7 @@ impl Session {
         if self.gesture.is_none() {
             self.gesture = Some(Gesture {
                 before: self.history.sprite.clone(),
-                changed: false,
+                region: None,
             });
         }
     }
@@ -103,20 +130,22 @@ impl Session {
     /// Records the open gesture as one undo step if it changed the document.
     pub fn end_gesture(&mut self) {
         if let Some(gesture) = self.gesture.take()
-            && gesture.changed
+            && let Some(region) = gesture.region
         {
-            self.history.record(gesture.before);
+            self.history.record(gesture.before, region);
         }
     }
 
     pub fn undo(&mut self) -> Option<Edit> {
         self.end_gesture();
-        self.history.undo().then(|| self.advance(Region::Document))
+        let region = *self.history.undo()?;
+        Some(self.advance(region))
     }
 
     pub fn redo(&mut self) -> Option<Edit> {
         self.end_gesture();
-        self.history.redo().then(|| self.advance(Region::Document))
+        let region = *self.history.redo()?;
+        Some(self.advance(region))
     }
 
     pub fn paint(
@@ -131,19 +160,7 @@ impl Session {
             if !sprite.paint(frame, layer, points, color)? {
                 return Ok(None);
             }
-            let mut area = points_bounds(sprite, points);
-            let indexed_background =
-                sprite.depth == Depth::Indexed && sprite.layers[usize::from(layer)].background();
-            let new_bounds = cel_bounds(sprite, frame, layer);
-            if indexed_background && new_bounds != old_bounds {
-                // Grown cel pixels show the transparent index as a palette color.
-                area = new_bounds.unwrap_or(area);
-            }
-            Ok(Some(if shares_image(sprite, frame, layer) {
-                Region::AllFrames { area }
-            } else {
-                Region::Frame { frame, area }
-            }))
+            Ok(Some(paint_region(sprite, frame, layer, points, old_bounds)))
         })
     }
 
@@ -254,7 +271,7 @@ impl Session {
 
     /// Runs one edit. `edit` must return an error before it changes the sprite,
     /// because inside a gesture there is no per-edit snapshot to roll back to.
-    /// A snapshot would make painting copy the whole cel on every pointer move.
+    /// Keeping one snapshot per gesture lets subsequent edits reuse writable tiles.
     fn apply(
         &mut self,
         edit: impl FnOnce(&mut Sprite) -> Result<Option<Region>>,
@@ -271,8 +288,14 @@ impl Session {
             }
         };
         match (before, &mut self.gesture) {
-            (Some(before), _) => self.history.record(before),
-            (None, Some(gesture)) => gesture.changed = true,
+            (Some(before), _) => self.history.record(before, region),
+            (None, Some(gesture)) => {
+                gesture.region = Some(
+                    gesture
+                        .region
+                        .map_or(region, |previous| previous.merge(region)),
+                );
+            }
             (None, None) => unreachable!("an edit without a snapshot runs inside a gesture"),
         }
         Ok(Some(self.advance(region)))
@@ -317,17 +340,87 @@ fn points_bounds(sprite: &Sprite, points: &[(u16, u16)]) -> Rect {
     }
 }
 
-/// Whether another frame shows the same pixel buffer through a linked cel.
-fn shares_image(sprite: &Sprite, frame: u16, layer: u16) -> bool {
-    let Some(image) = sprite.image(frame, layer) else {
-        return false;
+fn paint_region(
+    sprite: &Sprite,
+    frame: u16,
+    layer: u16,
+    points: &[(u16, u16)],
+    old_bounds: Option<Rect>,
+) -> Region {
+    let image = sprite
+        .image(frame, layer)
+        .expect("paint created a pixel cel");
+    let new = cel_bounds(sprite, frame, layer).expect("paint created a pixel cel");
+    let points = points_bounds(sprite, points);
+    let indexed_background =
+        sprite.depth == Depth::Indexed && sprite.layers[usize::from(layer)].background();
+    let local_area = if indexed_background && Some(new) != old_bounds {
+        new
+    } else {
+        points
     };
-    // Links only point to earlier frames, and frame indexes fit in u16.
-    (usize::from(frame) + 1..sprite.frames.len()).any(|other| {
-        sprite
+    let mut area = clip(local_area, sprite).unwrap_or(points);
+
+    let mut linked = false;
+    for other in usize::from(frame) + 1..sprite.frames.len() {
+        if !sprite
             .image(other as u16, layer)
             .is_some_and(|other| std::ptr::eq(other, image))
+        {
+            continue;
+        }
+        let cel = &sprite.frames[other].cels[&layer];
+        let moved = old_bounds.is_some_and(|old| (old.x, old.y) != (new.x, new.y));
+        let affected = if moved {
+            // A linked cel keeps its position when the source grows up or left.
+            Rect {
+                x: cel.x.into(),
+                y: cel.y.into(),
+                ..new
+            }
+        } else {
+            Rect {
+                x: local_area.x + i32::from(cel.x) - new.x,
+                y: local_area.y + i32::from(cel.y) - new.y,
+                ..local_area
+            }
+        };
+        if let Some(visible) = clip(affected, sprite) {
+            area = union(area, visible);
+        }
+        linked = true;
+    }
+    if linked {
+        Region::AllFrames { area }
+    } else {
+        Region::Frame { frame, area }
+    }
+}
+
+fn clip(rect: Rect, sprite: &Sprite) -> Option<Rect> {
+    let left = rect.x.max(0);
+    let top = rect.y.max(0);
+    let right = (rect.x + i32::from(rect.w)).min(i32::from(sprite.width));
+    let bottom = (rect.y + i32::from(rect.h)).min(i32::from(sprite.height));
+    (left < right && top < bottom).then(|| Rect {
+        x: left,
+        y: top,
+        w: (right - left) as u16,
+        h: (bottom - top) as u16,
     })
+}
+
+fn union(first: Rect, second: Rect) -> Rect {
+    let x = first.x.min(second.x);
+    let y = first.y.min(second.y);
+    let right = (first.x + i32::from(first.w)).max(second.x + i32::from(second.w));
+    let bottom = (first.y + i32::from(first.h)).max(second.y + i32::from(second.h));
+    Rect {
+        x,
+        y,
+        w: (right - x) as u16,
+        h: (bottom - y) as u16,
+    }
 }
 
 #[cfg(test)]
@@ -369,21 +462,33 @@ mod tests {
         );
         assert_eq!(
             session.undo().map(|edit| edit.region),
-            Some(Region::Document)
+            Some(Region::Frame { frame: 0, area })
         );
         assert_eq!(session.revision(), 2);
     }
 
     #[test]
-    fn a_stroke_is_one_undo_step_and_reuses_the_cel_buffer() {
+    fn a_stroke_is_one_undo_step_and_reuses_its_writable_tile() {
         let mut session = session(1);
         session.paint(0, 0, &[(0, 0)], RED).unwrap();
         session.begin_gesture();
         session.paint(0, 0, &[(1, 1)], RED).unwrap();
-        let buffer = session.sprite().image(0, 0).unwrap().bytes().as_ptr();
+        let buffer = session
+            .sprite()
+            .image(0, 0)
+            .unwrap()
+            .pixel(1, 1)
+            .unwrap()
+            .as_ptr();
         session.paint(0, 0, &[(2, 2)], RED).unwrap();
         assert_eq!(
-            session.sprite().image(0, 0).unwrap().bytes().as_ptr(),
+            session
+                .sprite()
+                .image(0, 0)
+                .unwrap()
+                .pixel(1, 1)
+                .unwrap()
+                .as_ptr(),
             buffer
         );
         session.end_gesture();
@@ -395,6 +500,56 @@ mod tests {
         assert_eq!(pixel(&session, 0, 2, 2), [0; 4]);
         assert!(session.redo().is_some());
         assert_eq!(pixel(&session, 0, 2, 2), RED);
+    }
+
+    #[test]
+    fn undo_and_redo_report_the_union_of_gesture_edits() {
+        let mut session = session(1);
+        session.begin_gesture();
+        session.paint(0, 0, &[(2, 4)], RED).unwrap();
+        session.paint(0, 0, &[(5, 7)], RED).unwrap();
+        let region = Region::Frame {
+            frame: 0,
+            area: Rect {
+                x: 2,
+                y: 4,
+                w: 4,
+                h: 4,
+            },
+        };
+        assert_eq!(session.undo().unwrap().region, region);
+        assert_eq!(session.redo().unwrap().region, region);
+    }
+
+    #[test]
+    fn linked_cels_at_other_offsets_are_restored_and_their_regions_are_reported() {
+        let mut session = session(3);
+        session.paint(0, 0, &[(0, 0)], RED).unwrap();
+        let mut sprite = session.sprite().clone();
+        let mut link = sprite.frames[0].cels[&0].clone();
+        link.x = 5;
+        link.y = 6;
+        link.data = CelData::Link(0);
+        sprite.frames[2].cels.insert(0, link);
+        session.replace_sprite(sprite).unwrap();
+
+        let region = Region::AllFrames {
+            area: Rect {
+                x: 1,
+                y: 1,
+                w: 6,
+                h: 7,
+            },
+        };
+        assert_eq!(
+            session.paint(0, 0, &[(1, 1)], RED).unwrap().unwrap().region,
+            region
+        );
+        assert_eq!(pixel(&session, 2, 6, 7), RED);
+        assert_eq!(session.undo().unwrap().region, region);
+        assert_eq!(pixel(&session, 2, 6, 7), [0; 4]);
+        assert_eq!(session.redo().unwrap().region, region);
+        assert_eq!(pixel(&session, 2, 6, 7), RED);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 mod blend;
 mod image;
+mod tile;
 
 pub use image::{Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Rect, Rgba};
 
@@ -368,14 +369,14 @@ fn scale_coordinate(value: i16, factor: f64) -> Result<i16> {
     Ok(scaled as i16)
 }
 
-/// Records complete edits. Image buffers are shared until an edit changes them.
-pub struct History {
+/// Records an edit and shares all untouched pixel tiles between its states.
+pub struct History<R> {
     pub sprite: Sprite,
-    undo: Vec<Sprite>,
-    redo: Vec<Sprite>,
+    undo: Vec<(Sprite, R)>,
+    redo: Vec<(Sprite, R)>,
 }
 
-impl History {
+impl<R> History<R> {
     pub fn new(sprite: Sprite) -> Self {
         Self {
             sprite,
@@ -384,7 +385,7 @@ impl History {
         }
     }
 
-    pub fn record(&mut self, before: Sprite) {
+    pub fn record(&mut self, before: Sprite, region: R) {
         if before == self.sprite {
             return;
         }
@@ -392,26 +393,22 @@ impl History {
         if self.undo.len() == LIMIT {
             self.undo.remove(0);
         }
-        self.undo.push(before);
+        self.undo.push((before, region));
         self.redo.clear();
     }
 
-    pub fn undo(&mut self) -> bool {
-        if let Some(before) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.sprite, before));
-            true
-        } else {
-            false
-        }
+    pub fn undo(&mut self) -> Option<&R> {
+        let (before, region) = self.undo.pop()?;
+        self.redo
+            .push((std::mem::replace(&mut self.sprite, before), region));
+        self.redo.last().map(|(_, region)| region)
     }
 
-    pub fn redo(&mut self) -> bool {
-        if let Some(after) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.sprite, after));
-            true
-        } else {
-            false
-        }
+    pub fn redo(&mut self) -> Option<&R> {
+        let (after, region) = self.redo.pop()?;
+        self.undo
+            .push((std::mem::replace(&mut self.sprite, after), region));
+        self.undo.last().map(|(_, region)| region)
     }
 }
 
@@ -512,10 +509,11 @@ impl Sprite {
         }
         let w = u16::try_from(right - left).map_err(|_| Error::ImageTooLarge)?;
         let h = u16::try_from(bottom - top).map_err(|_| Error::ImageTooLarge)?;
+        let inside = |x, y| x < self.width && y < self.height;
         let paint = |image: &mut Image| {
             let mut changed = false;
             for &(x, y) in points {
-                if x < self.width && y < self.height {
+                if inside(x, y) {
                     changed |= image.set_pixel(
                         (i32::from(x) - left) as u16,
                         (i32::from(y) - top) as u16,
@@ -528,30 +526,56 @@ impl Sprite {
         let same_bounds = previous.is_some_and(|image| {
             (left, top, w, h) == (old_x, old_y, image.width(), image.height())
         });
-        if same_bounds && origin.is_some_and(|cel| matches!(cel.data, CelData::Pixels(_))) {
-            let Some(Cel {
-                data: CelData::Pixels(image),
-                ..
-            }) = self.frames[usize::from(frame)].cels.get_mut(&layer)
-            else {
+        if !same_bounds
+            && !points.iter().any(|&(x, y)| {
+                inside(x, y)
+                    && previous
+                        .and_then(|image| {
+                            let x = u16::try_from(i32::from(x) - old_x).ok()?;
+                            let y = u16::try_from(i32::from(y) - old_y).ok()?;
+                            image.pixel(x, y)
+                        })
+                        .map_or_else(
+                            || native.iter().any(|&byte| byte != fill),
+                            |pixel| pixel != native,
+                        )
+            })
+        {
+            return Ok(false);
+        }
+        let x = i16::try_from(left).map_err(|_| Error::ImageTooLarge)?;
+        let y = i16::try_from(top).map_err(|_| Error::ImageTooLarge)?;
+        let grow = |image: &mut Image| {
+            if !same_bounds {
+                image.grow(w, h, (old_x - left) as u16, (old_y - top) as u16, fill)?;
+            }
+            Ok(())
+        };
+        if origin.is_some_and(|cel| matches!(cel.data, CelData::Pixels(_))) {
+            let cel = self.frames[usize::from(frame)]
+                .cels
+                .get_mut(&layer)
+                .unwrap();
+            let CelData::Pixels(image) = &mut cel.data else {
                 unreachable!("an existing pixel cel was just checked");
             };
+            grow(image)?;
+            cel.x = x;
+            cel.y = y;
             return Ok(paint(image));
         }
-        let mut image = if same_bounds {
-            previous.unwrap().clone()
-        } else {
-            let mut image = Image::blank(w, h, self.depth, fill)?;
-            if let Some(previous) = previous {
-                image.blit(previous, old_x - left, old_y - top)?;
-            }
+        let mut image = if let Some(previous) = previous {
+            let mut image = previous.clone();
+            grow(&mut image)?;
             image
+        } else {
+            Image::blank(w, h, self.depth, fill)?
         };
         let changed = paint(&mut image);
         if changed {
             let mut cel = Cel::image(image);
-            cel.x = i16::try_from(left).map_err(|_| Error::ImageTooLarge)?;
-            cel.y = i16::try_from(top).map_err(|_| Error::ImageTooLarge)?;
+            cel.x = x;
+            cel.y = y;
             if let Some(old) = origin {
                 cel.opacity = old.opacity;
                 cel.z = old.z;
@@ -574,16 +598,31 @@ mod tests {
         let before = history.sprite.clone();
         let color = [5, 10, 20, 255];
         assert!(history.sprite.paint(0, 0, &[(1, 1)], color).unwrap());
-        let buffer = history.sprite.image(0, 0).unwrap().bytes().as_ptr();
+        let buffer = history
+            .sprite
+            .image(0, 0)
+            .unwrap()
+            .pixel(1, 1)
+            .unwrap()
+            .as_ptr();
         assert!(history.sprite.paint(0, 0, &[(2, 2)], color).unwrap());
-        assert_eq!(history.sprite.image(0, 0).unwrap().bytes().as_ptr(), buffer);
-        history.record(before);
-        assert!(history.undo());
+        assert_eq!(
+            history
+                .sprite
+                .image(0, 0)
+                .unwrap()
+                .pixel(1, 1)
+                .unwrap()
+                .as_ptr(),
+            buffer
+        );
+        history.record(before, ());
+        assert!(history.undo().is_some());
         assert_eq!(
             history.sprite.image(0, 0).unwrap().pixel(1, 1),
             Some([0; 4].as_slice())
         );
-        assert!(history.redo());
+        assert!(history.redo().is_some());
         assert_eq!(
             history.sprite.image(0, 0).unwrap().pixel(2, 2),
             Some(color.as_slice())

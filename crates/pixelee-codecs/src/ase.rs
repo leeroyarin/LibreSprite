@@ -697,7 +697,7 @@ impl Chunks {
                 push16(&mut bytes, image.width());
                 push16(&mut bytes, image.height());
                 let mut compressor = ZlibEncoder::new(bytes, Compression::default());
-                compressor.write_all(image.bytes())?;
+                compressor.write_all(&image.to_bytes())?;
                 bytes = compressor.finish()?;
             }
         }

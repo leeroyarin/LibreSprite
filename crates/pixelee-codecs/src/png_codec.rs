@@ -164,6 +164,7 @@ pub fn encode(
     transparent: Option<u8>,
     writer: impl Write,
 ) -> Result<()> {
+    let bytes = image.to_bytes();
     let mut encoder = Encoder::new(writer, image.width().into(), image.height().into());
     encoder.set_depth(BitDepth::Eight);
     match image.depth() {
@@ -171,8 +172,7 @@ pub fn encode(
         Depth::Grayscale => encoder.set_color(ColorType::GrayscaleAlpha),
         Depth::Indexed => {
             encoder.set_color(ColorType::Indexed);
-            let needed = image
-                .bytes()
+            let needed = bytes
                 .iter()
                 .copied()
                 .max()
@@ -206,7 +206,7 @@ pub fn encode(
         }
     }
     let mut output = encoder.write_header()?;
-    output.write_image_data(image.bytes())?;
+    output.write_image_data(&bytes)?;
     output.finish()?;
     Ok(())
 }

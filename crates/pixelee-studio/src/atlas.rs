@@ -238,7 +238,7 @@ fn capture(inputs: &[Input<'_>], options: &Options, indexed: bool) -> Result<Vec
             } else {
                 rendered
             };
-            used_bytes += pixels.bytes().len();
+            used_bytes += pixels.byte_len();
             if used_bytes > 256 * 1024 * 1024 || samples.len() >= 65_535 {
                 return Err("sprite sheet exceeds export limits".into());
             }

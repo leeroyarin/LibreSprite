@@ -324,7 +324,7 @@ fn frame_pixels(sprite: &Sprite, frame: u16) -> Result<Vec<u8>> {
     let start = bytes.len();
     bytes.extend_from_slice(&[0; 4]);
     bytes.extend_from_slice(&15_u16.to_le_bytes());
-    for row in image.bytes().chunks_exact(usize::from(image.width())) {
+    for row in image.to_bytes().chunks_exact(usize::from(image.width())) {
         bytes.push(row.len().div_ceil(127) as u8);
         for packet in row.chunks(127) {
             bytes.push((-(packet.len() as i8)) as u8);

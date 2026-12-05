@@ -128,7 +128,7 @@ pub fn encode(sprite: &Sprite, frame: u16, mut writer: impl Write) -> Result<()>
     let channels = image.depth().channels();
     let mut row = vec![0; stride * usize::from(planes)];
     let mut encoded = Vec::with_capacity(row.len() * 2);
-    for pixels in image.bytes().chunks_exact(width * channels) {
+    for pixels in image.to_bytes().chunks_exact(width * channels) {
         for channel in 0..usize::from(planes) {
             for x in 0..width {
                 row[channel * stride + x] = pixels[x * channels + channel];

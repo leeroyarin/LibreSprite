@@ -239,12 +239,11 @@ fn run_benchmarks(smoke: bool) {
     s2.report();
 
     let cow_base = Sprite::from_image(filled_image(dim, dim, Depth::Rgba, 0)).unwrap();
-    let cow_bytes = usize::from(dim) * usize::from(dim) * 4;
     let mut s_cow = measure_with_setup(
         "paint_cow_snapshot_first_pixel",
         1,
         cow_iters,
-        cow_bytes,
+        0,
         |_| {
             let snapshot = cow_base.clone();
             let active = cow_base.clone();
@@ -258,21 +257,25 @@ fn run_benchmarks(smoke: bool) {
     );
     s_cow.report();
 
-    let growth_dim: u16 = if smoke { 128 } else { 512 };
+    let growth_dim = dim;
     let mut s3 = measure_with_setup(
-        "paint_cel_growth_reallocate",
+        "paint_cel_growth_from_dense_cel",
         1,
         growth_iters,
-        usize::from(growth_dim) * usize::from(growth_dim) * 4,
+        0,
         |_| {
-            let mut sprite = Sprite::blank(growth_dim, growth_dim, Depth::Rgba).unwrap();
-            sprite.paint(0, 0, &[(0, 0)], [255, 0, 0, 255]).unwrap();
+            let mut sprite = cow_base.clone();
+            sprite.width = growth_dim + 8;
+            sprite.height = growth_dim + 8;
+            let cel = sprite.frames[0].cels.get_mut(&0).unwrap();
+            cel.x = 4;
+            cel.y = 4;
             sprite
         },
         |sprite, _| {
-            sprite
-                .paint(0, 0, &[(growth_dim - 1, growth_dim - 1)], [0, 255, 0, 255])
-                .unwrap()
+            for point in [(3, 3), (2, 2), (1, 1), (0, 0)] {
+                assert!(sprite.paint(0, 0, &[point], [0, 255, 0, 255]).unwrap());
+            }
         },
     );
     s3.report();

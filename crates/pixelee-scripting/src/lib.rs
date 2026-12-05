@@ -456,7 +456,7 @@ fn image_object(context: &mut Context, site: Site) -> JsResult<JsValue> {
         .function(
             NativeFunction::from_copy_closure(move |_, _, context| {
                 let image = image_at(context, site)?;
-                Ok(JsUint8Array::from_iter(image.bytes().iter().copied(), context)?.into())
+                Ok(JsUint8Array::from_iter(image.to_bytes(), context)?.into())
             }),
             js_string!("getImageData"),
             0,
@@ -469,11 +469,9 @@ fn image_object(context: &mut Context, site: Site) -> JsResult<JsValue> {
                     .ok_or_else(|| script_error("expected Uint8Array"))?;
                 let data = JsUint8Array::from_object(object)?.to_vec(context)?;
                 edit_image(context, site, |image| {
-                    if data.len() != image.bytes().len() {
-                        return Err(script_error("incorrect image data length").into());
-                    }
-                    image.pixels_mut().copy_from_slice(&data);
-                    Ok(())
+                    image
+                        .replace_bytes(&data)
+                        .map_err(|_| script_error("incorrect image data length").into())
                 })?;
                 Ok(JsValue::undefined())
             }),
@@ -485,9 +483,7 @@ fn image_object(context: &mut Context, site: Site) -> JsResult<JsValue> {
                 let color = number(args, 0, context)?.to_le_bytes();
                 edit_image(context, site, |image| {
                     let channels = image.depth().channels();
-                    for pixel in image.pixels_mut().chunks_exact_mut(channels) {
-                        pixel.copy_from_slice(&color[..channels]);
-                    }
+                    image.fill_pixel(&color[..channels]);
                     Ok(())
                 })?;
                 Ok(JsValue::undefined())
