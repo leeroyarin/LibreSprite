@@ -36,7 +36,6 @@ A review on 2026-12-05 compared the code at `b5377966c` with the goal of a share
 
 | # | Finding | Evidence | Required change |
 | --- | --- | --- | --- |
-| 4 | The core model mirrors the ASE file layout. | `Layer::flags` and `Layer::blend` are raw `u16` values, and `Tag::direction` is a `u8`. Cels are keyed by layer position, so inserting, deleting, or reordering a layer would renumber every frame and linked cel. All `Sprite` fields are public. | Enums and flag types, stable layer IDs, private fields with validating methods, and the ASE mapping kept in the codec (rule 3). |
 | 5 | File formats are dispatched by extension in several places. | `Project::open`, `Project::from_bytes`, `Project::save`, `save_frame`, and the desktop file picker each keep their own format list. Pixly opens only from a path, so browser and Android cannot use it. | A format registry with byte-based read and write (rule 5). |
 
 ### Work order
@@ -49,7 +48,7 @@ A review on 2026-12-05 compared the code at `b5377966c` with the goal of a share
 
 F07 addressed the distribution policy for finding 7 through an audited headless profile. The desktop graph still needs compatible replacements before the desktop cutover.
 
-The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest of the migration into claimable tasks. F12 closed finding 1, F03 closed finding 2, F09 closed finding 3, and F07 resolved the current distribution scope for finding 7. Findings 4 and 5 remain assigned to F04 and F05.
+The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest of the migration into claimable tasks. F12 closed finding 1, F03 closed finding 2, F09 closed finding 3, and F04 closed the layer identity and metadata issues in finding 4. F07 resolved the current distribution scope for finding 7. F05 owns finding 5.
 
 ## Where to start
 
@@ -65,6 +64,12 @@ The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest o
 | Existing compatibility checks | [Codec fixtures](crates/pixelee-codecs/tests/compatibility.rs), [batch integration tests](crates/pixelee-studio/tests/batch.rs), and [legacy build instructions](INSTALL.md) |
 
 ## Verification and continuation
+
+F04 stores cels under sprite-local layer IDs. Moving a layer or removing another layer preserves those IDs and linked pixel data. Layers and tags expose typed metadata, and the ASE codec translates between the model and file ordinals. The model retains opaque layer flag bits for round trips. Existing signed 16-bit cel coordinate checks remain in editing and transformations so crop, scale, and Pixly keep their current limits. Review those limits alongside cel placement in E08 before widening them.
+
+On Windows x86_64 with Rust 1.95.0, all 63 tracked all-feature tests passed, including reordered and linked cels in RGBA, grayscale, and indexed ASE and byte-for-byte copies of unchanged files. Workspace formatting, Clippy on F04 targets, native and WASI document smoke, browser WASM compilation, Android example compilation, and both offline fixture suites passed. Full workspace Clippy reached A1's in-progress T02 tests, which still use the old API. Live LibreSprite 1.3 captures matched the prior rendered pixels and sheet output and reproduced the five known ASE metadata differences. Interactive UI testing remains open.
+
+The sequential optimized benchmarks on a Ryzen 5 4500U measured medians of 113.5 ns for a pixel on a writable tile, 236.21 ms for a full 2048 × 2048 four-layer RGBA composite, and 206.11 µs for a 64 × 64 region on the same canvas. The four-layer, four-frame benchmark decoded a generated 55.03 MiB ASE at a median of 315.23 ms. A01 tracks the remaining large ASE decode investigation.
 
 C05 adds transient cel previews to the shared renderer. Layer and frame previews retain the existing draw order, blend, opacity, and visibility rules. Frame-specific Smart Object previews stay on the selected frame and out of onion skin. Raster previews use shared linked-cel data. C04, C06, and O11 own the gesture and handle integration.
 

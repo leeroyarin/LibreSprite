@@ -13,15 +13,15 @@ use boa_engine::{
     property::Attribute,
     vm::RuntimeLimits,
 };
-use pixelee_core::{Cel, CelData, Depth, Image, Rect, Sprite};
+use pixelee_core::{Cel, Depth, Image, Layer, LayerId, Rect, Sprite};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
-type Site = (u16, u16);
+type Site = (u16, LayerId);
 
 struct Host {
     sprite: Option<Sprite>,
-    layer: u16,
+    layer: Option<LayerId>,
     frame: u16,
     storage: BTreeMap<String, String>,
 }
@@ -30,7 +30,7 @@ pub struct Input<'a> {
     pub source: &'a [u8],
     pub sprite: Option<&'a Sprite>,
     pub filename: &'a str,
-    pub layer: Option<u16>,
+    pub layer: Option<LayerId>,
     pub frame: u16,
     pub version: &'a str,
     pub headless: bool,
@@ -47,16 +47,14 @@ pub fn run(input: Input<'_>) -> Result<Option<Sprite>, Error> {
         return Err(Error("script exceeds the size limit".into()));
     }
     let source = input.source;
-    let layer = input.layer.unwrap_or_else(|| {
-        input
-            .sprite
-            .and_then(|sprite| {
-                sprite
-                    .layers
-                    .iter()
-                    .rposition(|layer| !layer.group && layer.visible())
-            })
-            .unwrap_or(0) as u16
+    let layer = input.layer.or_else(|| {
+        let sprite = input.sprite?;
+        sprite
+            .layers()
+            .iter()
+            .rfind(|layer| !layer.is_group() && layer.visible())
+            .or_else(|| sprite.layers().first())
+            .map(Layer::id)
     });
     let mut context = Context::builder()
         .module_loader(Rc::new(IdleModuleLoader))
@@ -169,7 +167,18 @@ fn install_api(
             .into()
     };
     let active_layer = getter(context, |_, _, context| {
-        Ok(host(context)?.borrow().layer.into())
+        let state = host(context)?.borrow();
+        let index = state
+            .sprite
+            .as_ref()
+            .and_then(|sprite| {
+                sprite
+                    .layers()
+                    .iter()
+                    .position(|layer| Some(layer.id()) == state.layer)
+            })
+            .unwrap_or(0);
+        Ok((index as u32).into())
     });
     let active_frame = getter(context, |_, _, context| {
         Ok(host(context)?.borrow().frame.into())
@@ -177,9 +186,12 @@ fn install_api(
     let active_image = getter(context, |_, _, context| {
         let site = {
             let host = host(context)?.borrow();
-            (host.frame, host.layer)
+            host.layer.map(|layer| (host.frame, layer))
         };
-        image_object(context, site)
+        match site {
+            Some(site) => image_object(context, site),
+            None => Ok(JsValue::null()),
+        }
     });
     let app = ObjectInitializer::new(context)
         .property(js_string!("isHeadless"), headless, Attribute::READONLY)
@@ -241,7 +253,7 @@ fn sprite_object(context: &mut Context, filename: &str) -> JsResult<JsValue> {
                 sprite.width,
                 sprite.height,
                 mode(sprite.depth),
-                sprite.frames.len() as u32,
+                sprite.frames().len() as u32,
             )
         })
     };
@@ -273,7 +285,7 @@ fn sprite_object(context: &mut Context, filename: &str) -> JsResult<JsValue> {
         .build();
     let layers = getter(context, |_, _, context| {
         let state = host(context)?.borrow();
-        Ok((state.sprite.as_ref().ok_or_else(no_sprite)?.layers.len() as u32).into())
+        Ok((state.sprite.as_ref().ok_or_else(no_sprite)?.layers().len() as u32).into())
     });
     Ok(ObjectInitializer::new(context)
         .property(js_string!("width"), width, Attribute::READONLY)
@@ -327,27 +339,44 @@ fn sprite_object(context: &mut Context, filename: &str) -> JsResult<JsValue> {
         .into())
 }
 
-fn layer_object(context: &mut Context, layer: u16) -> JsResult<JsValue> {
+fn layer_object(context: &mut Context, position: u16) -> JsResult<JsValue> {
     let details = host(context)?
         .borrow()
         .sprite
         .as_ref()
-        .and_then(|sprite| sprite.layers.get(usize::from(layer)))
-        .map(|layer| (layer.flags, layer.group, layer.background()));
-    let Some((flags, group, background)) = details else {
+        .and_then(|sprite| sprite.layers().get(usize::from(position)))
+        .map(|layer| {
+            (
+                layer.id(),
+                layer.flags().bits(),
+                layer.is_group(),
+                layer.background(),
+            )
+        });
+    let Some((layer, flags, group, background)) = details else {
         return Ok(JsValue::null());
     };
     let get_name = getter(context, move |_, _, context| {
         let state = host(context)?.borrow();
-        let layer = &state.sprite.as_ref().ok_or_else(no_sprite)?.layers[usize::from(layer)];
-        Ok(JsString::from(layer.name.as_str()).into())
+        let layer = state
+            .sprite
+            .as_ref()
+            .ok_or_else(no_sprite)?
+            .layer(layer)
+            .ok_or_else(|| script_error("layer was removed"))?;
+        Ok(JsString::from(layer.name()).into())
     });
     let set_name = FunctionObjectBuilder::new(
         context.realm(),
         NativeFunction::from_copy_closure(move |_, args, context| {
             let name = as_string(args, 0, context)?;
             let mut state = host(context)?.borrow_mut();
-            state.sprite.as_mut().ok_or_else(no_sprite)?.layers[usize::from(layer)].name = name;
+            state
+                .sprite
+                .as_mut()
+                .ok_or_else(no_sprite)?
+                .edit_layer(layer, |layer| layer.set_name(name))
+                .map_err(core_error)?;
             Ok(JsValue::undefined())
         }),
     )
@@ -390,8 +419,7 @@ fn cel_object(context: &mut Context, site: Site) -> JsResult<JsValue> {
         .borrow()
         .sprite
         .as_ref()
-        .and_then(|sprite| sprite.frames.get(usize::from(frame)))
-        .and_then(|frame| frame.cels.get(&layer))
+        .and_then(|sprite| sprite.cel(frame, layer))
         .map(|cel| (cel.x, cel.y));
     let Some((x, y)) = location else {
         return Ok(JsValue::null());
@@ -497,23 +525,15 @@ fn image_object(context: &mut Context, site: Site) -> JsResult<JsValue> {
 
 fn edit_image(
     context: &Context,
-    (mut frame, layer): Site,
+    (frame, layer): Site,
     edit: impl FnOnce(&mut Image) -> JsResult<()>,
 ) -> JsResult<()> {
     let mut state = host(context)?.borrow_mut();
     let sprite = state.sprite.as_mut().ok_or_else(no_sprite)?;
-    loop {
-        let cel = sprite
-            .frames
-            .get_mut(usize::from(frame))
-            .and_then(|frame| frame.cels.get_mut(&layer))
-            .ok_or_else(|| script_error("cel has no image"))?;
-        match &mut cel.data {
-            CelData::Pixels(image) => return edit(image),
-            CelData::Link(to) if *to < frame => frame = *to,
-            CelData::Link(_) => return Err(script_error("invalid linked cel").into()),
-        }
+    if !sprite.edit_image(frame, layer, edit)? {
+        return Err(script_error("cel has no editable image").into());
     }
+    Ok(())
 }
 
 fn image_at(context: &Context, (frame, layer): Site) -> JsResult<Image> {
@@ -529,18 +549,13 @@ fn image_at(context: &Context, (frame, layer): Site) -> JsResult<Image> {
 fn create_cel(context: &Context, (frame, layer): Site) -> JsResult<()> {
     let mut state = host(context)?.borrow_mut();
     let sprite = state.sprite.as_mut().ok_or_else(no_sprite)?;
-    if sprite
-        .layers
-        .get(usize::from(layer))
-        .is_none_or(|layer| layer.group)
-    {
+    if sprite.layer(layer).is_none_or(Layer::is_group) {
         return Err(script_error("createCel requires an image layer").into());
     }
     let slot = sprite
-        .frames
-        .get_mut(usize::from(frame))
+        .frame(frame)
         .ok_or_else(|| script_error("missing frame"))?;
-    if slot.cels.contains_key(&layer) {
+    if slot.cel(layer).is_some() {
         return Err(script_error("a cel already exists at this frame").into());
     }
     let fill = if sprite.depth == Depth::Indexed {
@@ -550,7 +565,9 @@ fn create_cel(context: &Context, (frame, layer): Site) -> JsResult<()> {
     };
     let image =
         Image::blank(sprite.width, sprite.height, sprite.depth, fill).map_err(core_error)?;
-    slot.cels.insert(layer, Cel::image(image));
+    sprite
+        .set_cel(frame, layer, Cel::image(image))
+        .map_err(core_error)?;
     Ok(())
 }
 
@@ -558,7 +575,7 @@ fn new_layer(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsVa
     let mut state = host(context)?.borrow_mut();
     let sprite = state.sprite.as_mut().ok_or_else(no_sprite)?;
     let layer = sprite.add_image_layer().map_err(core_error)?;
-    state.layer = layer;
+    state.layer = Some(layer);
     Ok(JsValue::undefined())
 }
 

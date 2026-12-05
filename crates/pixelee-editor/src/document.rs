@@ -3,7 +3,7 @@
 use crate::geometry::contains;
 use crate::{Command, Edit, Point, Session, Tool, ToolContext};
 use pixelee_codecs::{Project, Result};
-use pixelee_core::{Image, Rect, Rgba, Sprite};
+use pixelee_core::{Image, Layer, LayerId, Rect, Rgba, Sprite};
 
 /// The editing state of one open document: its session, the current frame and
 /// layer, the selection, and the gesture in progress.
@@ -14,7 +14,7 @@ use pixelee_core::{Image, Rect, Rgba, Sprite};
 pub struct Document {
     session: Session,
     frame: u16,
-    layer: u16,
+    layer: Option<LayerId>,
     selection: Option<Rect>,
     gesture: Option<Gesture>,
 }
@@ -60,7 +60,7 @@ impl Document {
         self.frame
     }
 
-    pub fn layer(&self) -> u16 {
+    pub fn layer(&self) -> Option<LayerId> {
         self.layer
     }
 
@@ -70,12 +70,16 @@ impl Document {
 
     pub fn set_frame(&mut self, frame: u16) {
         self.finish();
-        self.frame = frame.min(last_index(self.sprite().frames.len()));
+        self.frame = frame.min(last_index(self.sprite().frames().len()));
     }
 
-    pub fn set_layer(&mut self, layer: u16) {
+    pub fn set_layer(&mut self, layer: LayerId) {
         self.finish();
-        self.layer = layer.min(last_index(self.sprite().layers.len()));
+        self.layer = self
+            .sprite()
+            .layer(layer)
+            .map(Layer::id)
+            .or_else(|| first_layer(self.sprite()));
     }
 
     pub fn set_selection(&mut self, selection: Option<Rect>) {
@@ -181,7 +185,7 @@ impl Document {
     pub fn add_layer(&mut self) -> Result<Edit> {
         self.finish();
         let (layer, edit) = self.session.add_layer()?;
-        self.layer = layer;
+        self.layer = Some(layer);
         Ok(edit)
     }
 
@@ -192,7 +196,7 @@ impl Document {
         Ok(edit)
     }
 
-    pub fn set_layer_visible(&mut self, layer: u16, visible: bool) -> Result<Option<Edit>> {
+    pub fn set_layer_visible(&mut self, layer: LayerId, visible: bool) -> Result<Option<Edit>> {
         self.finish();
         self.session.set_layer_visible(layer, visible)
     }
@@ -220,7 +224,7 @@ impl Document {
         self.finish();
         let (x, y) = self.selection.map_or((0, 0), |area| (area.x, area.y));
         let (layer, edit) = self.session.paste(self.frame, image, x, y)?;
-        self.layer = layer;
+        self.layer = Some(layer);
         Ok(edit)
     }
 
@@ -252,7 +256,13 @@ impl Document {
                     if let Some(area) = self.selection {
                         points.retain(|&point| contains(area, point));
                     }
-                    let edit = self.session.paint(self.frame, self.layer, &points, color)?;
+                    let edit = self.session.paint(
+                        self.frame,
+                        self.layer
+                            .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?,
+                        &points,
+                        color,
+                    )?;
                     feedback.edits.extend(edit);
                 }
                 Command::Select(selection) => self.selection = selection,
@@ -264,8 +274,8 @@ impl Document {
 
     fn clamp_cursor(&mut self) {
         let sprite = self.session.sprite();
-        self.frame = self.frame.min(last_index(sprite.frames.len()));
-        if usize::from(self.layer) >= sprite.layers.len() {
+        self.frame = self.frame.min(last_index(sprite.frames().len()));
+        if self.layer.and_then(|id| sprite.layer(id)).is_none() {
             self.layer = first_layer(sprite);
         }
         self.selection = None;
@@ -277,12 +287,13 @@ fn last_index(len: usize) -> u16 {
 }
 
 /// The topmost visible image layer, which new documents edit first.
-fn first_layer(sprite: &Sprite) -> u16 {
+fn first_layer(sprite: &Sprite) -> Option<LayerId> {
     sprite
-        .layers
+        .layers()
         .iter()
-        .rposition(|layer| !layer.group && layer.visible())
-        .unwrap_or(0) as u16
+        .rfind(|layer| !layer.is_group() && layer.visible())
+        .or_else(|| sprite.layers().first())
+        .map(Layer::id)
 }
 
 #[cfg(test)]
@@ -300,7 +311,10 @@ mod tests {
     }
 
     fn pixel(document: &Document, x: u16, y: u16) -> Rgba {
-        let image = document.sprite().image(document.frame(), 0).unwrap();
+        let image = document
+            .sprite()
+            .image(document.frame(), document.layer().unwrap())
+            .unwrap();
         image.pixel(x, y).unwrap().try_into().unwrap()
     }
 
@@ -373,11 +387,11 @@ mod tests {
         assert_eq!((copied.width(), copied.height()), (2, 2));
         document.set_selection(Some(rect_between((5, 5), (6, 6))));
         document.paste(copied).unwrap();
-        assert_eq!(document.layer(), 1);
+        assert_eq!(document.layer(), document.sprite().layer_id_at(1));
         let shown = |document: &Document| document.sprite().render(0, None, false).unwrap();
         assert_eq!(shown(&document).pixel(5, 5), Some(RED.as_slice()));
         assert!(document.undo().is_some());
-        assert_eq!(document.layer(), 0);
+        assert_eq!(document.layer(), document.sprite().layer_id_at(0));
         assert_eq!(shown(&document).pixel(5, 5), Some([0; 4].as_slice()));
         assert!(document.redo().is_some());
         assert_eq!(shown(&document).pixel(5, 5), Some(RED.as_slice()));
@@ -399,9 +413,9 @@ mod tests {
 
         assert!(document.undo().is_some());
         assert_eq!(pixel(&document, 1, 1), [0; 4]);
-        assert_eq!(document.sprite().frames[0].duration, 150);
+        assert_eq!(document.sprite().frames()[0].duration(), 150);
         assert!(document.undo().is_some());
-        assert_eq!(document.sprite().frames[0].duration, 100);
+        assert_eq!(document.sprite().frames()[0].duration(), 100);
         assert!(document.undo().is_none());
     }
 
@@ -409,16 +423,21 @@ mod tests {
     fn layers_frames_and_visibility_are_separate_steps() {
         let mut document = document();
         document.add_layer().unwrap();
-        assert_eq!(document.layer(), 1);
+        assert_eq!(document.layer(), document.sprite().layer_id_at(1));
         document.add_frame().unwrap();
         assert_eq!(document.frame(), 1);
-        assert!(document.set_layer_visible(0, false).unwrap().is_some());
+        assert!(
+            document
+                .set_layer_visible(document.sprite().layers()[0].id(), false)
+                .unwrap()
+                .is_some()
+        );
         assert!(document.undo().is_some());
-        assert!(document.sprite().layers[0].visible());
+        assert!(document.sprite().layers()[0].visible());
         assert!(document.undo().is_some());
         assert_eq!(document.frame(), 0);
         assert!(document.undo().is_some());
-        assert_eq!(document.layer(), 0);
+        assert_eq!(document.layer(), document.sprite().layer_id_at(0));
         assert!(document.undo().is_none());
     }
 
@@ -427,13 +446,13 @@ mod tests {
         let mut document = document();
         document.add_frame().unwrap();
         document.add_layer().unwrap();
-        let mut sprite = document.sprite().clone();
-        sprite.frames.truncate(1);
-        sprite.layers.truncate(1);
-        sprite.frames[0].cels.retain(|&layer, _| layer == 0);
+        let sprite = Sprite::blank(8, 8, Depth::Rgba).unwrap();
         document.replace_sprite(sprite).unwrap();
-        assert_eq!((document.frame(), document.layer()), (0, 0));
+        assert_eq!(
+            (document.frame(), document.layer()),
+            (0, document.sprite().layer_id_at(0))
+        );
         assert!(document.undo().is_some());
-        assert_eq!(document.sprite().frames.len(), 2);
+        assert_eq!(document.sprite().frames().len(), 2);
     }
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use pixelee_core::{
-    Cel, Depth, Image, PaletteEntry, PreviewPass, PreviewScope, Rect, RenderPreviews, Rgba, Sprite,
+    BlendMode, Cel, Depth, Image, LayerFlags, PaletteEntry, PreviewPass, PreviewScope, Rect,
+    RenderPreviews, Rgba, Sprite,
 };
 use std::hint::black_box;
 use std::time::Instant;
@@ -148,26 +149,40 @@ fn filled_image(width: u16, height: u16, depth: Depth, seed: u8) -> Image {
 
 fn multilayer_rgba_sprite(size: u16, layers: usize) -> Sprite {
     let mut sprite = Sprite::from_image(filled_image(size, size, Depth::Rgba, 0)).unwrap();
-    sprite.layers[0].flags = 11;
+    let background = sprite.layer_id_at(0).unwrap();
+    sprite
+        .edit_layer(background, |layer| {
+            layer.set_flags(LayerFlags::from_bits_retain(11))
+        })
+        .unwrap();
     for layer_idx in 1..layers {
         let idx = sprite.add_image_layer().unwrap();
         let mode = match layer_idx % 3 {
-            0 => 0,
-            1 => 1,
-            _ => 2,
+            0 => BlendMode::Normal,
+            1 => BlendMode::Multiply,
+            _ => BlendMode::Screen,
         };
-        sprite.layers[usize::from(idx)].blend = mode;
-        sprite.layers[usize::from(idx)].opacity = 180;
+        sprite
+            .edit_layer(idx, |layer| {
+                layer.set_blend(mode);
+                layer.set_opacity(180);
+            })
+            .unwrap();
         let mut cel = Cel::image(filled_image(size, size, Depth::Rgba, layer_idx as u8));
         cel.opacity = 220;
-        sprite.frames[0].cels.insert(idx, cel);
+        sprite.set_cel(0, idx, cel).unwrap();
     }
     sprite
 }
 
 fn multilayer_indexed_sprite(size: u16, layers: usize) -> Sprite {
     let mut sprite = Sprite::from_image(filled_image(size, size, Depth::Indexed, 0)).unwrap();
-    sprite.layers[0].flags = 11;
+    let background = sprite.layer_id_at(0).unwrap();
+    sprite
+        .edit_layer(background, |layer| {
+            layer.set_flags(LayerFlags::from_bits_retain(11))
+        })
+        .unwrap();
     let palette: Vec<PaletteEntry> = (0..256)
         .map(|i| PaletteEntry {
             color: [
@@ -183,7 +198,7 @@ fn multilayer_indexed_sprite(size: u16, layers: usize) -> Sprite {
     for layer_idx in 1..layers {
         let idx = sprite.add_image_layer().unwrap();
         let cel = Cel::image(filled_image(size, size, Depth::Indexed, layer_idx as u8));
-        sprite.frames[0].cels.insert(idx, cel);
+        sprite.set_cel(0, idx, cel).unwrap();
     }
     sprite
 }
@@ -208,6 +223,7 @@ fn run_benchmarks(smoke: bool) {
 
     let mut paint_sprite =
         Sprite::from_image(Image::blank(dim, dim, Depth::Rgba, 0).unwrap()).unwrap();
+    let layer = paint_sprite.layer_id_at(0).unwrap();
     let mut s1 = measure_batched(
         "paint_single_pixel_reuse",
         if smoke { 1 } else { 4 },
@@ -218,7 +234,7 @@ fn run_benchmarks(smoke: bool) {
             let x = ((i * 7) % usize::from(dim)) as u16;
             let y = ((i * 13) % usize::from(dim)) as u16;
             let color: Rgba = [((i * 3 + 1) & 0xff) as u8, 180, 90, 255];
-            paint_sprite.paint(0, 0, &[(x, y)], color).unwrap()
+            paint_sprite.paint(0, layer, &[(x, y)], color).unwrap()
         },
     );
     s1.report();
@@ -235,7 +251,7 @@ fn run_benchmarks(smoke: bool) {
             let base = ((i * 5) % usize::from(dim.saturating_sub(32))) as u16;
             let pts: Vec<(u16, u16)> = (0..32u16).map(|d| (base + d, base + d)).collect();
             let color: Rgba = [10, ((i * 11 + 1) & 0xff) as u8, 220, 255];
-            stroke_sprite.paint(0, 0, &pts, color).unwrap()
+            stroke_sprite.paint(0, layer, &pts, color).unwrap()
         },
     );
     s2.report();
@@ -254,7 +270,9 @@ fn run_benchmarks(smoke: bool) {
         |(active, _snapshot), i| {
             let x = ((i * 17) % usize::from(dim)) as u16;
             let y = ((i * 29) % usize::from(dim)) as u16;
-            active.paint(0, 0, &[(x, y)], [12, 34, 56, 255]).unwrap()
+            active
+                .paint(0, layer, &[(x, y)], [12, 34, 56, 255])
+                .unwrap()
         },
     );
     s_cow.report();
@@ -269,14 +287,15 @@ fn run_benchmarks(smoke: bool) {
             let mut sprite = cow_base.clone();
             sprite.width = growth_dim + 8;
             sprite.height = growth_dim + 8;
-            let cel = sprite.frames[0].cels.get_mut(&0).unwrap();
+            let mut cel = sprite.cel(0, layer).unwrap().clone();
             cel.x = 4;
             cel.y = 4;
+            sprite.set_cel(0, layer, cel).unwrap();
             sprite
         },
         |sprite, _| {
             for point in [(3, 3), (2, 2), (1, 1), (0, 0)] {
-                assert!(sprite.paint(0, 0, &[point], [0, 255, 0, 255]).unwrap());
+                assert!(sprite.paint(0, layer, &[point], [0, 255, 0, 255]).unwrap());
             }
         },
     );
@@ -314,7 +333,7 @@ fn run_benchmarks(smoke: bool) {
     for index in 1..=2 {
         previews
             .set(
-                &rgba_sprite.layers[index],
+                &rgba_sprite.layers()[index],
                 0,
                 filled_image(64, 64, Depth::Rgba, index as u8),
                 (region.x, region.y),

@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+use std::collections::BTreeMap;
+
+use crate::{Error, Image, Result, Rgba, UserData};
+
+/// Opaque identity for a layer in one sprite.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
+pub struct LayerId(pub(crate) u32);
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+impl BlendMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Multiply => "multiply",
+            Self::Screen => "screen",
+            Self::Overlay => "overlay",
+            Self::Darken => "darken",
+            Self::Lighten => "lighten",
+            Self::ColorDodge => "color_dodge",
+            Self::ColorBurn => "color_burn",
+            Self::HardLight => "hard_light",
+            Self::SoftLight => "soft_light",
+            Self::Difference => "difference",
+            Self::Exclusion => "exclusion",
+            Self::Hue => "hsl_hue",
+            Self::Saturation => "hsl_saturation",
+            Self::Color => "hsl_color",
+            Self::Luminosity => "hsl_luminosity",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LayerFlag {
+    Visible = 1,
+    Editable = 2,
+    LockMovement = 4,
+    Background = 8,
+    PreferLinkedCels = 16,
+    Collapsed = 32,
+    Reference = 64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LayerFlags(u16);
+
+impl LayerFlags {
+    /// Retains uninterpreted flags when importing a document.
+    pub fn from_bits_retain(bits: u16) -> Self {
+        Self(bits)
+    }
+
+    pub fn bits(self) -> u16 {
+        self.0
+    }
+
+    pub fn contains(self, flag: LayerFlag) -> bool {
+        self.0 & flag as u16 != 0
+    }
+
+    pub fn set(&mut self, flag: LayerFlag, value: bool) {
+        self.0 = (self.0 & !(flag as u16)) | if value { flag as u16 } else { 0 };
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Layer {
+    pub(crate) id: LayerId,
+    name: String,
+    flags: LayerFlags,
+    group: bool,
+    level: u16,
+    blend: BlendMode,
+    opacity: u8,
+    user_data: UserData,
+}
+
+impl Layer {
+    pub fn image(name: impl Into<String>) -> Self {
+        let mut flags = LayerFlags(0);
+        flags.set(LayerFlag::Visible, true);
+        flags.set(LayerFlag::Editable, true);
+        Self {
+            id: LayerId(0),
+            name: name.into(),
+            flags,
+            group: false,
+            level: 0,
+            blend: BlendMode::Normal,
+            opacity: 255,
+            user_data: UserData::default(),
+        }
+    }
+
+    pub fn group(name: impl Into<String>) -> Self {
+        Self {
+            group: true,
+            ..Self::image(name)
+        }
+    }
+
+    pub fn id(&self) -> LayerId {
+        self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn set_name(&mut self, name: impl Into<String>) {
+        self.name = name.into();
+    }
+
+    pub fn flags(&self) -> LayerFlags {
+        self.flags
+    }
+
+    pub fn set_flags(&mut self, flags: LayerFlags) {
+        self.flags = flags;
+    }
+
+    pub fn set_flag(&mut self, flag: LayerFlag, value: bool) {
+        self.flags.set(flag, value);
+    }
+
+    pub fn visible(&self) -> bool {
+        self.flags.contains(LayerFlag::Visible)
+    }
+
+    pub fn set_visible(&mut self, visible: bool) {
+        self.set_flag(LayerFlag::Visible, visible);
+    }
+
+    pub fn editable(&self) -> bool {
+        self.flags.contains(LayerFlag::Editable)
+    }
+
+    pub fn background(&self) -> bool {
+        self.flags.contains(LayerFlag::Background)
+    }
+
+    pub fn is_group(&self) -> bool {
+        self.group
+    }
+
+    pub fn level(&self) -> u16 {
+        self.level
+    }
+
+    pub(crate) fn set_level(&mut self, level: u16) {
+        self.level = level;
+    }
+
+    pub fn blend(&self) -> BlendMode {
+        self.blend
+    }
+
+    pub fn set_blend(&mut self, blend: BlendMode) {
+        self.blend = blend;
+    }
+
+    pub fn opacity(&self) -> u8 {
+        self.opacity
+    }
+
+    pub fn set_opacity(&mut self, opacity: u8) {
+        self.opacity = opacity;
+    }
+
+    pub fn user_data(&self) -> &UserData {
+        &self.user_data
+    }
+
+    pub fn set_user_data(&mut self, data: UserData) {
+        self.user_data = data;
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CelData {
+    Pixels(Image),
+    Link(u16),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Cel {
+    pub x: i16,
+    pub y: i16,
+    pub z: i16,
+    pub opacity: u8,
+    pub data: CelData,
+    pub user_data: UserData,
+}
+
+impl Cel {
+    pub fn image(image: Image) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            z: 0,
+            opacity: 255,
+            data: CelData::Pixels(image),
+            user_data: UserData::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Frame {
+    pub(crate) duration: u16,
+    pub(crate) cels: BTreeMap<LayerId, Cel>,
+}
+
+impl Frame {
+    pub fn with_duration(duration: u16) -> Self {
+        Self {
+            duration,
+            cels: BTreeMap::new(),
+        }
+    }
+
+    pub fn duration(&self) -> u16 {
+        self.duration
+    }
+
+    pub fn cels(&self) -> &BTreeMap<LayerId, Cel> {
+        &self.cels
+    }
+
+    pub fn cel(&self, layer: LayerId) -> Option<&Cel> {
+        self.cels.get(&layer)
+    }
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self::with_duration(100)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PaletteEntry {
+    pub color: Rgba,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TagDirection {
+    Forward,
+    Reverse,
+    PingPong,
+    PingPongReverse,
+}
+
+impl TagDirection {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Forward => "forward",
+            Self::Reverse => "reverse",
+            Self::PingPong => "pingpong",
+            Self::PingPongReverse => "pingpong_reverse",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Tag {
+    name: String,
+    from: u16,
+    to: u16,
+    direction: TagDirection,
+    repeat: u16,
+    color: [u8; 3],
+    user_data: UserData,
+}
+
+impl Tag {
+    pub fn new(
+        name: impl Into<String>,
+        from: u16,
+        to: u16,
+        direction: TagDirection,
+        repeat: u16,
+        color: [u8; 3],
+    ) -> Result<Self> {
+        if from > to {
+            return Err(Error::Invalid("invalid animation tag range"));
+        }
+        Ok(Self {
+            name: name.into(),
+            from,
+            to,
+            direction,
+            repeat,
+            color,
+            user_data: UserData::default(),
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn from(&self) -> u16 {
+        self.from
+    }
+    pub fn to(&self) -> u16 {
+        self.to
+    }
+    pub fn direction(&self) -> TagDirection {
+        self.direction
+    }
+    pub fn repeat(&self) -> u16 {
+        self.repeat
+    }
+    pub fn color(&self) -> [u8; 3] {
+        self.color
+    }
+    pub fn user_data(&self) -> &UserData {
+        &self.user_data
+    }
+    pub fn set_user_data(&mut self, data: UserData) {
+        self.user_data = data;
+    }
+}

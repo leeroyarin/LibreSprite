@@ -516,7 +516,7 @@ impl Editor {
             let now = Instant::now();
             if now >= next {
                 let editor = &mut self.doc_mut().editor;
-                let next = (usize::from(editor.frame()) + 1) % editor.sprite().frames.len();
+                let next = (usize::from(editor.frame()) + 1) % editor.sprite().frames().len();
                 editor.set_frame(next as u16);
                 self.playback = Some(now + frame_delay(self.doc()));
             }
@@ -633,27 +633,28 @@ impl Editor {
         egui::ScrollArea::vertical()
             .id_salt("layers")
             .show(ui, |ui| {
-                for index in (0..doc.editor.sprite().layers.len()).rev() {
-                    let item = &doc.editor.sprite().layers[index];
+                for index in (0..doc.editor.sprite().layers().len()).rev() {
+                    let item = &doc.editor.sprite().layers()[index];
+                    let id = item.id();
                     let mut visible = item.visible();
                     let was_visible = visible;
-                    let label = item.name.clone();
-                    let level = item.level;
-                    let group = item.group;
+                    let label = item.name().to_owned();
+                    let level = item.level();
+                    let group = item.is_group();
                     ui.horizontal(|ui| {
                         ui.add_space(f32::from(level.min(8)) * 7.0);
                         ui.checkbox(&mut visible, "")
                             .on_hover_text("Layer visibility");
                         let label = if group { format!("▸ {label}") } else { label };
                         if ui
-                            .selectable_label(doc.editor.layer() == index as u16, label)
+                            .selectable_label(doc.editor.layer() == Some(id), label)
                             .clicked()
                         {
-                            doc.editor.set_layer(index as u16);
+                            doc.editor.set_layer(id);
                         }
                     });
                     if visible != was_visible {
-                        match doc.editor.set_layer_visible(index as u16, visible) {
+                        match doc.editor.set_layer_visible(id, visible) {
                             Ok(Some(edit)) => canvas.record(edit),
                             Ok(None) => {}
                             Err(error) => status = Some(error.to_string()),
@@ -683,7 +684,7 @@ impl Editor {
             ui.checkbox(&mut self.onion, "Onion skin");
             ui.separator();
             let editor = &self.doc().editor;
-            let mut ms = editor.sprite().frames[usize::from(editor.frame())].duration;
+            let mut ms = editor.sprite().frames()[usize::from(editor.frame())].duration();
             let response = ui.add(
                 egui::DragValue::new(&mut ms)
                     .range(1..=u16::MAX)
@@ -714,7 +715,7 @@ impl Editor {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let doc = self.doc();
-                    for frame in 0..doc.editor.sprite().frames.len() {
+                    for frame in 0..doc.editor.sprite().frames().len() {
                         if ui
                             .selectable_label(
                                 usize::from(doc.editor.frame()) == frame,
@@ -950,8 +951,8 @@ impl eframe::App for Editor {
 
 fn frame_delay(doc: &Document) -> Duration {
     Duration::from_millis(u64::from(
-        doc.editor.sprite().frames[usize::from(doc.editor.frame())]
-            .duration
+        doc.editor.sprite().frames()[usize::from(doc.editor.frame())]
+            .duration()
             .max(1),
     ))
 }

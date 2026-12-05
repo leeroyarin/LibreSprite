@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use pixelee_codecs::Project;
-use pixelee_core::{Cel, CelData, Depth, Frame, Image, Sprite, Tag, UserData};
+use pixelee_core::{Cel, CelData, Depth, Image, Sprite, Tag, TagDirection};
 use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
@@ -19,23 +19,15 @@ fn fixture(destination: &Path) {
     );
     cel.x = 2;
     cel.y = 3;
-    sprite.frames[0].cels.insert(0, cel.clone());
-    sprite.frames[0].duration = 80;
-    sprite.frames.push(Frame {
-        duration: 125,
-        ..Default::default()
-    });
+    let layer = sprite.layer_id_at(0).unwrap();
+    sprite.set_cel(0, layer, cel.clone()).unwrap();
+    sprite.set_frame_duration(0, 80).unwrap();
+    let frame = sprite.append_frame(125).unwrap();
     cel.data = CelData::Link(0);
-    sprite.frames[1].cels.insert(0, cel);
-    sprite.tags.push(Tag {
-        name: "Idle".into(),
-        from: 0,
-        to: 1,
-        direction: 2,
-        repeat: 0,
-        color: [0; 3],
-        user_data: UserData::default(),
-    });
+    sprite.set_cel(frame, layer, cel).unwrap();
+    sprite
+        .add_tag(Tag::new("Idle", 0, 1, TagDirection::PingPong, 0, [0; 3]).unwrap())
+        .unwrap();
     Project::new(sprite).save(destination).unwrap();
 }
 
@@ -167,8 +159,9 @@ fn scripts_receive_storage_and_edit_native_sprite_pixels() {
         String::from_utf8_lossy(&output.stderr)
     );
     let result = Project::open(&dir.join("painted.ase")).unwrap();
+    let layer = result.sprite.layer_id_at(0).unwrap();
     assert_eq!(
-        result.sprite.image(0, 0).unwrap().pixel(0, 0),
+        result.sprite.image(0, layer).unwrap().pixel(0, 0),
         Some([217, 10, 9, 255].as_slice())
     );
 

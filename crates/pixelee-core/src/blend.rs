@@ -1,31 +1,36 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Blend formulas follow the Aseprite document library (MIT), copyright 2001-2015 David Capello.
 
-use crate::Rgba;
+use crate::{BlendMode, Rgba};
+use BlendMode::*;
 
 pub(crate) fn multiply(a: i32, b: i32) -> i32 {
     (a * b + 127) / 255
 }
 
-pub(crate) fn rgba(dst: Rgba, mut src: Rgba, opacity: u8, mode: u16) -> Rgba {
+pub(crate) fn rgba(dst: Rgba, mut src: Rgba, opacity: u8, mode: BlendMode) -> Rgba {
     if src[3] == 0 || opacity == 0 {
         return dst;
     }
-    if (1..=11).contains(&mode) {
-        for channel in 0..3 {
-            src[channel] = component(dst[channel].into(), src[channel].into(), mode) as u8;
+    match mode {
+        Normal => {}
+        Hue | Saturation | Color | Luminosity => {
+            let d = [dst[0], dst[1], dst[2]].map(|value| f64::from(value) / 255.0);
+            let s = [src[0], src[1], src[2]].map(|value| f64::from(value) / 255.0);
+            let color = match mode {
+                Hue => set_luma(set_saturation(s, saturation(d)), luma(d)),
+                Saturation => set_luma(set_saturation(d, saturation(s)), luma(d)),
+                Color => set_luma(s, luma(d)),
+                _ => set_luma(d, luma(s)),
+            };
+            for channel in 0..3 {
+                src[channel] = (255.0 * color[channel]) as u8;
+            }
         }
-    } else if (12..=15).contains(&mode) {
-        let d = [dst[0], dst[1], dst[2]].map(|value| f64::from(value) / 255.0);
-        let s = [src[0], src[1], src[2]].map(|value| f64::from(value) / 255.0);
-        let color = match mode {
-            12 => set_luma(set_saturation(s, saturation(d)), luma(d)),
-            13 => set_luma(set_saturation(d, saturation(s)), luma(d)),
-            14 => set_luma(s, luma(d)),
-            _ => set_luma(d, luma(s)),
-        };
-        for channel in 0..3 {
-            src[channel] = (255.0 * color[channel]) as u8;
+        _ => {
+            for channel in 0..3 {
+                src[channel] = component(dst[channel].into(), src[channel].into(), mode) as u8;
+            }
         }
     }
     let alpha = multiply(src[3].into(), opacity.into());
@@ -46,7 +51,7 @@ pub(crate) fn rgba(dst: Rgba, mut src: Rgba, opacity: u8, mode: u16) -> Rgba {
     ]
 }
 
-fn component(d: i32, s: i32, mode: u16) -> i32 {
+fn component(d: i32, s: i32, mode: BlendMode) -> i32 {
     let screen = |d, s| d + s - multiply(d, s);
     let hard_light = |d, s| {
         if s < 128 {
@@ -56,25 +61,25 @@ fn component(d: i32, s: i32, mode: u16) -> i32 {
         }
     };
     match mode {
-        1 => multiply(d, s),
-        2 => screen(d, s),
-        3 => hard_light(s, d),
-        4 => d.min(s),
-        5 => d.max(s),
-        6 if d == 0 => 0,
-        6 if d + s >= 255 => 255,
-        6 => (d * 255 + (255 - s) / 2) / (255 - s),
-        7 if d == 255 => 255,
-        7 if d + s <= 255 => 0,
-        7 => 255 - ((255 - d) * 255 + s / 2) / s,
-        8 => hard_light(d, s),
-        9 => {
+        Multiply => multiply(d, s),
+        Screen => screen(d, s),
+        Overlay => hard_light(s, d),
+        Darken => d.min(s),
+        Lighten => d.max(s),
+        ColorDodge if d == 0 => 0,
+        ColorDodge if d + s >= 255 => 255,
+        ColorDodge => (d * 255 + (255 - s) / 2) / (255 - s),
+        ColorBurn if d == 255 => 255,
+        ColorBurn if d + s <= 255 => 0,
+        ColorBurn => 255 - ((255 - d) * 255 + s / 2) / s,
+        HardLight => hard_light(d, s),
+        SoftLight => {
             let b = f64::from(d) / 255.0;
             let s = f64::from(s) / 255.0;
             ((b - (1.0 - 2.0 * s) * b * (1.0 - b)) * 255.0).round() as i32
         }
-        10 => (d - s).abs(),
-        11 => d + s - 2 * multiply(d, s),
+        Difference => (d - s).abs(),
+        Exclusion => d + s - 2 * multiply(d, s),
         _ => s,
     }
 }

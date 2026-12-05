@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use crate::Point;
-use pixelee_core::{Image, Rect, Rgba, Sprite};
+use pixelee_core::{Image, LayerId, Rect, Rgba, Sprite};
 
 /// What a tool can read while it handles input.
 pub struct ToolContext<'a> {
     pub sprite: &'a Sprite,
     pub frame: u16,
-    pub layer: u16,
+    pub layer: Option<LayerId>,
     pub color: Rgba,
     /// Optional composited RGBA pixels for the current frame.
     pub rendered: Option<&'a Image>,

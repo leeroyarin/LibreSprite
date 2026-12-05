@@ -6,7 +6,7 @@ use image::codecs::{
     jpeg::JpegEncoder,
 };
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
-use pixelee_core::{Cel, Depth, Frame, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Sprite};
+use pixelee_core::{Cel, Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Sprite};
 use std::io::{Cursor, Seek, Write};
 
 const MAX_ANIMATION_BYTES: usize = 256 * 1024 * 1024;
@@ -45,7 +45,7 @@ pub fn encode_frame(
     if extension == "png" {
         let palette = sprite.palette(frame);
         let background = sprite
-            .layers
+            .layers()
             .iter()
             .zip(sprite.visible_layers(None, false))
             .any(|(layer, visible)| layer.background() && visible);
@@ -154,11 +154,11 @@ fn decode_gif(bytes: &[u8]) -> Result<Sprite> {
     decoder.set_limits(limits()).map_err(raster_error)?;
     let (width, height) = decoder.dimensions();
     let (width, height) = dimensions(width, height)?;
-    let mut sprite = Sprite::blank(width, height, Depth::Rgba)?;
-    sprite.frames.clear();
+    let mut sprite = Sprite::empty(width, height, Depth::Rgba)?;
+    sprite.add_image_layer()?;
     for result in decoder.into_frames() {
-        if sprite.frames.len() == usize::from(u16::MAX)
-            || (sprite.frames.len() + 1) * usize::from(width) * usize::from(height) * 4
+        if sprite.frames().len() == usize::from(u16::MAX)
+            || (sprite.frames().len() + 1) * usize::from(width) * usize::from(height) * 4
                 > MAX_ANIMATION_BYTES
         {
             return Err(Error::Invalid("GIF exceeds the animation limits"));
@@ -167,9 +167,9 @@ fn decode_gif(bytes: &[u8]) -> Result<Sprite> {
         let (num, den) = frame.delay().numer_denom_ms();
         let duration = u16::try_from(num / den)
             .map_err(|_| Error::Invalid("GIF frame duration exceeds ASE timing range"))?;
-        push_frame(&mut sprite, from_rgba(frame.into_buffer())?, duration);
+        push_frame(&mut sprite, from_rgba(frame.into_buffer())?, duration)?;
     }
-    if sprite.frames.is_empty() {
+    if sprite.frames().is_empty() {
         return Err(Error::Invalid("GIF contains no frames"));
     }
     Ok(sprite)
@@ -178,7 +178,7 @@ fn decode_gif(bytes: &[u8]) -> Result<Sprite> {
 fn encode_gif(sprite: &Sprite, writer: impl Write) -> Result<()> {
     let mut encoder = GifEncoder::new(writer);
     encoder.set_repeat(Repeat::Infinite).map_err(raster_error)?;
-    for (index, frame) in sprite.frames.iter().enumerate() {
+    for (index, frame) in sprite.frames().iter().enumerate() {
         let image = sprite.render(index as u16, None, false)?;
         let buffer = RgbaImage::from_raw(
             image.width().into(),
@@ -186,7 +186,7 @@ fn encode_gif(sprite: &Sprite, writer: impl Write) -> Result<()> {
             image.to_bytes(),
         )
         .ok_or(Error::Invalid("invalid rendered GIF frame"))?;
-        let delay = image::Delay::from_numer_denom_ms(frame.duration.into(), 1);
+        let delay = image::Delay::from_numer_denom_ms(frame.duration().into(), 1);
         let frame = image::Frame::from_parts(buffer, 0, 0, delay);
         encoder.encode_frame(frame).map_err(raster_error)?;
     }
@@ -208,28 +208,28 @@ fn decode_webp(bytes: &[u8]) -> Result<Sprite> {
         .with_max_pixels(Some((MAX_IMAGE_BYTES / 4) as u64))
         .with_max_bytes(Some(crate::MAX_FILE_BYTES as u64));
     let frames = oxideav_webp::decode_all_with(bytes, &options).map_err(raster_error)?;
-    let mut sprite = Sprite::blank(width, height, Depth::Rgba)?;
-    sprite.frames.clear();
+    let mut sprite = Sprite::empty(width, height, Depth::Rgba)?;
+    sprite.add_image_layer()?;
     for frame in frames {
         let duration = frame.delay.map_or(100, |delay| delay.as_millis());
         let duration = u16::try_from(duration)
             .map_err(|_| Error::Invalid("WebP frame duration exceeds ASE timing range"))?;
         let image = Image::from_bytes(width, height, Depth::Rgba, frame.image.to_rgba8())?;
-        push_frame(&mut sprite, image, duration);
+        push_frame(&mut sprite, image, duration)?;
     }
-    if sprite.frames.is_empty() {
+    if sprite.frames().is_empty() {
         return Err(Error::Invalid("WebP contains no frames"));
     }
     Ok(sprite)
 }
 
-fn push_frame(sprite: &mut Sprite, image: Image, duration: u16) {
-    let mut frame = Frame {
-        duration,
-        ..Frame::default()
-    };
-    frame.cels.insert(0, Cel::image(image));
-    sprite.frames.push(frame);
+fn push_frame(sprite: &mut Sprite, image: Image, duration: u16) -> Result<()> {
+    let frame = sprite.append_frame(duration)?;
+    let layer = sprite
+        .layer_id_at(0)
+        .expect("animation decoder added an image layer");
+    sprite.set_cel(frame, layer, Cel::image(image))?;
+    Ok(())
 }
 
 fn raster_error(error: impl std::fmt::Display) -> Error {

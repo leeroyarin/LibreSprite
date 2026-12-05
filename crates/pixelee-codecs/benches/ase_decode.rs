@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use pixelee_codecs::ase;
-use pixelee_core::{Cel, Depth, Frame, Image, Sprite};
+use pixelee_core::{Cel, Depth, Image, Sprite};
 use std::hint::black_box;
 use std::io::Cursor;
 use std::time::Instant;
@@ -44,16 +44,12 @@ fn report(name: &'static str, mut samples_ns: Vec<u128>, bytes_per_iter: usize) 
 }
 
 fn build_large_sprite(dim: u16, layers: usize, frames: usize) -> Sprite {
-    let mut sprite = Sprite::blank(dim, dim, Depth::Rgba).unwrap();
-    for _ in 1..layers {
+    let mut sprite = Sprite::empty(dim, dim, Depth::Rgba).unwrap();
+    for _ in 0..layers {
         sprite.add_image_layer().unwrap();
     }
-    sprite.frames.clear();
     for frame_idx in 0..frames {
-        let mut frame = Frame {
-            duration: 100,
-            ..Frame::default()
-        };
+        let frame = sprite.append_frame(100).unwrap();
         for layer_idx in 0..layers {
             let len = usize::from(dim) * usize::from(dim) * 4;
             let mut bytes = vec![0u8; len];
@@ -67,9 +63,9 @@ fn build_large_sprite(dim: u16, layers: usize, frames: usize) -> Sprite {
                 px[3] = if (x + y) % 17 == 0 { 0 } else { 255 };
             }
             let image = Image::from_bytes(dim, dim, Depth::Rgba, bytes).unwrap();
-            frame.cels.insert(layer_idx as u16, Cel::image(image));
+            let layer = sprite.layer_id_at(layer_idx).unwrap();
+            sprite.set_cel(frame, layer, Cel::image(image)).unwrap();
         }
-        sprite.frames.push(frame);
     }
     sprite
 }

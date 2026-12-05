@@ -2,7 +2,7 @@
 
 use crate::{Result, atlas};
 use pixelee_codecs::{Project, extension};
-use pixelee_core::{Depth, Rect, Sprite};
+use pixelee_core::{Depth, LayerId, Rect, Sprite};
 use pixelee_editor::Document;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -268,7 +268,7 @@ struct Filters {
 struct OpenDocument {
     path: PathBuf,
     editor: Document,
-    layers: Vec<Option<u16>>,
+    layers: Vec<Option<LayerId>>,
     split: bool,
     tag: Option<String>,
     range: Option<(u16, u16)>,
@@ -299,17 +299,17 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                 if std::mem::take(&mut list_layers) {
                     let visible = sprite.visible_layers(None, false);
                     for (layer, _) in sprite
-                        .layers
+                        .layers()
                         .iter()
                         .zip(visible)
                         .filter(|(_, visible)| *visible)
                     {
-                        println!("{}", layer.name);
+                        println!("{}", layer.name());
                     }
                 }
                 if std::mem::take(&mut list_tags) {
-                    for tag in &sprite.tags {
-                        println!("{}", tag.name);
+                    for tag in sprite.tags() {
+                        println!("{}", tag.name());
                     }
                 }
                 let layer = filters.layer.take();
@@ -317,19 +317,20 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                 let layers = match (layer, split) {
                     (Some(name), _) => vec![Some(
                         sprite
-                            .layers
+                            .layers()
                             .iter()
-                            .position(|layer| layer.name == name)
+                            .find(|layer| layer.name() == name)
+                            .map(|layer| layer.id())
                             .ok_or_else(|| {
                                 format!("layer {name:?} is missing from {}", path.display())
-                            })? as u16,
+                            })?,
                     )],
                     (None, true) => sprite
-                        .visible_layers(None, false)
-                        .into_iter()
-                        .enumerate()
-                        .filter(|(index, visible)| *visible && !sprite.layers[*index].group)
-                        .map(|(index, _)| Some(index as u16))
+                        .layers()
+                        .iter()
+                        .zip(sprite.visible_layers(None, false))
+                        .filter(|(layer, visible)| *visible && !layer.is_group())
+                        .map(|(layer, _)| Some(layer.id()))
                         .collect(),
                     _ => vec![None],
                 };
@@ -408,19 +409,19 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                 .as_ref()
                 .map(|name| {
                     sprite
-                        .tags
+                        .tags()
                         .iter()
-                        .find(|tag| &tag.name == name)
+                        .find(|tag| tag.name() == name)
                         .ok_or_else(|| {
                             format!("tag {name:?} is missing from {}", doc.path.display())
                         })
                 })
                 .transpose()?;
             let range = tag
-                .map(|tag| (tag.from, tag.to))
+                .map(|tag| (tag.from(), tag.to()))
                 .or(doc.range)
-                .unwrap_or((0, (sprite.frames.len() - 1) as u16));
-            if usize::from(range.1) >= sprite.frames.len() {
+                .unwrap_or((0, (sprite.frames().len() - 1) as u16));
+            if usize::from(range.1) >= sprite.frames().len() {
                 return Err(format!(
                     "frame range exceeds the number of frames in {}",
                     doc.path.display()
@@ -433,9 +434,7 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                     sprite,
                     layer,
                     frames: range,
-                    tag: tag
-                        .map(|tag| tag.name.as_str())
-                        .or(doc.range.map(|_| "Tag")),
+                    tag: tag.map(|tag| tag.name()).or(doc.range.map(|_| "Tag")),
                 });
             }
         }
@@ -459,20 +458,26 @@ fn save(
     let sequence = matches!(
         file_type.as_str(),
         "png" | "bmp" | "ico" | "jpeg" | "jpg" | "qoi" | "tga" | "pcx" | "webp"
-    ) && original.frames.len() > 1;
+    ) && original.frames().len() > 1;
     for &layer in &doc.layers {
         let mut copy = original.clone();
         if let Some(layer) = layer {
             let mut visible = copy.visible_layers(Some(layer), false);
-            let mut level = copy.layers[usize::from(layer)].level;
-            for (index, parent) in copy.layers[..usize::from(layer)].iter().enumerate().rev() {
-                if parent.group && parent.level < level {
+            let position = copy
+                .layers()
+                .iter()
+                .position(|item| item.id() == layer)
+                .ok_or("selected layer is missing from the sprite")?;
+            let mut level = copy.layers()[position].level();
+            for (index, parent) in copy.layers()[..position].iter().enumerate().rev() {
+                if parent.is_group() && parent.level() < level {
                     visible[index] = true;
-                    level = parent.level;
+                    level = parent.level();
                 }
             }
-            for (item, visible) in copy.layers.iter_mut().zip(visible) {
-                item.set_visible(visible);
+            for (index, visible) in visible.into_iter().enumerate() {
+                let id = copy.layers()[index].id();
+                copy.set_layer_visible(id, visible)?;
             }
         }
         if let Some(crop) = crop {
@@ -481,9 +486,9 @@ fn save(
         if trim {
             trim_sprite(&mut copy)?;
         }
-        let name = layer.map_or("", |index| {
-            original.layers[usize::from(index)].name.as_str()
-        });
+        let name = layer
+            .and_then(|id| original.layer(id))
+            .map_or("", |layer| layer.name());
         let default = if doc.split {
             "{path}/{title} ({layer}).{extension}"
         } else {
@@ -506,7 +511,7 @@ fn save(
                 );
                 &generated
             };
-            for frame in 0..copy.frames.len() as u16 {
+            for frame in 0..copy.frames().len() as u16 {
                 let destination =
                     atlas::filename(pattern, path, name, "", "", Some(frame + 1), None);
                 pixelee_codecs::save_frame(&copy, frame, Path::new(&destination))?;
@@ -527,7 +532,7 @@ fn trim_sprite(sprite: &mut Sprite) -> Result<()> {
     let mut top = i32::from(sprite.height);
     let mut right = 0;
     let mut bottom = 0;
-    for frame in 0..sprite.frames.len() as u16 {
+    for frame in 0..sprite.frames().len() as u16 {
         let image = if sprite.depth == Depth::Indexed {
             sprite.render_indexed(frame, None, false)?
         } else {

@@ -26,7 +26,7 @@ pub fn run(
         layer: document
             .as_deref()
             .filter(|_| !headless)
-            .map(Document::layer),
+            .and_then(Document::layer),
         frame: document.as_deref().map_or(0, Document::frame),
         version: VERSION,
         headless,
@@ -69,7 +69,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(edit.revision, 1);
-        let image = document.sprite().image(0, 0).unwrap();
+        let image = document
+            .sprite()
+            .image(0, document.layer().unwrap())
+            .unwrap();
         assert_eq!(image.pixel(0, 0), Some([211, 10, 9, 255].as_slice()));
         assert_eq!(image.pixel(1, 0), image.pixel(0, 0));
         let committed = document.sprite().clone();

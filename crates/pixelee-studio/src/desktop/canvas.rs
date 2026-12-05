@@ -194,7 +194,7 @@ mod tests {
     use super::*;
     use eframe::egui::epaint::ImageDelta;
     use pixelee_codecs::Project;
-    use pixelee_core::{Cel, CelData, Depth, Frame};
+    use pixelee_core::{Cel, CelData, Depth};
     use pixelee_editor::{Document, tools::Picker};
 
     const RED: [u8; 4] = [255, 0, 0, 255];
@@ -218,13 +218,13 @@ mod tests {
     fn document(linked: bool) -> Document {
         let image = Image::blank(80, 68, Depth::Rgba, 0).unwrap();
         let mut sprite = Sprite::from_image(image).unwrap();
-        sprite.frames.push(Frame::default());
+        sprite.append_frame(100).unwrap();
         if linked {
             let mut cel = Cel::image(Image::blank(1, 1, Depth::Rgba, 0).unwrap());
             cel.x = 2;
             cel.y = 3;
             cel.data = CelData::Link(0);
-            sprite.frames[1].cels.insert(0, cel);
+            sprite.set_cel(1, sprite.layers()[0].id(), cel).unwrap();
         }
         let mut document = Document::new(Project::new(sprite));
         document.set_frame(1);
@@ -255,10 +255,11 @@ mod tests {
         assert_eq!(initial.len(), 2);
         assert!(initial.iter().all(|(_, patch)| patch.pos.is_none()));
 
+        let layer = document.sprite().layers()[0].id();
         let session = document.session_mut();
         session.begin_gesture();
         for point in [(31, 35), (34, 37)] {
-            let edit = session.paint(1, 0, &[point], RED).unwrap().unwrap();
+            let edit = session.paint(1, layer, &[point], RED).unwrap().unwrap();
             canvas.record(edit);
         }
         session.end_gesture();
@@ -305,9 +306,10 @@ mod tests {
         refresh(&mut canvas, &ctx, &document, true);
         assert_eq!(texture_updates(&ctx).len(), 2);
 
+        let layer = document.sprite().layers()[0].id();
         let edit = document
             .session_mut()
-            .paint(0, 0, &[(32, 34)], RED)
+            .paint(0, layer, &[(32, 34)], RED)
             .unwrap()
             .unwrap();
         for operation in [
@@ -361,7 +363,10 @@ mod tests {
         refresh(&mut canvas, &ctx, &document, true);
         assert!(texture_updates(&ctx).is_empty());
 
-        document.set_layer_visible(0, false).unwrap().unwrap();
+        document
+            .set_layer_visible(document.sprite().layers()[0].id(), false)
+            .unwrap()
+            .unwrap();
         assert!(canvas.rendered(1, document.session().revision()).is_none());
         refresh(&mut canvas, &ctx, &document, true);
         let updates = texture_updates(&ctx);

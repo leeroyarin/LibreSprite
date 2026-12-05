@@ -2,7 +2,9 @@
 // The legacy PCX implementation credits Shawn Hargreaves, David Capello, and LibreSprite contributors.
 
 use crate::{Error, Result};
-use pixelee_core::{Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, PaletteEntry, Sprite};
+use pixelee_core::{
+    Depth, Image, LayerFlag, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, PaletteEntry, Sprite,
+};
 use std::io::Write;
 
 pub fn decode(bytes: &[u8]) -> Result<Sprite> {
@@ -86,7 +88,10 @@ pub fn decode(bytes: &[u8]) -> Result<Sprite> {
                 name: None,
             },
         );
-        sprite.layers[0].flags |= 8;
+        let layer = sprite
+            .layer_id_at(0)
+            .expect("decoded PCX has an image layer");
+        sprite.edit_layer(layer, |layer| layer.set_flag(LayerFlag::Background, true))?;
         sprite.palettes.insert(0, palette);
     }
     Ok(sprite)

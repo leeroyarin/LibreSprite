@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use pixelee_codecs::{Project, ase};
-use pixelee_core::{Cel, CelData, Depth, Frame, Image, Layer, PaletteEntry, Sprite, Tag, UserData};
+use pixelee_core::{
+    BlendMode, Cel, CelData, Depth, Image, Layer, LayerFlags, PaletteEntry, Sprite, Tag,
+    TagDirection, UserData,
+};
 use std::io::Cursor;
 
 const SPLASH: &[u8] = include_bytes!("../../../data/splash.ase");
@@ -13,25 +16,24 @@ fn sample(depth: Depth) -> Sprite {
         Depth::Indexed => vec![1, 0, 2],
     };
     let mut sprite = Sprite::blank(5, 4, depth).unwrap();
-    sprite.layers.push(Layer::image("Highlights"));
-    sprite.layers[1].opacity = 190;
-    sprite.layers[1].user_data = UserData {
+    let mut highlights = Layer::image("Highlights");
+    highlights.set_opacity(190);
+    highlights.set_flags(LayerFlags::from_bits_retain(0x8003));
+    highlights.set_blend(BlendMode::Screen);
+    highlights.set_user_data(UserData {
         text: Some("Layer note".into()),
         color: None,
-    };
+    });
+    let layer = sprite.add_layer(highlights, 0).unwrap();
     let mut cel = Cel::image(Image::from_bytes(3, 1, depth, colors).unwrap());
     cel.x = 1;
     cel.y = 2;
-    sprite.frames[0].cels.insert(1, cel.clone());
-    sprite.frames[0].duration = 80;
+    sprite.set_cel(0, layer, cel.clone()).unwrap();
+    sprite.set_frame_duration(0, 80).unwrap();
     cel.x = 2;
     cel.data = CelData::Link(0);
-    let mut second = Frame {
-        duration: 130,
-        ..Default::default()
-    };
-    second.cels.insert(1, cel);
-    sprite.frames.push(second);
+    let frame = sprite.append_frame(130).unwrap();
+    sprite.set_cel(frame, layer, cel).unwrap();
     let palette = [[0, 0, 0, 0], [200, 40, 20, 255], [0, 50, 200, 255]]
         .into_iter()
         .enumerate()
@@ -41,18 +43,12 @@ fn sample(depth: Depth) -> Sprite {
         })
         .collect();
     sprite.palettes.insert(0, palette);
-    sprite.tags.push(Tag {
-        name: "Idle".into(),
-        from: 0,
-        to: 1,
-        direction: 2,
-        repeat: 3,
-        color: [20, 200, 100],
-        user_data: UserData {
-            text: Some("Tag note".into()),
-            color: None,
-        },
+    let mut tag = Tag::new("Idle", 0, 1, TagDirection::PingPong, 3, [20, 200, 100]).unwrap();
+    tag.set_user_data(UserData {
+        text: Some("Tag note".into()),
+        color: None,
     });
+    sprite.add_tag(tag).unwrap();
     sprite
 }
 
@@ -76,13 +72,61 @@ fn ase_round_trip_preserves_all_three_depths_and_linked_cels() {
 }
 
 #[test]
+fn ase_reencodes_stable_layer_ids_in_file_order() {
+    for depth in [Depth::Rgba, Depth::Grayscale, Depth::Indexed] {
+        let mut sprite = sample(depth);
+        let original = sprite.layer_id_at(0).unwrap();
+        let highlights = sprite.layer_id_at(1).unwrap();
+        let third = sprite.append_frame(160).unwrap();
+        let mut link = sprite.cel(1, highlights).unwrap().clone();
+        link.data = CelData::Link(1);
+        sprite.set_cel(third, highlights, link).unwrap();
+
+        let added = sprite.add_layer(Layer::image("Underlay"), 0).unwrap();
+        sprite.move_layer_before(added, Some(highlights)).unwrap();
+        sprite.remove_layer(original).unwrap();
+        assert_eq!(sprite.layer_id_at(1), Some(highlights));
+
+        let bytes = encode(&sprite);
+        let decoded = ase::decode(bytes.clone()).unwrap();
+        let restored = decoded.sprite.layer_id_at(1).unwrap();
+        assert_eq!(decoded.sprite.layers()[0].name(), "Underlay");
+        assert_eq!(decoded.sprite.layers()[1].name(), "Highlights");
+        assert_eq!(decoded.sprite.layers()[1].flags().bits(), 0x8003);
+        assert_eq!(decoded.sprite.layers()[1].blend(), BlendMode::Screen);
+        assert_eq!(decoded.sprite.tags()[0].direction(), TagDirection::PingPong);
+        assert!(matches!(
+            decoded.sprite.cel(third, restored).unwrap().data,
+            CelData::Link(1)
+        ));
+        assert_eq!(
+            sprite.image(third, highlights).unwrap(),
+            decoded.sprite.image(third, restored).unwrap()
+        );
+        assert_eq!(
+            sprite.render(third, None, false).unwrap(),
+            decoded.sprite.render(third, None, false).unwrap()
+        );
+
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("unchanged.ase");
+        decoded.save(&destination).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn splash_round_trips_and_edits_reencode() {
     let directory = tempfile::tempdir().unwrap();
     let destination = directory.path().join("splash.aseprite");
     let mut project = ase::decode(SPLASH.to_vec()).unwrap();
     project.save(&destination).unwrap();
     assert_eq!(std::fs::read(&destination).unwrap(), SPLASH);
-    project.sprite.layers[0].name = "Changed layer".into();
+    let layer = project.sprite.layer_id_at(0).unwrap();
+    project
+        .sprite
+        .edit_layer(layer, |layer| layer.set_name("Changed layer"))
+        .unwrap();
     project.save(&destination).unwrap();
     assert_eq!(Project::open(&destination).unwrap().sprite, project.sprite);
 }
@@ -104,7 +148,7 @@ fn unsupported_chunks_are_preserved_and_protect_an_existing_save() {
     let destination = directory.path().join("protected.ase");
     project.save(&destination).unwrap();
     assert_eq!(std::fs::read(&destination).unwrap(), bytes);
-    project.sprite.frames[0].duration += 1;
+    project.sprite.set_frame_duration(0, 81).unwrap();
     assert!(project.save(&destination).is_err());
     assert_eq!(std::fs::read(&destination).unwrap(), bytes);
 }
@@ -116,7 +160,11 @@ fn encoder_failure_leaves_the_destination_intact() {
     let original = encode(&sample(Depth::Rgba));
     std::fs::write(&destination, &original).unwrap();
     let mut project = Project::new(sample(Depth::Rgba));
-    project.sprite.frames[1].cels.get_mut(&1).unwrap().data = CelData::Link(1);
+    let layer = project.sprite.layer_id_at(1).unwrap();
+    project
+        .sprite
+        .edit_layer(layer, |layer| layer.set_name("x".repeat(65_536)))
+        .unwrap();
     assert!(project.save(&destination).is_err());
     assert_eq!(std::fs::read(&destination).unwrap(), original);
 }
@@ -140,7 +188,13 @@ fn malformed_ase_headers_and_chunks_fail_without_panic() {
 fn legacy_raster_and_animation_codecs_preserve_pixels() {
     let directory = tempfile::tempdir().unwrap();
     let mut sprite = sample(Depth::Indexed);
-    sprite.layers[1].opacity = 255;
+    let layer = sprite.layer_id_at(1).unwrap();
+    sprite
+        .edit_layer(layer, |layer| {
+            layer.set_opacity(255);
+            layer.set_blend(BlendMode::Normal);
+        })
+        .unwrap();
     let rendered = sprite.render_indexed(0, None, false).unwrap();
     let pcx = directory.path().join("sample.pcx");
     let flic = directory.path().join("sample.flc");
@@ -162,9 +216,9 @@ fn legacy_raster_and_animation_codecs_preserve_pixels() {
     assert_eq!(
         reopened
             .sprite
-            .frames
+            .frames()
             .iter()
-            .map(|frame| frame.duration)
+            .map(|frame| frame.duration())
             .collect::<Vec<_>>(),
         [80, 130]
     );
@@ -180,14 +234,23 @@ fn pixly_keeps_sprite_dimensions_layers_and_frame_timing() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("sprite.anim");
     let mut sprite = sample(Depth::Rgba);
-    sprite.layers[1].opacity = 255;
+    let layer = sprite.layer_id_at(1).unwrap();
+    sprite
+        .edit_layer(layer, |layer| {
+            layer.set_opacity(255);
+            layer.set_blend(BlendMode::Normal);
+        })
+        .unwrap();
     Project::new(sprite.clone()).save(&path).unwrap();
     let loaded = Project::open(&path).unwrap().sprite;
     assert_eq!((loaded.width, loaded.height), (sprite.width, sprite.height));
-    assert_eq!(loaded.layers.len(), sprite.layers.len());
-    assert_eq!(loaded.frames.len(), sprite.frames.len());
+    assert_eq!(loaded.layers().len(), sprite.layers().len());
+    assert_eq!(loaded.frames().len(), sprite.frames().len());
     for frame in 0..2 {
-        assert_eq!(loaded.frames[frame].duration, sprite.frames[frame].duration);
+        assert_eq!(
+            loaded.frames()[frame].duration(),
+            sprite.frames()[frame].duration()
+        );
         assert_eq!(
             loaded.render(frame as u16, None, false).unwrap(),
             sprite.render(frame as u16, None, false).unwrap()

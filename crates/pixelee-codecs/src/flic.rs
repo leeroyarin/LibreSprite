@@ -2,7 +2,7 @@
 // FLIC format references include the MIT-licensed library by David Capello and Igara Studio S.A.
 
 use crate::{Error, Result};
-use pixelee_core::{Cel, CelData, Depth, Frame, Image, PaletteEntry, Sprite};
+use pixelee_core::{Cel, CelData, Depth, Image, Layer, LayerFlag, PaletteEntry, Sprite};
 use std::io::{Seek, SeekFrom, Write};
 
 const FLI: u16 = 0xaf11;
@@ -48,10 +48,10 @@ pub fn decode(bytes: &[u8]) -> Result<Sprite> {
     if u64::from(width) * u64::from(height) * count as u64 > 256 * 1024 * 1024 {
         return Err(Error::Invalid("FLIC exceeds animation limits"));
     }
-    let mut sprite = Sprite::blank(width, height, Depth::Indexed)?;
-    sprite.frames.clear();
-    sprite.layers[0].name = "Background".to_owned();
-    sprite.layers[0].flags |= 8;
+    let mut sprite = Sprite::empty(width, height, Depth::Indexed)?;
+    let mut background = Layer::image("Background");
+    background.set_flag(LayerFlag::Background, true);
+    let layer = sprite.add_layer(background, 0)?;
     let mut pixels = vec![0; w * h];
     let mut palette = [[0; 3]; 256];
     let mut previous_palette = palette;
@@ -99,13 +99,13 @@ pub fn decode(bytes: &[u8]) -> Result<Sprite> {
         let palette_changed = index == 0 || previous_palette != palette;
         if !image_changed
             && !palette_changed
-            && let Some(last) = sprite.frames.last_mut()
-            && let Some(combined) = last.duration.checked_add(duration)
+            && let Some(last) = sprite.frames().last()
+            && let Some(combined) = last.duration().checked_add(duration)
         {
-            last.duration = combined;
+            sprite.set_frame_duration(sprite.frames().len() as u16 - 1, combined)?;
             continue;
         }
-        let out_index = sprite.frames.len() as u16;
+        let out_index = sprite.append_frame(duration)?;
         if palette_changed {
             sprite.palettes.insert(
                 out_index,
@@ -130,7 +130,7 @@ pub fn decode(bytes: &[u8]) -> Result<Sprite> {
             )?)
         } else {
             let image = sprite
-                .image(previous_image.ok_or(INVALID)?, 0)
+                .image(previous_image.ok_or(INVALID)?, layer)
                 .ok_or(INVALID)?
                 .clone();
             Cel::image(image)
@@ -138,12 +138,7 @@ pub fn decode(bytes: &[u8]) -> Result<Sprite> {
         if !image_changed {
             cel.data = CelData::Link(previous_image.ok_or(INVALID)?);
         }
-        let mut frame = Frame {
-            duration,
-            ..Frame::default()
-        };
-        frame.cels.insert(0, cel);
-        sprite.frames.push(frame);
+        sprite.set_cel(out_index, layer, cel)?;
     }
     Ok(sprite)
 }
@@ -254,21 +249,21 @@ fn delta(data: &mut Input<'_>, pixels: &mut [u8], width: usize) -> Result<()> {
 }
 
 pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
-    if sprite.depth != Depth::Indexed || sprite.frames.is_empty() {
+    if sprite.depth != Depth::Indexed || sprite.frames().is_empty() {
         return Err(Error::Invalid(
             "FLI/FLC requires an indexed sprite with at least one frame",
         ));
     }
     let delay = sprite
-        .frames
+        .frames()
         .iter()
-        .map(|frame| frame.duration.max(1))
+        .map(|frame| frame.duration().max(1))
         .reduce(gcd)
         .ok_or(INVALID)?;
     let count: usize = sprite
-        .frames
+        .frames()
         .iter()
-        .map(|frame| usize::from(frame.duration.max(1) / delay))
+        .map(|frame| usize::from(frame.duration().max(1) / delay))
         .sum();
     if count > MAX_FRAMES
         || count as u64 * u64::from(sprite.width) * u64::from(sprite.height) > 256 * 1024 * 1024
@@ -286,9 +281,9 @@ pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
     header[80..84].copy_from_slice(&128_u32.to_le_bytes());
     writer.write_all(&header)?;
     let mut written = 0;
-    for (index, frame) in sprite.frames.iter().enumerate() {
+    for (index, frame) in sprite.frames().iter().enumerate() {
         let bytes = frame_pixels(sprite, index as u16)?;
-        for _ in 0..frame.duration.max(1) / delay {
+        for _ in 0..frame.duration().max(1) / delay {
             if written == 1 {
                 let offset = (writer.stream_position()? - origin) as u32;
                 header[84..88].copy_from_slice(&offset.to_le_bytes());

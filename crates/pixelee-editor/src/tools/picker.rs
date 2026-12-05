@@ -53,7 +53,7 @@ pub fn sample(sprite: &Sprite, frame: u16, (x, y): Point) -> Option<Rgba> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pixelee_core::{Cel, CelData, Depth, Frame, Image, Layer, PaletteEntry};
+    use pixelee_core::{BlendMode, Cel, CelData, Depth, Image, Layer, LayerFlag, PaletteEntry};
 
     fn assert_matches_render(sprite: &Sprite, frame: u16) {
         let render = sprite.render(frame, None, false).unwrap();
@@ -72,11 +72,14 @@ mod tests {
     #[test]
     fn samples_match_the_full_render() {
         let mut sprite = Sprite::blank(6, 5, Depth::Rgba).unwrap();
-        sprite.layers.push(Layer::image("Top"));
-        sprite.layers.push(Layer::image("Hidden"));
-        sprite.layers[1].opacity = 128;
-        sprite.layers[1].blend = 1;
-        sprite.layers[2].set_visible(false);
+        let bottom_layer = sprite.layer_id_at(0).unwrap();
+        let mut top = Layer::image("Top");
+        top.set_opacity(128);
+        top.set_blend(BlendMode::Multiply);
+        let top_layer = sprite.add_layer(top, 0).unwrap();
+        let mut hidden = Layer::image("Hidden");
+        hidden.set_visible(false);
+        let hidden_layer = sprite.add_layer(hidden, 0).unwrap();
         let mut bottom = filled(4, 3, Depth::Rgba, 0);
         for x in 0..4 {
             bottom.set_pixel(x, 1, &[200, 40, 10, 255]);
@@ -84,47 +87,52 @@ mod tests {
         let mut cel = Cel::image(bottom);
         cel.x = -1;
         cel.y = 1;
-        sprite.frames[0].cels.insert(0, cel);
+        sprite.set_cel(0, bottom_layer, cel).unwrap();
         let mut cel = Cel::image(filled(3, 3, Depth::Rgba, 180));
         cel.x = 2;
         cel.y = 2;
         cel.opacity = 200;
-        sprite.frames[0].cels.insert(1, cel);
-        sprite.frames[0]
-            .cels
-            .insert(2, Cel::image(filled(6, 5, Depth::Rgba, 255)));
-        let mut linked = Frame::default();
-        let mut link = sprite.frames[0].cels[&1].clone();
+        sprite.set_cel(0, top_layer, cel).unwrap();
+        sprite
+            .set_cel(0, hidden_layer, Cel::image(filled(6, 5, Depth::Rgba, 255)))
+            .unwrap();
+        let linked = sprite.append_frame(100).unwrap();
+        let mut link = sprite.cel(0, top_layer).unwrap().clone();
         link.x = 0;
         link.data = CelData::Link(0);
-        linked.cels.insert(1, link);
-        sprite.frames.push(linked);
+        sprite.set_cel(linked, top_layer, link).unwrap();
         assert_matches_render(&sprite, 0);
         assert_matches_render(&sprite, 1);
         assert_eq!(sample(&sprite, 0, (6, 0)), None);
     }
 
     #[test]
-    fn samples_ignore_missing_links_on_hidden_layers() {
+    fn hidden_layers_keep_their_cels_without_affecting_samples() {
         let mut sprite = Sprite::from_image(filled(2, 2, Depth::Rgba, 255)).unwrap();
         let mut hidden = Layer::image("Hidden");
         hidden.set_visible(false);
-        sprite.layers.push(hidden);
-        let mut cel = sprite.frames[0].cels[&0].clone();
-        cel.data = CelData::Link(10);
-        sprite.frames[0].cels.insert(1, cel);
+        let layer = sprite.add_layer(hidden, 0).unwrap();
+        sprite
+            .set_cel(0, layer, Cel::image(filled(2, 2, Depth::Rgba, 128)))
+            .unwrap();
         assert_matches_render(&sprite, 0);
+        assert_eq!(sample(&sprite, 0, (0, 0)), Some([255; 4]));
 
-        sprite.layers[1].set_visible(true);
-        assert!(sprite.render(0, None, false).is_err());
-        assert_eq!(sample(&sprite, 0, (0, 0)), None);
+        sprite.set_layer_visible(layer, true).unwrap();
+        assert_matches_render(&sprite, 0);
+        assert_ne!(sample(&sprite, 0, (0, 0)), Some([255; 4]));
     }
 
     #[test]
     fn indexed_samples_use_the_frame_palette_and_background() {
         let mut sprite = Sprite::blank(4, 4, Depth::Indexed).unwrap();
-        sprite.layers[0].flags |= 8;
-        sprite.layers.push(Layer::image("Top"));
+        let background = sprite.layer_id_at(0).unwrap();
+        sprite
+            .edit_layer(background, |layer| {
+                layer.set_flag(LayerFlag::Background, true)
+            })
+            .unwrap();
+        let top_layer = sprite.add_layer(Layer::image("Top"), 0).unwrap();
         let entry = |color| PaletteEntry { color, name: None };
         sprite.palettes.insert(
             0,
@@ -134,13 +142,13 @@ mod tests {
                 entry([5, 5, 5, 255]),
             ],
         );
-        sprite.frames[0]
-            .cels
-            .insert(0, Cel::image(filled(4, 4, Depth::Indexed, 0)));
+        sprite
+            .set_cel(0, background, Cel::image(filled(4, 4, Depth::Indexed, 0)))
+            .unwrap();
         let mut cel = Cel::image(filled(2, 2, Depth::Indexed, 2));
         cel.x = 1;
         cel.y = 1;
-        sprite.frames[0].cels.insert(1, cel);
+        sprite.set_cel(0, top_layer, cel).unwrap();
         assert_matches_render(&sprite, 0);
     }
 }

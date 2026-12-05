@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use pixelee_codecs::{Error, Project, Result};
-use pixelee_core::{Cel, Depth, Frame, History, Image, Rect, Rgba, Sprite};
+use pixelee_core::{Cel, Depth, History, Image, LayerId, Rect, Rgba, Sprite};
 use std::io::{Seek, Write};
 use std::path::Path;
 
@@ -167,7 +167,7 @@ impl Session {
     pub fn paint(
         &mut self,
         frame: u16,
-        layer: u16,
+        layer: LayerId,
         points: &[(u16, u16)],
         color: Rgba,
     ) -> Result<Option<Edit>> {
@@ -180,52 +180,37 @@ impl Session {
         })
     }
 
-    pub fn add_layer(&mut self) -> Result<(u16, Edit)> {
-        let mut index = 0;
+    pub fn add_layer(&mut self) -> Result<(LayerId, Edit)> {
+        let mut layer = None;
         let edit = self.apply(|sprite| {
-            index = sprite.add_image_layer()?;
+            layer = Some(sprite.add_image_layer()?);
             Ok(Some(Region::Document))
         })?;
-        Ok((index, edit.expect("adding a layer changes the document")))
+        Ok((
+            layer.expect("adding a layer assigns its ID"),
+            edit.expect("adding a layer changes the document"),
+        ))
     }
 
     pub fn add_frame(&mut self) -> Result<(u16, Edit)> {
         let mut index = 0;
         let edit = self.apply(|sprite| {
-            index = u16::try_from(sprite.frames.len())
-                .ok()
-                .filter(|&index| index < u16::MAX)
-                .ok_or(Error::Invalid("too many frames"))?;
-            sprite.frames.push(Frame::default());
+            index = sprite.append_frame(100)?;
             Ok(Some(Region::Document))
         })?;
         Ok((index, edit.expect("adding a frame changes the document")))
     }
 
-    pub fn set_layer_visible(&mut self, layer: u16, visible: bool) -> Result<Option<Edit>> {
+    pub fn set_layer_visible(&mut self, layer: LayerId, visible: bool) -> Result<Option<Edit>> {
         self.apply(|sprite| {
-            let layer = sprite
-                .layers
-                .get_mut(usize::from(layer))
-                .ok_or(Error::Invalid("missing layer"))?;
-            if layer.visible() == visible {
-                return Ok(None);
-            }
-            layer.set_visible(visible);
-            Ok(Some(Region::Document))
+            Ok(sprite
+                .set_layer_visible(layer, visible)?
+                .then_some(Region::Document))
         })
     }
 
     pub fn show_all_layers(&mut self) -> Result<Option<Edit>> {
-        self.apply(|sprite| {
-            if sprite.layers.iter().all(|layer| layer.visible()) {
-                return Ok(None);
-            }
-            for layer in &mut sprite.layers {
-                layer.set_visible(true);
-            }
-            Ok(Some(Region::Document))
-        })
+        self.apply(|sprite| Ok(sprite.show_all_layers().then_some(Region::Document)))
     }
 
     pub fn scale(&mut self, factor: f64) -> Result<Option<Edit>> {
@@ -239,39 +224,37 @@ impl Session {
             if duration == 0 {
                 return Err(Error::Invalid("frame duration must be at least 1 ms"));
             }
-            let frame = sprite
-                .frames
-                .get_mut(usize::from(frame))
-                .ok_or(Error::Invalid("missing frame"))?;
-            if frame.duration == duration {
-                return Ok(None);
-            }
-            frame.duration = duration;
-            Ok(Some(Region::Metadata))
+            Ok(sprite
+                .set_frame_duration(frame, duration)?
+                .then_some(Region::Metadata))
         })
     }
 
     /// Adds a layer that holds `image` at (`x`, `y`) in `frame`.
-    pub fn paste(&mut self, frame: u16, image: Image, x: i32, y: i32) -> Result<(u16, Edit)> {
-        let mut index = 0;
+    pub fn paste(&mut self, frame: u16, image: Image, x: i32, y: i32) -> Result<(LayerId, Edit)> {
+        let mut layer = None;
         let edit = self.apply(|sprite| {
             if sprite.depth != Depth::Rgba || image.depth() != Depth::Rgba {
                 return Err(Error::Invalid(
                     "Pasting RGBA images is available in RGBA documents.",
                 ));
             }
-            if usize::from(frame) >= sprite.frames.len() {
+            if usize::from(frame) >= sprite.frames().len() {
                 return Err(Error::Invalid("missing frame"));
             }
             let mut cel = Cel::image(image);
             let outside = || Error::Invalid("the paste position is outside the canvas range");
             cel.x = i16::try_from(x).map_err(|_| outside())?;
             cel.y = i16::try_from(y).map_err(|_| outside())?;
-            index = sprite.add_image_layer()?;
-            sprite.frames[usize::from(frame)].cels.insert(index, cel);
+            let id = sprite.add_image_layer()?;
+            sprite.set_cel(frame, id, cel)?;
+            layer = Some(id);
             Ok(Some(Region::Document))
         })?;
-        Ok((index, edit.expect("pasting changes the document")))
+        Ok((
+            layer.expect("pasting assigns a layer ID"),
+            edit.expect("pasting changes the document"),
+        ))
     }
 
     /// Commits a prepared document as one edit.
@@ -340,8 +323,8 @@ impl Session {
     }
 }
 
-fn cel_bounds(sprite: &Sprite, frame: u16, layer: u16) -> Option<Rect> {
-    let cel = sprite.frames.get(usize::from(frame))?.cels.get(&layer)?;
+fn cel_bounds(sprite: &Sprite, frame: u16, layer: LayerId) -> Option<Rect> {
+    let cel = sprite.cel(frame, layer)?;
     let image = sprite.image(frame, layer)?;
     Some(Rect {
         x: cel.x.into(),
@@ -373,7 +356,7 @@ fn points_bounds(sprite: &Sprite, points: &[(u16, u16)]) -> Rect {
 fn paint_region(
     sprite: &Sprite,
     frame: u16,
-    layer: u16,
+    layer: LayerId,
     points: &[(u16, u16)],
     old_bounds: Option<Rect>,
 ) -> Region {
@@ -382,8 +365,10 @@ fn paint_region(
         .expect("paint created a pixel cel");
     let new = cel_bounds(sprite, frame, layer).expect("paint created a pixel cel");
     let points = points_bounds(sprite, points);
-    let indexed_background =
-        sprite.depth == Depth::Indexed && sprite.layers[usize::from(layer)].background();
+    let indexed_background = sprite.depth == Depth::Indexed
+        && sprite
+            .layer(layer)
+            .is_some_and(pixelee_core::Layer::background);
     let local_area = if indexed_background && Some(new) != old_bounds {
         new
     } else {
@@ -392,14 +377,16 @@ fn paint_region(
     let mut area = clip(local_area, sprite).unwrap_or(points);
 
     let mut linked = false;
-    for other in usize::from(frame) + 1..sprite.frames.len() {
+    for other in usize::from(frame) + 1..sprite.frames().len() {
         if !sprite
             .image(other as u16, layer)
             .is_some_and(|other| std::ptr::eq(other, image))
         {
             continue;
         }
-        let cel = &sprite.frames[other].cels[&layer];
+        let cel = sprite
+            .cel(other as u16, layer)
+            .expect("linked frame has a cel");
         let moved = old_bounds.is_some_and(|old| (old.x, old.y) != (new.x, new.y));
         let affected = if moved {
             // A linked cel keeps its position when the source grows up or left.
@@ -456,13 +443,15 @@ fn union(first: Rect, second: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pixelee_core::CelData;
+    use pixelee_core::{CelData, Layer, LayerFlag};
 
     const RED: Rgba = [255, 0, 0, 255];
 
     fn session(frames: usize) -> Session {
         let mut sprite = Sprite::from_image(Image::blank(16, 16, Depth::Rgba, 0).unwrap()).unwrap();
-        sprite.frames.resize(frames, Frame::default());
+        for _ in 1..frames {
+            sprite.append_frame(100).unwrap();
+        }
         Session::new(Project::new(sprite))
     }
 
@@ -475,7 +464,12 @@ mod tests {
     fn edits_report_revision_and_region() {
         let mut session = session(1);
         let edit = session
-            .paint(0, 0, &[(2, 3), (5, 4), (99, 99)], RED)
+            .paint(
+                0,
+                session.sprite().layers()[0].id(),
+                &[(2, 3), (5, 4), (99, 99)],
+                RED,
+            )
             .unwrap();
         let area = Rect {
             x: 2,
@@ -500,21 +494,27 @@ mod tests {
     #[test]
     fn a_stroke_is_one_undo_step_and_reuses_its_writable_tile() {
         let mut session = session(1);
-        session.paint(0, 0, &[(0, 0)], RED).unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(0, 0)], RED)
+            .unwrap();
         session.begin_gesture();
-        session.paint(0, 0, &[(1, 1)], RED).unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(1, 1)], RED)
+            .unwrap();
         let buffer = session
             .sprite()
-            .image(0, 0)
+            .image(0, session.sprite().layers()[0].id())
             .unwrap()
             .pixel(1, 1)
             .unwrap()
             .as_ptr();
-        session.paint(0, 0, &[(2, 2)], RED).unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(2, 2)], RED)
+            .unwrap();
         assert_eq!(
             session
                 .sprite()
-                .image(0, 0)
+                .image(0, session.sprite().layers()[0].id())
                 .unwrap()
                 .pixel(1, 1)
                 .unwrap()
@@ -536,8 +536,12 @@ mod tests {
     fn undo_and_redo_report_the_union_of_gesture_edits() {
         let mut session = session(1);
         session.begin_gesture();
-        session.paint(0, 0, &[(2, 4)], RED).unwrap();
-        session.paint(0, 0, &[(5, 7)], RED).unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(2, 4)], RED)
+            .unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(5, 7)], RED)
+            .unwrap();
         let region = Region::Frame {
             frame: 0,
             area: Rect {
@@ -554,13 +558,16 @@ mod tests {
     #[test]
     fn linked_cels_at_other_offsets_are_restored_and_their_regions_are_reported() {
         let mut session = session(3);
-        session.paint(0, 0, &[(0, 0)], RED).unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(0, 0)], RED)
+            .unwrap();
         let mut sprite = session.sprite().clone();
-        let mut link = sprite.frames[0].cels[&0].clone();
+        let first = sprite.layers()[0].id();
+        let mut link = sprite.cel(0, first).unwrap().clone();
         link.x = 5;
         link.y = 6;
         link.data = CelData::Link(0);
-        sprite.frames[2].cels.insert(0, link);
+        sprite.set_cel(2, first, link).unwrap();
         session.replace_sprite(sprite).unwrap();
 
         let region = Region::AllFrames {
@@ -572,7 +579,11 @@ mod tests {
             },
         };
         assert_eq!(
-            session.paint(0, 0, &[(1, 1)], RED).unwrap().unwrap().region,
+            session
+                .paint(0, session.sprite().layers()[0].id(), &[(1, 1)], RED)
+                .unwrap()
+                .unwrap()
+                .region,
             region
         );
         assert_eq!(pixel(&session, 2, 6, 7), RED);
@@ -586,12 +597,16 @@ mod tests {
     fn saved_revision_follows_undo_redo_and_discarded_history() {
         let mut session = session(1);
         assert!(!session.dirty());
-        session.paint(0, 0, &[(1, 1)], RED).unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(1, 1)], RED)
+            .unwrap();
         assert!(session.dirty());
         session.mark_saved();
         assert!(!session.dirty());
 
-        session.paint(0, 0, &[(2, 2)], RED).unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(2, 2)], RED)
+            .unwrap();
         assert!(session.dirty());
         let undo = session.undo().unwrap();
         assert!(!session.dirty());
@@ -607,7 +622,9 @@ mod tests {
         assert!(!session.dirty());
 
         session.undo().unwrap();
-        session.paint(0, 0, &[(1, 1)], RED).unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(1, 1)], RED)
+            .unwrap();
         assert!(session.dirty());
         assert!(session.redo().is_none());
     }
@@ -628,11 +645,15 @@ mod tests {
         assert!(session.undo().is_none());
 
         session.begin_gesture();
-        session.paint(0, 0, &[(1, 1)], RED).unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(1, 1)], RED)
+            .unwrap();
         session.mark_saved();
         assert!(!session.dirty());
         session.begin_gesture();
-        session.paint(0, 0, &[(2, 2)], RED).unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(2, 2)], RED)
+            .unwrap();
         assert!(session.dirty());
         session.undo().unwrap();
         assert!(!session.dirty());
@@ -641,9 +662,21 @@ mod tests {
     #[test]
     fn failed_and_no_op_edits_preserve_history() {
         let mut session = session(1);
-        assert!(session.paint(0, 7, &[(1, 1)], RED).is_err());
-        assert!(session.paint(0, 0, &[(1, 1)], [0; 4]).unwrap().is_none());
-        assert!(session.set_layer_visible(0, true).unwrap().is_none());
+        let mut other = Sprite::blank(2, 2, Depth::Rgba).unwrap();
+        let missing = other.add_layer(Layer::image("Unused"), 0).unwrap();
+        assert!(session.paint(0, missing, &[(1, 1)], RED).is_err());
+        assert!(
+            session
+                .paint(0, session.sprite().layers()[0].id(), &[(1, 1)], [0; 4])
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            session
+                .set_layer_visible(session.sprite().layers()[0].id(), true)
+                .unwrap()
+                .is_none()
+        );
         assert!(session.set_frame_duration(0, 0).is_err());
         assert!(session.set_frame_duration(3, 50).is_err());
         assert!(
@@ -651,7 +684,7 @@ mod tests {
                 .paste(0, Image::blank(2, 2, Depth::Rgba, 9).unwrap(), 0, 40_000)
                 .is_err()
         );
-        assert_eq!(session.sprite().layers.len(), 1);
+        assert_eq!(session.sprite().layers().len(), 1);
         assert_eq!(session.revision(), 0);
         assert!(session.undo().is_none());
     }
@@ -660,9 +693,15 @@ mod tests {
     fn a_failed_edit_inside_a_gesture_keeps_the_stroke() {
         let mut session = session(1);
         session.begin_gesture();
-        session.paint(0, 0, &[(1, 1)], RED).unwrap();
-        assert!(session.paint(0, 7, &[(2, 2)], RED).is_err());
-        session.paint(0, 0, &[(3, 3)], RED).unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(1, 1)], RED)
+            .unwrap();
+        let mut other = Sprite::blank(2, 2, Depth::Rgba).unwrap();
+        let missing = other.add_layer(Layer::image("Unused"), 0).unwrap();
+        assert!(session.paint(0, missing, &[(2, 2)], RED).is_err());
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(3, 3)], RED)
+            .unwrap();
         session.end_gesture();
         assert_eq!(pixel(&session, 0, 1, 1), RED);
         assert_eq!(pixel(&session, 0, 3, 3), RED);
@@ -683,10 +722,14 @@ mod tests {
     fn undo_closes_an_open_gesture_first() {
         let mut session = session(1);
         session.begin_gesture();
-        session.paint(0, 0, &[(1, 1)], RED).unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(1, 1)], RED)
+            .unwrap();
         assert!(session.undo().is_some());
         assert_eq!(pixel(&session, 0, 1, 1), [0; 4]);
-        session.paint(0, 0, &[(2, 2)], RED).unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(2, 2)], RED)
+            .unwrap();
         assert!(session.undo().is_some());
         assert!(session.undo().is_none());
     }
@@ -696,14 +739,14 @@ mod tests {
         let mut session = session(1);
         let image = Image::blank(2, 2, Depth::Rgba, 255).unwrap();
         let (layer, _) = session.paste(0, image, 3, 4).unwrap();
-        assert_eq!(layer, 1);
+        assert_eq!(Some(layer), session.sprite().layer_id_at(1));
         assert_eq!(pixel(&session, 0, 3, 4), [255; 4]);
         assert!(session.undo().is_some());
-        assert_eq!(session.sprite().layers.len(), 1);
+        assert_eq!(session.sprite().layers().len(), 1);
         assert_eq!(pixel(&session, 0, 3, 4), [0; 4]);
         assert!(session.undo().is_none());
         assert!(session.redo().is_some());
-        assert_eq!(session.sprite().layers.len(), 2);
+        assert_eq!(session.sprite().layers().len(), 2);
         assert_eq!(pixel(&session, 0, 3, 4), [255; 4]);
     }
 
@@ -713,7 +756,7 @@ mod tests {
         let mut session = Session::new(Project::new(sprite));
         let image = Image::blank(2, 2, Depth::Rgba, 1).unwrap();
         assert!(session.paste(0, image, 0, 0).is_err());
-        assert_eq!(session.sprite().layers.len(), 1);
+        assert_eq!(session.sprite().layers().len(), 1);
     }
 
     #[test]
@@ -725,20 +768,23 @@ mod tests {
         }
         session.end_gesture();
         assert!(session.undo().is_some());
-        assert_eq!(session.sprite().frames[0].duration, 100);
+        assert_eq!(session.sprite().frames()[0].duration(), 100);
         assert!(session.undo().is_none());
         assert!(session.redo().is_some());
-        assert_eq!(session.sprite().frames[0].duration, 160);
+        assert_eq!(session.sprite().frames()[0].duration(), 160);
     }
 
     #[test]
     fn painting_a_linked_cel_reports_every_frame() {
         let mut session = session(3);
-        session.paint(0, 0, &[(0, 0)], RED).unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(0, 0)], RED)
+            .unwrap();
         let mut sprite = session.sprite().clone();
-        let mut link = sprite.frames[0].cels[&0].clone();
+        let first = sprite.layers()[0].id();
+        let mut link = sprite.cel(0, first).unwrap().clone();
         link.data = CelData::Link(0);
-        sprite.frames[2].cels.insert(0, link);
+        sprite.set_cel(2, first, link).unwrap();
         session.replace_sprite(sprite).unwrap();
 
         let area = Rect {
@@ -747,17 +793,27 @@ mod tests {
             w: 1,
             h: 1,
         };
-        let edit = session.paint(0, 0, &[(1, 1)], RED).unwrap().unwrap();
+        let edit = session
+            .paint(0, session.sprite().layers()[0].id(), &[(1, 1)], RED)
+            .unwrap()
+            .unwrap();
         assert_eq!(edit.region, Region::AllFrames { area });
         assert_eq!(pixel(&session, 2, 1, 1), RED);
-        let edit = session.paint(1, 0, &[(1, 1)], RED).unwrap().unwrap();
+        let edit = session
+            .paint(1, session.sprite().layers()[0].id(), &[(1, 1)], RED)
+            .unwrap()
+            .unwrap();
         assert_eq!(edit.region, Region::Frame { frame: 1, area });
     }
 
     #[test]
     fn growing_an_indexed_background_cel_reports_the_new_bounds() {
         let mut sprite = Sprite::blank(8, 8, Depth::Indexed).unwrap();
-        sprite.layers[0].flags |= 8;
+        sprite
+            .edit_layer(sprite.layers()[0].id(), |layer| {
+                layer.set_flag(LayerFlag::Background, true)
+            })
+            .unwrap();
         sprite.palettes.insert(
             0,
             vec![
@@ -772,8 +828,13 @@ mod tests {
             ],
         );
         let mut session = Session::new(Project::new(sprite));
-        session.paint(0, 0, &[(1, 1)], RED).unwrap();
-        let edit = session.paint(0, 0, &[(4, 5)], RED).unwrap().unwrap();
+        session
+            .paint(0, session.sprite().layers()[0].id(), &[(1, 1)], RED)
+            .unwrap();
+        let edit = session
+            .paint(0, session.sprite().layers()[0].id(), &[(4, 5)], RED)
+            .unwrap()
+            .unwrap();
         let area = Rect {
             x: 1,
             y: 1,
@@ -794,9 +855,9 @@ mod tests {
                 .is_none()
         );
         let mut sprite = session.sprite().clone();
-        sprite.frames.push(Frame::default());
+        sprite.append_frame(100).unwrap();
         assert!(session.replace_sprite(sprite).unwrap().is_some());
         assert!(session.undo().is_some());
-        assert_eq!(session.sprite().frames.len(), 1);
+        assert_eq!(session.sprite().frames().len(), 1);
     }
 }

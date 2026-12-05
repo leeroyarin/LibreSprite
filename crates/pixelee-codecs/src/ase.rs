@@ -3,8 +3,11 @@
 
 use crate::{Error, Project, Result};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
-use pixelee_core::{Cel, CelData, Depth, Frame, Image, Layer, PaletteEntry, Sprite, Tag, UserData};
-use std::collections::BTreeSet;
+use pixelee_core::{
+    BlendMode, Cel, CelData, Depth, Image, Layer, LayerFlags, LayerId, PaletteEntry, Sprite, Tag,
+    TagDirection, UserData,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Seek, SeekFrom, Write};
 
 const MAGIC: u16 = 0xa5e0;
@@ -16,6 +19,31 @@ const PALETTE: u16 = 0x2019;
 const USER_DATA: u16 = 0x2020;
 const MAX_PALETTE: usize = 65_536;
 const MAX_DECODED_BYTES: usize = 256 * 1024 * 1024;
+
+const ASE_BLEND_MODES: [BlendMode; 16] = [
+    BlendMode::Normal,
+    BlendMode::Multiply,
+    BlendMode::Screen,
+    BlendMode::Overlay,
+    BlendMode::Darken,
+    BlendMode::Lighten,
+    BlendMode::ColorDodge,
+    BlendMode::ColorBurn,
+    BlendMode::HardLight,
+    BlendMode::SoftLight,
+    BlendMode::Difference,
+    BlendMode::Exclusion,
+    BlendMode::Hue,
+    BlendMode::Saturation,
+    BlendMode::Color,
+    BlendMode::Luminosity,
+];
+const ASE_DIRECTIONS: [TagDirection; 4] = [
+    TagDirection::Forward,
+    TagDirection::Reverse,
+    TagDirection::PingPong,
+    TagDirection::PingPongReverse,
+];
 
 pub(crate) struct Source {
     pub bytes: Vec<u8>,
@@ -77,8 +105,8 @@ impl<'a> Bytes<'a> {
 #[derive(Clone, Copy)]
 enum Anchor {
     Sprite,
-    Layer(usize),
-    Cel(u16),
+    Layer(LayerId),
+    Cel(LayerId),
     Tag(usize),
     Opaque,
 }
@@ -113,9 +141,8 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
     let grid = [source.u16()?, source.u16()?, source.u16()?, source.u16()?];
     source.skip(84)?;
 
-    let mut sprite = Sprite::blank(width, height, depth)?;
-    sprite.frames.clear();
-    sprite.layers.clear();
+    let mut sprite = Sprite::empty(width, height, depth)?;
+    let mut tags = Vec::new();
     sprite.transparent = transparent;
     sprite.pixel_ratio = pixel_ratio.map(|ratio| ratio.max(1));
     sprite.grid = grid;
@@ -125,7 +152,6 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
     let mut unhandled = BTreeSet::new();
     let mut modern_palette = false;
     let mut decoded_bytes = 0_usize;
-    let mut group_depth = 0_usize;
     let mut palette_entries = 0_usize;
     for frame_index in 0..frames {
         let size = source
@@ -145,10 +171,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
         } else {
             u32::from(old_count)
         };
-        let mut frame = Frame {
-            duration: if duration > 0 { duration } else { speed },
-            ..Frame::default()
-        };
+        sprite.append_frame(if duration > 0 { duration } else { speed })?;
         let mut anchor = Anchor::Sprite;
         let mut palette = None;
         for _ in 0..count {
@@ -160,41 +183,26 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
             let mut chunk = Bytes::new(section.take(size as usize)?);
             match kind {
                 LAYER => {
-                    if sprite.layers.len() > usize::from(u16::MAX) {
+                    if sprite.layers().len() > usize::from(u16::MAX) {
                         return Err(Error::Invalid("too many ASE layers"));
                     }
-                    let layer = read_layer(&mut chunk)?;
-                    let level = usize::from(layer.level);
-                    if level > group_depth {
-                        return Err(Error::Invalid("invalid ASE layer hierarchy"));
-                    }
-                    group_depth = level + usize::from(layer.group);
-                    anchor = Anchor::Layer(sprite.layers.len());
-                    sprite.layers.push(layer);
+                    let (layer, level) = read_layer(&mut chunk)?;
+                    anchor = Anchor::Layer(sprite.add_layer(layer, level)?);
                 }
                 CEL => {
-                    let (layer, cel) = read_cel(&mut chunk, depth, &mut decoded_bytes)?;
-                    if sprite
-                        .layers
-                        .get(usize::from(layer))
-                        .is_none_or(|layer| layer.group)
-                    {
-                        return Err(Error::Invalid("cel refers to a missing image layer"));
-                    }
-                    if let CelData::Link(to) = cel.data
-                        && (to >= frame_index || sprite.image(to, layer).is_none())
-                    {
-                        return Err(Error::Invalid("cel refers to a missing linked image"));
-                    }
-                    if frame.cels.insert(layer, cel).is_some() {
+                    let (index, cel) = read_cel(&mut chunk, depth, &mut decoded_bytes)?;
+                    let layer = sprite
+                        .layer_id_at(usize::from(index))
+                        .ok_or(Error::Invalid("cel refers to a missing image layer"))?;
+                    if sprite.set_cel(frame_index, layer, cel)?.is_some() {
                         return Err(Error::Invalid("duplicate cel in the same frame and layer"));
                     }
                     anchor = Anchor::Cel(layer);
                 }
                 TAGS => {
-                    let start = sprite.tags.len();
-                    read_tags(&mut chunk, frames, &mut sprite.tags)?;
-                    anchor = if sprite.tags.len() > start {
+                    let start = tags.len();
+                    read_tags(&mut chunk, frames, &mut tags)?;
+                    anchor = if tags.len() > start {
                         Anchor::Tag(start)
                     } else {
                         Anchor::Opaque
@@ -202,26 +210,23 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                 }
                 USER_DATA => {
                     let (data, has_properties) = read_user_data(&mut chunk)?;
-                    let target = match anchor {
-                        Anchor::Sprite => Some(&mut sprite.user_data),
-                        Anchor::Layer(index) => Some(&mut sprite.layers[index].user_data),
-                        Anchor::Cel(layer) => {
-                            frame.cels.get_mut(&layer).map(|cel| &mut cel.user_data)
+                    match anchor {
+                        Anchor::Sprite => sprite.user_data = data,
+                        Anchor::Layer(id) => {
+                            sprite.edit_layer(id, |layer| layer.set_user_data(data))?
                         }
+                        Anchor::Cel(id) => sprite.set_cel_user_data(frame_index, id, data)?,
                         Anchor::Tag(index) => {
-                            anchor = if index + 1 < sprite.tags.len() {
+                            anchor = if index + 1 < tags.len() {
                                 Anchor::Tag(index + 1)
                             } else {
                                 Anchor::Opaque
                             };
-                            Some(&mut sprite.tags[index].user_data)
+                            tags[index].set_user_data(data);
                         }
-                        Anchor::Opaque => None,
-                    };
-                    if let Some(target) = target {
-                        *target = data;
-                    } else {
-                        unhandled.insert(kind);
+                        Anchor::Opaque => {
+                            unhandled.insert(kind);
+                        }
                     }
                     if has_properties {
                         unhandled.insert(kind);
@@ -269,10 +274,12 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
         } else if sprite.palettes.is_empty() && depth == Depth::Indexed {
             sprite.palettes.insert(frame_index, default_palette());
         }
-        sprite.frames.push(frame);
     }
     if !source.remaining.is_empty() {
         return Err(Error::Invalid("unexpected data after ASE frames"));
+    }
+    for tag in tags {
+        sprite.add_tag(tag)?;
     }
     Ok(Project {
         source: Some(Source {
@@ -284,7 +291,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
     })
 }
 
-fn read_layer(chunk: &mut Bytes<'_>) -> Result<Layer> {
+fn read_layer(chunk: &mut Bytes<'_>) -> Result<(Layer, u16)> {
     let flags = chunk.u16()?;
     let group = match chunk.u16()? {
         0 => false,
@@ -297,23 +304,23 @@ fn read_layer(chunk: &mut Bytes<'_>) -> Result<Layer> {
     };
     let level = chunk.u16()?;
     chunk.skip(4)?;
-    let blend = chunk.u16()?;
-    if blend > 15 {
-        return Err(Error::Unsupported(format!(
-            "unsupported ASE blend mode {blend}"
-        )));
-    }
+    let raw_blend = chunk.u16()?;
+    let blend = ASE_BLEND_MODES
+        .get(usize::from(raw_blend))
+        .copied()
+        .ok_or_else(|| Error::Unsupported(format!("unsupported ASE blend mode {raw_blend}")))?;
     let opacity = chunk.u8()?;
     chunk.skip(3)?;
-    Ok(Layer {
-        name: chunk.string()?,
-        flags,
-        group,
-        level,
-        blend,
-        opacity,
-        user_data: UserData::default(),
-    })
+    let name = chunk.string()?;
+    let mut layer = if group {
+        Layer::group(name)
+    } else {
+        Layer::image(name)
+    };
+    layer.set_flags(LayerFlags::from_bits_retain(flags));
+    layer.set_blend(blend);
+    layer.set_opacity(opacity);
+    Ok((layer, level))
 }
 
 fn read_cel(chunk: &mut Bytes<'_>, depth: Depth, total: &mut usize) -> Result<(u16, Cel)> {
@@ -456,18 +463,14 @@ fn read_tags(chunk: &mut Bytes<'_>, frames: u16, tags: &mut Vec<Tag>) -> Result<
         let color = chunk.array()?;
         chunk.skip(1)?;
         let name = chunk.string()?;
-        if from > to || to >= frames || direction > 3 {
+        let direction = ASE_DIRECTIONS
+            .get(usize::from(direction))
+            .copied()
+            .ok_or(Error::Invalid("invalid ASE animation tag"))?;
+        if to >= frames {
             return Err(Error::Invalid("invalid ASE animation tag"));
         }
-        tags.push(Tag {
-            name,
-            from,
-            to,
-            direction,
-            repeat,
-            color,
-            user_data: UserData::default(),
-        });
+        tags.push(Tag::new(name, from, to, direction, repeat, color)?);
     }
     Ok(())
 }
@@ -491,7 +494,7 @@ fn read_user_data(chunk: &mut Bytes<'_>) -> Result<(UserData, bool)> {
 }
 
 pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
-    let frames = count16(sprite.frames.len())?;
+    let frames = count16(sprite.frames().len())?;
     if frames == 0 || sprite.width == 0 || sprite.height == 0 {
         return Err(Error::Invalid("empty sprite"));
     }
@@ -504,7 +507,7 @@ pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
     push16(&mut header, sprite.height);
     push16(&mut header, sprite.depth as u16);
     push32(&mut header, u32::from(sprite.layer_opacity_valid));
-    push16(&mut header, sprite.frames[0].duration);
+    push16(&mut header, sprite.frames()[0].duration());
     header.extend_from_slice(&[0; 8]);
     header.extend_from_slice(&[sprite.transparent, 0, 0, 0]);
     push16(
@@ -518,7 +521,13 @@ pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
     header.resize(128, 0);
     writer.write_all(&header)?;
 
-    for (index, frame) in sprite.frames.iter().enumerate() {
+    let layer_indices: BTreeMap<_, _> = sprite
+        .layers()
+        .iter()
+        .enumerate()
+        .map(|(index, layer)| Ok((layer.id(), count16(index)?)))
+        .collect::<Result<_>>()?;
+    for (index, frame) in sprite.frames().iter().enumerate() {
         let index = index as u16;
         let mut chunks = Chunks {
             bytes: Vec::new(),
@@ -526,30 +535,26 @@ pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
         };
         if index == 0 {
             chunks.user_data(&sprite.user_data, false)?;
-            for layer in &sprite.layers {
+            for layer in sprite.layers() {
                 chunks.layer(layer)?;
             }
-            if !sprite.tags.is_empty() {
-                chunks.tags(&sprite.tags)?;
+            if !sprite.tags().is_empty() {
+                chunks.tags(sprite.tags())?;
             }
         }
         if let Some(palette) = sprite.palettes.get(&index) {
             chunks.palette(palette)?;
         }
-        for (&layer, cel) in &frame.cels {
-            if sprite
-                .layers
-                .get(usize::from(layer))
-                .is_none_or(|layer| layer.group)
-            {
-                return Err(Error::Invalid("cel refers to a missing image layer"));
-            }
-            if let CelData::Link(to) = cel.data
-                && (to >= index || sprite.image(to, layer).is_none())
-            {
-                return Err(Error::Invalid("invalid linked cel"));
-            }
-            chunks.cel(layer, cel, sprite.depth)?;
+        let mut ordered = Vec::with_capacity(frame.cels().len());
+        for (layer, cel) in frame.cels() {
+            let position = *layer_indices
+                .get(layer)
+                .ok_or(Error::Invalid("cel refers to a missing image layer"))?;
+            ordered.push((position, cel));
+        }
+        ordered.sort_unstable_by_key(|(position, _)| *position);
+        for (position, cel) in ordered {
+            chunks.cel(position, cel, sprite.depth)?;
         }
         let mut frame_header = Vec::with_capacity(16);
         push32(&mut frame_header, count32(chunks.bytes.len() + 16)?);
@@ -558,7 +563,7 @@ pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
             &mut frame_header,
             u16::try_from(chunks.count).unwrap_or(u16::MAX),
         );
-        push16(&mut frame_header, frame.duration);
+        push16(&mut frame_header, frame.duration());
         push16(&mut frame_header, 0);
         push32(&mut frame_header, chunks.count);
         writer.write_all(&frame_header)?;
@@ -605,15 +610,19 @@ impl Chunks {
 
     fn layer(&mut self, layer: &Layer) -> Result<()> {
         let mut bytes = Vec::new();
-        push16(&mut bytes, layer.flags);
-        push16(&mut bytes, u16::from(layer.group));
-        push16(&mut bytes, layer.level);
+        push16(&mut bytes, layer.flags().bits());
+        push16(&mut bytes, u16::from(layer.is_group()));
+        push16(&mut bytes, layer.level());
         bytes.extend_from_slice(&[0; 4]);
-        push16(&mut bytes, layer.blend);
-        bytes.extend_from_slice(&[layer.opacity, 0, 0, 0]);
-        push_string(&mut bytes, &layer.name)?;
+        let blend = ASE_BLEND_MODES
+            .iter()
+            .position(|&mode| mode == layer.blend())
+            .ok_or_else(|| Error::Unsupported("cannot encode layer blend mode".into()))?;
+        push16(&mut bytes, blend as u16);
+        bytes.extend_from_slice(&[layer.opacity(), 0, 0, 0]);
+        push_string(&mut bytes, layer.name())?;
         self.push(LAYER, &bytes)?;
-        self.user_data(&layer.user_data, false)
+        self.user_data(layer.user_data(), false)
     }
 
     fn palette(&mut self, palette: &[PaletteEntry]) -> Result<()> {
@@ -649,22 +658,26 @@ impl Chunks {
         push16(&mut bytes, count16(tags.len())?);
         bytes.extend_from_slice(&[0; 8]);
         for tag in tags {
-            push16(&mut bytes, tag.from);
-            push16(&mut bytes, tag.to);
-            bytes.push(tag.direction);
-            push16(&mut bytes, tag.repeat);
+            push16(&mut bytes, tag.from());
+            push16(&mut bytes, tag.to());
+            let direction = ASE_DIRECTIONS
+                .iter()
+                .position(|&mode| mode == tag.direction())
+                .ok_or(Error::Invalid("cannot encode animation direction"))?;
+            bytes.push(direction as u8);
+            push16(&mut bytes, tag.repeat());
             bytes.extend_from_slice(&[0; 6]);
-            bytes.extend_from_slice(&tag.color);
+            bytes.extend_from_slice(&tag.color());
             bytes.push(0);
-            push_string(&mut bytes, &tag.name)?;
+            push_string(&mut bytes, tag.name())?;
         }
         self.push(TAGS, &bytes)?;
         if let Some(last) = tags
             .iter()
-            .rposition(|tag| tag.user_data != UserData::default())
+            .rposition(|tag| *tag.user_data() != UserData::default())
         {
             for tag in &tags[..=last] {
-                self.user_data(&tag.user_data, true)?;
+                self.user_data(tag.user_data(), true)?;
             }
         }
         Ok(())

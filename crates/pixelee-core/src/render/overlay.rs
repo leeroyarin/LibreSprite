@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use crate::{Error, Image, Layer, Rect, Result, Sprite};
+use crate::{Error, Image, Layer, LayerId, Rect, Result, Sprite};
 
 /// The frames that can use a preview image.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,7 +25,7 @@ pub struct RenderPreviews<'a> {
 }
 
 struct Preview<'a> {
-    layer: &'a Layer,
+    layer: LayerId,
     frame: u16,
     source: &'a Image,
     image: Image,
@@ -50,33 +50,25 @@ impl<'a> RenderPreviews<'a> {
         position: (i32, i32),
         scope: PreviewScope,
     ) -> Result<()> {
-        let index = self
-            .sprite
-            .layers
-            .iter()
-            .position(|candidate| std::ptr::eq(candidate, layer))
-            .and_then(|index| u16::try_from(index).ok())
-            .filter(|_| !layer.group)
+        let id = self
+            .layer_id(layer)
+            .filter(|_| !layer.is_group())
             .ok_or(Error::Invalid(
                 "preview needs an image layer in this sprite",
             ))?;
         let source = self
             .sprite
-            .image(frame, index)
+            .image(frame, id)
             .ok_or(Error::Invalid("preview needs an existing image cel"))?;
         let preview = Preview {
-            layer,
+            layer: id,
             frame,
             source,
             image,
             position,
             scope,
         };
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.is_at(layer, frame))
-        {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.is_at(id, frame)) {
             *entry = preview;
         } else {
             self.entries.push(preview);
@@ -84,12 +76,19 @@ impl<'a> RenderPreviews<'a> {
         Ok(())
     }
 
+    fn layer_id(&self, layer: &Layer) -> Option<LayerId> {
+        let id = layer.id();
+        self.sprite
+            .layer(id)
+            .filter(|&candidate| std::ptr::eq(candidate, layer))
+            .map(|_| id)
+    }
+
     pub fn remove(&mut self, layer: &Layer, frame: u16) -> bool {
-        let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.is_at(layer, frame))
-        else {
+        let Some(id) = self.layer_id(layer) else {
+            return false;
+        };
+        let Some(index) = self.entries.iter().position(|entry| entry.is_at(id, frame)) else {
             return false;
         };
         self.entries.remove(index);
@@ -103,7 +102,7 @@ impl<'a> RenderPreviews<'a> {
     pub fn render(
         &self,
         frame: u16,
-        layer: Option<u16>,
+        layer: Option<LayerId>,
         show_all: bool,
         pass: PreviewPass,
     ) -> Result<Image> {
@@ -113,7 +112,7 @@ impl<'a> RenderPreviews<'a> {
     pub fn render_region(
         &self,
         frame: u16,
-        layer: Option<u16>,
+        layer: Option<LayerId>,
         show_all: bool,
         area: Rect,
         pass: PreviewPass,
@@ -124,14 +123,14 @@ impl<'a> RenderPreviews<'a> {
 
     pub(super) fn cel(
         &self,
-        layer: &Layer,
+        layer: LayerId,
         frame: u16,
         source: &Image,
         pass: PreviewPass,
     ) -> Option<(&Image, (i32, i32))> {
         let mut linked = None;
         for preview in &self.entries {
-            if !std::ptr::eq(preview.layer, layer) {
+            if preview.layer != layer {
                 continue;
             }
             if preview.frame == frame
@@ -148,15 +147,15 @@ impl<'a> RenderPreviews<'a> {
 }
 
 impl Preview<'_> {
-    fn is_at(&self, layer: &Layer, frame: u16) -> bool {
-        std::ptr::eq(self.layer, layer) && self.frame == frame
+    fn is_at(&self, layer: LayerId, frame: u16) -> bool {
+        self.layer == layer && self.frame == frame
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Cel, CelData, Depth, Frame, PaletteEntry, Rgba};
+    use crate::{BlendMode, Cel, CelData, Depth, Frame, PaletteEntry, Rgba};
 
     const RED: Rgba = [240, 20, 12, 255];
     const GREEN: Rgba = [20, 235, 10, 255];
@@ -180,12 +179,16 @@ mod tests {
     fn linked_sprite() -> Sprite {
         let mut sprite = Sprite::blank(8, 8, Depth::Rgba).unwrap();
         sprite.frames.resize_with(3, Frame::default);
-        sprite.frames[0].cels.insert(0, placed(RED, 1, 1));
+        sprite.frames[0]
+            .cels
+            .insert(sprite.layers[0].id(), placed(RED, 1, 1));
         for frame in 1..3 {
-            let mut linked = sprite.frames[0].cels[&0].clone();
+            let mut linked = sprite.frames[0].cels[&sprite.layers[0].id()].clone();
             linked.x += frame as i16;
             linked.data = CelData::Link((frame - 1) as u16);
-            sprite.frames[frame].cels.insert(0, linked);
+            sprite.frames[frame]
+                .cels
+                .insert(sprite.layers[0].id(), linked);
         }
         sprite
     }
@@ -194,14 +197,20 @@ mod tests {
     fn overlay_multiple_layers_keep_draw_order() {
         let mut sprite = Sprite::blank(8, 8, Depth::Rgba).unwrap();
         let top = sprite.add_image_layer().unwrap();
-        sprite.layers[usize::from(top)].blend = 1;
-        sprite.layers[usize::from(top)].opacity = 186;
-        sprite.frames[0].cels.insert(0, placed(BLUE, 0, 0));
+        sprite
+            .edit_layer(top, |layer| {
+                layer.set_blend(BlendMode::Multiply);
+                layer.set_opacity(186);
+            })
+            .unwrap();
+        sprite.frames[0]
+            .cels
+            .insert(sprite.layers[0].id(), placed(BLUE, 0, 0));
         let mut upper = placed(RED, 5, 5);
         upper.opacity = 170;
         sprite.frames[0].cels.insert(top, upper);
         let mut previews = RenderPreviews::new(&sprite);
-        let upper = &sprite.layers[usize::from(top)];
+        let upper = sprite.layer(top).unwrap();
         // Pick a different insertion order from the layer stacking order.
         previews
             .set(upper, 0, image(BLUE), (3, 2), PreviewScope::Frame)
@@ -216,7 +225,9 @@ mod tests {
             )
             .unwrap();
         let mut expected = sprite.clone();
-        expected.frames[0].cels.insert(0, placed(GREEN, 2, 2));
+        expected.frames[0]
+            .cels
+            .insert(sprite.layers[0].id(), placed(GREEN, 2, 2));
         let mut expected_upper = placed(BLUE, 3, 2);
         expected_upper.opacity = 170;
         expected.frames[0].cels.insert(top, expected_upper);
@@ -241,8 +252,8 @@ mod tests {
     fn overlay_smart_preview_keeps_linked_frames_committed() {
         let sprite = linked_sprite();
         assert!(std::ptr::eq(
-            sprite.image(0, 0).unwrap(),
-            sprite.image(2, 0).unwrap()
+            sprite.image(0, sprite.layers[0].id()).unwrap(),
+            sprite.image(2, sprite.layers[0].id()).unwrap()
         ));
         let mut previews = RenderPreviews::new(&sprite);
         previews
@@ -274,8 +285,10 @@ mod tests {
         let mut sprite = linked_sprite();
         sprite.frames.push(Frame::default());
         // An independent copy has identical pixels without referencing the linked cel.
-        let independent = sprite.frames[0].cels[&0].clone();
-        sprite.frames[3].cels.insert(0, independent);
+        let independent = sprite.frames[0].cels[&sprite.layers[0].id()].clone();
+        sprite.frames[3]
+            .cels
+            .insert(sprite.layers[0].id(), independent);
         let layer = &sprite.layers[0];
         let mut previews = RenderPreviews::new(&sprite);
         previews
@@ -323,7 +336,7 @@ mod tests {
                 .unwrap();
             previews
                 .set(
-                    &sprite.layers[usize::from(top)],
+                    sprite.layer(top).unwrap(),
                     frame,
                     image(GREEN),
                     (2, 5),
@@ -349,18 +362,18 @@ mod tests {
     #[test]
     fn overlay_groups_follow_visibility_and_keep_onion_committed() {
         let mut sprite = Sprite::blank(8, 8, Depth::Rgba).unwrap();
-        sprite.layers[0].group = true;
-        let subgroup = sprite.add_image_layer().unwrap();
-        sprite.layers[usize::from(subgroup)].group = true;
-        sprite.layers[usize::from(subgroup)].level = 1;
-        sprite.layers[usize::from(subgroup)].set_visible(false);
-        let child = sprite.add_image_layer().unwrap();
-        sprite.layers[usize::from(child)].level = 2;
+        let old = sprite.layers()[0].id();
+        sprite.remove_layer(old).unwrap();
+        sprite.add_layer(Layer::group("Parent"), 0).unwrap();
+        let mut subgroup = Layer::group("Hidden");
+        subgroup.set_visible(false);
+        sprite.add_layer(subgroup, 1).unwrap();
+        let child = sprite.add_layer(Layer::image("Child"), 2).unwrap();
         sprite.frames[0].cels.insert(child, placed(RED, 1, 1));
         let mut previews = RenderPreviews::new(&sprite);
         previews
             .set(
-                &sprite.layers[usize::from(child)],
+                sprite.layer(child).unwrap(),
                 0,
                 image(GREEN),
                 (4, 4),
@@ -416,7 +429,9 @@ mod tests {
                 Cel::image(Image::from_bytes(4, 4, depth, native.repeat(16)).unwrap());
             original.x = 32;
             original.y = 34;
-            sprite.frames[0].cels.insert(0, original);
+            sprite.frames[0]
+                .cels
+                .insert(sprite.layers[0].id(), original);
             let mut previews = RenderPreviews::new(&sprite);
             let moved = Image::from_bytes(4, 4, depth, native.repeat(16)).unwrap();
             previews
@@ -442,9 +457,7 @@ mod tests {
     #[test]
     fn overlay_removal_restores_committed_render_without_mutation() {
         let mut sprite = linked_sprite();
-        let mut group = Layer::image("Group");
-        group.group = true;
-        sprite.layers.push(group);
+        sprite.add_layer(Layer::group("Group"), 0).unwrap();
         let baseline = sprite.clone();
         let layer = &sprite.layers[0];
         let mut previews = RenderPreviews::new(&sprite);
@@ -516,8 +529,8 @@ mod tests {
         );
         assert_eq!(sprite, baseline);
         assert!(std::ptr::eq(
-            sprite.image(0, 0).unwrap(),
-            sprite.image(2, 0).unwrap()
+            sprite.image(0, sprite.layers[0].id()).unwrap(),
+            sprite.image(2, sprite.layers[0].id()).unwrap()
         ));
     }
 }

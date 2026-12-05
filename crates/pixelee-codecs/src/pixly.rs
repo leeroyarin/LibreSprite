@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use crate::{Error, Project, Result, png_codec, read_file, stage_write};
-use pixelee_core::{Cel, CelData, Depth, Frame, Image, Layer, Rect, Sprite};
+use pixelee_core::{Cel, CelData, Depth, Image, Layer, Rect, Sprite};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -89,24 +89,20 @@ pub fn open(path: &Path) -> Result<Project> {
     {
         return Err(Error::Invalid("Pixly exceeds the animation limits"));
     }
-    let mut sprite = Sprite::blank(width, height, Depth::Rgba)?;
-    sprite.layers = (1..=layers)
-        .map(|layer| Layer::image(format!("Layer {layer}")))
-        .collect();
-    sprite.frames = vec![
-        Frame {
-            duration: 200,
-            ..Frame::default()
-        };
-        frame_count
-    ];
+    let mut sprite = Sprite::empty(width, height, Depth::Rgba)?;
+    for layer in 1..=layers {
+        sprite.add_layer(Layer::image(format!("Layer {layer}")), 0)?;
+    }
+    for _ in 0..frame_count {
+        sprite.append_frame(200)?;
+    }
     let png = Project::open(&path.with_extension("png"))?;
     if png.sprite.depth != Depth::Rgba {
         return Err(Error::Invalid("Pixly requires an RGB or RGBA PNG sidecar"));
     }
     let sheet = png
         .sprite
-        .image(0, 0)
+        .image(0, png.sprite.layers()[0].id())
         .ok_or(Error::Invalid("missing Pixly PNG image"))?;
     let mut visible = vec![0; layer_count];
     let mut seen = HashSet::new();
@@ -121,7 +117,7 @@ pub fn open(path: &Path) -> Result<Project> {
         let layer = index % layer_count;
         visible[layer] += usize::from(cell.visible);
         if let Some(duration) = cell.duration {
-            sprite.frames[frame].duration = duration;
+            sprite.set_frame_duration(frame as u16, duration)?;
         }
         let right = u32::from(cell.region.x) + u32::from(width);
         let top = sheet
@@ -145,35 +141,36 @@ pub fn open(path: &Path) -> Result<Project> {
             let mut cel = Cel::image(image.clone());
             cel.x = bounds.x as i16;
             cel.y = bounds.y as i16;
-            let layer = layer as u16;
+            let layer = sprite.layers()[layer].id();
             if frame > 0 {
-                let previous = sprite.frames[frame - 1].cels.get(&layer);
+                let previous = sprite.cel(frame as u16 - 1, layer);
                 if previous.is_some_and(|previous| previous.x == cel.x && previous.y == cel.y)
                     && sprite.image(frame as u16 - 1, layer) == Some(&image)
                 {
                     cel.data = CelData::Link(frame as u16 - 1);
                 }
             }
-            sprite.frames[frame].cels.insert(layer, cel);
+            sprite.set_cel(frame as u16, layer, cel)?;
         }
     }
-    for (layer, frames) in sprite.layers.iter_mut().zip(visible) {
-        layer.set_visible(frames > frame_count / 2);
+    for (index, frames) in visible.into_iter().enumerate() {
+        let layer = sprite.layers()[index].id();
+        sprite.edit_layer(layer, |layer| layer.set_visible(frames > frame_count / 2))?;
     }
     Ok(Project::new(sprite))
 }
 
 pub fn save(sprite: &Sprite, path: &Path) -> Result<()> {
     if sprite.depth != Depth::Rgba
-        || sprite.layers.iter().any(|layer| layer.group)
-        || sprite.layers.is_empty()
-        || sprite.frames.is_empty()
+        || sprite.layers().iter().any(|layer| layer.is_group())
+        || sprite.layers().is_empty()
+        || sprite.frames().is_empty()
     {
         return Err(Error::Invalid(
             "Pixly export requires an RGBA sprite with ungrouped layers",
         ));
     }
-    let count = sprite.frames.len() * sprite.layers.len();
+    let count = sprite.frames().len() * sprite.layers().len();
     let side = (count as f64).sqrt().ceil() as usize;
     let dimension = |value: u16| {
         u16::try_from(side * usize::from(value))
@@ -250,7 +247,7 @@ fn save_metadata(
     sheet: &mut Image,
 ) -> Result<Vec<u8>> {
     let mut xml = Vec::new();
-    let layer_count = sprite.layers.len();
+    let layer_count = sprite.layers().len();
     writeln!(&mut xml, "<PixlyAnimation version=\"1.5\">")?;
     writeln!(
         &mut xml,
@@ -259,15 +256,15 @@ fn save_metadata(
     )?;
     writeln!(&mut xml, "  <Frames length=\"{count}\">")?;
     let (w, h) = (usize::from(sprite.width), usize::from(sprite.height));
-    for (frame_index, frame) in sprite.frames.iter().enumerate() {
-        for (layer_index, layer) in sprite.layers.iter().enumerate() {
+    for (frame_index, frame) in sprite.frames().iter().enumerate() {
+        for (layer_index, layer) in sprite.layers().iter().enumerate() {
             let index = frame_index * layer_count + layer_index;
             let (column, row) = (index % side, index / side);
             let (x, y) = (column * w, row * h);
             writeln!(
                 &mut xml,
                 "    <Frame duration=\"{}\" visible=\"{}\">",
-                frame.duration,
+                frame.duration(),
                 layer.visible()
             )?;
             writeln!(
@@ -279,8 +276,8 @@ fn save_metadata(
                 "      <Index linear=\"{index}\" collumn=\"{column}\" row=\"{row}\"/>"
             )?;
             writeln!(&mut xml, "    </Frame>")?;
-            let layer = layer_index as u16;
-            if let Some(cel) = frame.cels.get(&layer) {
+            let layer = layer.id();
+            if let Some(cel) = frame.cel(layer) {
                 let image = sprite
                     .image(frame_index as u16, layer)
                     .ok_or(Error::Invalid("invalid Pixly linked cel"))?;

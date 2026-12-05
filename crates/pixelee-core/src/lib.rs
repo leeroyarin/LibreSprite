@@ -4,10 +4,15 @@
 
 mod blend;
 mod image;
+mod model;
 mod render;
 mod tile;
 
 pub use image::{Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Rect, Rgba};
+pub use model::{
+    BlendMode, Cel, CelData, Frame, Layer, LayerFlag, LayerFlags, LayerId, PaletteEntry, Tag,
+    TagDirection,
+};
 pub use render::{PreviewPass, PreviewScope, RenderPreviews};
 
 use std::collections::BTreeMap;
@@ -30,104 +35,6 @@ pub struct UserData {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Layer {
-    pub name: String,
-    pub flags: u16,
-    pub group: bool,
-    pub level: u16,
-    pub blend: u16,
-    pub opacity: u8,
-    pub user_data: UserData,
-}
-
-impl Layer {
-    pub fn image(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            flags: 3,
-            group: false,
-            level: 0,
-            blend: 0,
-            opacity: 255,
-            user_data: UserData::default(),
-        }
-    }
-
-    pub fn visible(&self) -> bool {
-        self.flags & 1 != 0
-    }
-
-    pub fn set_visible(&mut self, visible: bool) {
-        self.flags = (self.flags & !1) | u16::from(visible);
-    }
-
-    pub fn background(&self) -> bool {
-        self.flags & 8 != 0
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CelData {
-    Pixels(Image),
-    Link(u16),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Cel {
-    pub x: i16,
-    pub y: i16,
-    pub z: i16,
-    pub opacity: u8,
-    pub data: CelData,
-    pub user_data: UserData,
-}
-
-impl Cel {
-    pub fn image(image: Image) -> Self {
-        Self {
-            x: 0,
-            y: 0,
-            z: 0,
-            opacity: 255,
-            data: CelData::Pixels(image),
-            user_data: UserData::default(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Frame {
-    pub duration: u16,
-    pub cels: BTreeMap<u16, Cel>,
-}
-
-impl Default for Frame {
-    fn default() -> Self {
-        Self {
-            duration: 100,
-            cels: BTreeMap::new(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PaletteEntry {
-    pub color: Rgba,
-    pub name: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tag {
-    pub name: String,
-    pub from: u16,
-    pub to: u16,
-    pub direction: u8,
-    pub repeat: u16,
-    pub color: [u8; 3],
-    pub user_data: UserData,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sprite {
     pub width: u16,
     pub height: u16,
@@ -137,14 +44,23 @@ pub struct Sprite {
     pub grid: [u16; 4],
     pub layer_opacity_valid: bool,
     pub user_data: UserData,
-    pub layers: Vec<Layer>,
-    pub frames: Vec<Frame>,
+    layers: Vec<Layer>,
+    next_layer: u32,
+    frames: Vec<Frame>,
     pub palettes: BTreeMap<u16, Vec<PaletteEntry>>,
-    pub tags: Vec<Tag>,
+    tags: Vec<Tag>,
 }
 
 impl Sprite {
     pub fn blank(width: u16, height: u16, depth: Depth) -> Result<Self> {
+        let mut sprite = Self::empty(width, height, depth)?;
+        sprite.add_image_layer()?;
+        sprite.append_frame(100)?;
+        Ok(sprite)
+    }
+
+    /// Creates a sprite without layers or frames for incremental decoding.
+    pub fn empty(width: u16, height: u16, depth: Depth) -> Result<Self> {
         image::buffer_len(width, height, depth)?;
         Ok(Self {
             width,
@@ -155,8 +71,9 @@ impl Sprite {
             grid: [0; 4],
             layer_opacity_valid: true,
             user_data: UserData::default(),
-            layers: vec![Layer::image("Layer 1")],
-            frames: vec![Frame::default()],
+            layers: Vec::new(),
+            next_layer: 1,
+            frames: Vec::new(),
             palettes: BTreeMap::new(),
             tags: Vec::new(),
         })
@@ -164,7 +81,7 @@ impl Sprite {
 
     pub fn from_image(image: Image) -> Result<Self> {
         let mut sprite = Self::blank(image.width(), image.height(), image.depth())?;
-        sprite.frames[0].cels.insert(0, Cel::image(image));
+        sprite.set_cel(0, sprite.layers[0].id(), Cel::image(image))?;
         Ok(sprite)
     }
 
@@ -175,49 +92,288 @@ impl Sprite {
             .map_or(&[], |(_, entries)| entries)
     }
 
-    pub fn image(&self, mut frame: u16, layer: u16) -> Option<&Image> {
+    pub fn layers(&self) -> &[Layer] {
+        &self.layers
+    }
+
+    pub fn layer_id_at(&self, index: usize) -> Option<LayerId> {
+        self.layers.get(index).map(Layer::id)
+    }
+
+    pub fn layer(&self, id: LayerId) -> Option<&Layer> {
+        self.layers.iter().find(|layer| layer.id() == id)
+    }
+
+    pub fn edit_layer(&mut self, id: LayerId, edit: impl FnOnce(&mut Layer)) -> Result<()> {
+        let stored = self
+            .layers
+            .iter_mut()
+            .find(|layer| layer.id() == id)
+            .ok_or(Error::Invalid("missing layer"))?;
+        let mut updated = stored.clone();
+        edit(&mut updated);
+        if (updated.id(), updated.is_group(), updated.level())
+            != (id, stored.is_group(), stored.level())
+        {
+            return Err(Error::Invalid(
+                "layer metadata edit changed its identity or hierarchy",
+            ));
+        }
+        *stored = updated;
+        Ok(())
+    }
+
+    pub fn set_layer_visible(&mut self, id: LayerId, visible: bool) -> Result<bool> {
+        let layer = self
+            .layers
+            .iter_mut()
+            .find(|layer| layer.id() == id)
+            .ok_or(Error::Invalid("missing layer"))?;
+        let changed = layer.visible() != visible;
+        layer.set_visible(visible);
+        Ok(changed)
+    }
+
+    pub fn show_all_layers(&mut self) -> bool {
+        let mut changed = false;
+        for layer in &mut self.layers {
+            changed |= !layer.visible();
+            layer.set_visible(true);
+        }
+        changed
+    }
+
+    pub fn add_layer(&mut self, mut layer: Layer, level: u16) -> Result<LayerId> {
+        let level_limit = self.layers.last().map_or(0, |layer| {
+            layer.level().saturating_add(u16::from(layer.is_group()))
+        });
+        if level > level_limit {
+            return Err(Error::Invalid("invalid layer hierarchy"));
+        }
+        let id = LayerId(self.next_layer);
+        self.next_layer = self
+            .next_layer
+            .checked_add(1)
+            .ok_or(Error::Invalid("too many layers"))?;
+        layer.id = id;
+        layer.set_level(level);
+        self.layers.push(layer);
+        Ok(id)
+    }
+
+    pub fn remove_layer(&mut self, id: LayerId) -> Result<()> {
+        let start = self.layer_position(id)?;
+        let end = self.layer_subtree_end(start);
+        for layer in self.layers.drain(start..end) {
+            for frame in &mut self.frames {
+                frame.cels.remove(&layer.id());
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves a layer, with its descendants, before a sibling or to the end of its parent.
+    pub fn move_layer_before(&mut self, id: LayerId, before: Option<LayerId>) -> Result<bool> {
+        let start = self.layer_position(id)?;
+        let end = self.layer_subtree_end(start);
+        let parent = self.layer_parent(start);
+        let target = if let Some(before) = before {
+            let target = self.layer_position(before)?;
+            if self.layer_parent(target) != parent {
+                return Err(Error::Invalid("layers must have the same parent"));
+            }
+            target
+        } else {
+            parent.map_or(self.layers.len(), |parent| self.layer_subtree_end(parent))
+        };
+        if target == start || target == end {
+            return Ok(false);
+        }
+        if target < start {
+            self.layers[target..end].rotate_right(end - start);
+        } else {
+            self.layers[start..target].rotate_left(end - start);
+        }
+        Ok(true)
+    }
+
+    fn layer_position(&self, id: LayerId) -> Result<usize> {
+        self.layers
+            .iter()
+            .position(|layer| layer.id() == id)
+            .ok_or(Error::Invalid("missing layer"))
+    }
+
+    fn layer_subtree_end(&self, at: usize) -> usize {
+        let level = self.layers[at].level();
+        self.layers[at + 1..]
+            .iter()
+            .position(|layer| layer.level() <= level)
+            .map_or(self.layers.len(), |end| at + 1 + end)
+    }
+
+    fn layer_parent(&self, at: usize) -> Option<usize> {
+        let level = self.layers[at].level().checked_sub(1)?;
+        self.layers[..at]
+            .iter()
+            .rposition(|layer| layer.is_group() && layer.level() == level)
+    }
+
+    pub fn frames(&self) -> &[Frame] {
+        &self.frames
+    }
+
+    pub fn frame(&self, frame: u16) -> Option<&Frame> {
+        self.frames.get(usize::from(frame))
+    }
+
+    pub fn append_frame(&mut self, duration: u16) -> Result<u16> {
+        let frame = u16::try_from(self.frames.len())
+            .ok()
+            .filter(|&index| index < u16::MAX)
+            .ok_or(Error::Invalid("too many frames"))?;
+        self.frames.push(Frame::with_duration(duration));
+        Ok(frame)
+    }
+
+    pub fn set_frame_duration(&mut self, frame: u16, duration: u16) -> Result<bool> {
+        let frame = self
+            .frames
+            .get_mut(usize::from(frame))
+            .ok_or(Error::Invalid("missing frame"))?;
+        if frame.duration == duration {
+            return Ok(false);
+        }
+        frame.duration = duration;
+        Ok(true)
+    }
+
+    pub fn cel(&self, frame: u16, layer: LayerId) -> Option<&Cel> {
+        self.frame(frame)?.cel(layer)
+    }
+
+    pub fn set_cel(&mut self, frame: u16, layer: LayerId, cel: Cel) -> Result<Option<Cel>> {
+        if self.layer(layer).is_none_or(Layer::is_group) {
+            return Err(Error::Invalid("cel refers to a missing image layer"));
+        }
+        match &cel.data {
+            CelData::Pixels(image) if image.depth() != self.depth => {
+                return Err(Error::Invalid("cel depth differs from the sprite depth"));
+            }
+            CelData::Link(to) if *to >= frame || self.image(*to, layer).is_none() => {
+                return Err(Error::Invalid("cel refers to a missing linked image"));
+            }
+            _ => {}
+        }
+        let destination = self
+            .frames
+            .get_mut(usize::from(frame))
+            .ok_or(Error::Invalid("missing frame"))?;
+        Ok(destination.cels.insert(layer, cel))
+    }
+
+    pub fn set_cel_user_data(&mut self, frame: u16, layer: LayerId, data: UserData) -> Result<()> {
+        let cel = self
+            .frames
+            .get_mut(usize::from(frame))
+            .and_then(|frame| frame.cels.get_mut(&layer))
+            .ok_or(Error::Invalid("missing cel"))?;
+        cel.user_data = data;
+        Ok(())
+    }
+
+    pub fn tags(&self) -> &[Tag] {
+        &self.tags
+    }
+
+    pub fn add_tag(&mut self, tag: Tag) -> Result<()> {
+        if usize::from(tag.to()) >= self.frames.len() {
+            return Err(Error::Invalid("tag refers to a missing frame"));
+        }
+        self.tags.push(tag);
+        Ok(())
+    }
+
+    fn image_frame(&self, mut frame: u16, layer: LayerId) -> Option<u16> {
         loop {
-            let cel = self.frames.get(usize::from(frame))?.cels.get(&layer)?;
-            match &cel.data {
-                CelData::Pixels(image) => return Some(image),
+            match &self.cel(frame, layer)?.data {
+                CelData::Pixels(_) => return Some(frame),
                 CelData::Link(previous) if *previous < frame => frame = *previous,
                 CelData::Link(_) => return None,
             }
         }
     }
 
+    pub fn image(&self, frame: u16, layer: LayerId) -> Option<&Image> {
+        match &self.cel(self.image_frame(frame, layer)?, layer)?.data {
+            CelData::Pixels(image) => Some(image),
+            CelData::Link(_) => None,
+        }
+    }
+
+    /// Changes the linked source image only if the edit preserves its format.
+    pub fn edit_image<E>(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        edit: impl FnOnce(&mut Image) -> std::result::Result<(), E>,
+    ) -> std::result::Result<bool, E> {
+        let Some(frame) = self.image_frame(frame, layer) else {
+            return Ok(false);
+        };
+        let Some(Cel {
+            data: CelData::Pixels(image),
+            ..
+        }) = self.frames[usize::from(frame)].cels.get_mut(&layer)
+        else {
+            return Ok(false);
+        };
+        let mut updated = image.clone();
+        edit(&mut updated)?;
+        if updated.depth() != image.depth() {
+            return Ok(false);
+        }
+        *image = updated;
+        Ok(true)
+    }
+
     pub fn effective_layer_opacity(&self, layer: &Layer) -> u8 {
         if self.layer_opacity_valid && !layer.background() {
-            layer.opacity
+            layer.opacity()
         } else {
             255
         }
     }
 
-    pub fn visible_layers(&self, selected: Option<u16>, show_all: bool) -> Vec<bool> {
+    pub fn visible_layers(&self, selected: Option<LayerId>, show_all: bool) -> Vec<bool> {
         let mut groups = Vec::new();
         let mut visible = Vec::with_capacity(self.layers.len());
-        for (index, layer) in self.layers.iter().enumerate() {
+        for layer in &self.layers {
             while groups
                 .last()
-                .is_some_and(|(level, _, _)| *level >= layer.level)
+                .is_some_and(|(level, _, _)| *level >= layer.level())
             {
                 groups.pop();
             }
             let parent_visible = groups.last().is_none_or(|(_, visible, _)| *visible);
             let parent_selected = groups.last().is_some_and(|(_, _, selected)| *selected);
-            let is_selected = selected == Some(index as u16);
+            let is_selected = selected == Some(layer.id());
             let in_selection = selected.is_none() || parent_selected || is_selected;
             let is_visible = show_all || (parent_visible && layer.visible()) || is_selected;
             visible.push(in_selection && is_visible);
-            if layer.group {
-                groups.push((layer.level, is_visible, parent_selected || is_selected));
+            if layer.is_group() {
+                groups.push((layer.level(), is_visible, parent_selected || is_selected));
             }
         }
         visible
     }
 
-    pub fn render_indexed(&self, frame: u16, layer: Option<u16>, show_all: bool) -> Result<Image> {
+    pub fn render_indexed(
+        &self,
+        frame: u16,
+        layer: Option<LayerId>,
+        show_all: bool,
+    ) -> Result<Image> {
         if self.depth != Depth::Indexed {
             return Err(Error::Invalid("expected an indexed sprite"));
         }
@@ -228,16 +384,15 @@ impl Sprite {
             .ok_or(Error::Invalid("missing frame"))?
             .cels;
         let visible = self.visible_layers(layer, show_all);
-        for (&index, cel) in cels {
-            let layer = self
-                .layers
-                .get(usize::from(index))
-                .ok_or(Error::Invalid("missing layer"))?;
-            if layer.group || !visible[usize::from(index)] {
+        for (layer, visible) in self.layers.iter().zip(visible) {
+            if layer.is_group() || !visible {
                 continue;
             }
+            let Some(cel) = cels.get(&layer.id()) else {
+                continue;
+            };
             let image = self
-                .image(frame, index)
+                .image(frame, layer.id())
                 .ok_or(Error::Invalid("missing linked cel"))?;
             output.blit_indices(
                 image,
@@ -361,26 +516,19 @@ impl<R> History<R> {
 }
 
 impl Sprite {
-    pub fn add_image_layer(&mut self) -> Result<u16> {
-        let index =
-            u16::try_from(self.layers.len()).map_err(|_| Error::Invalid("too many layers"))?;
-        self.layers
-            .push(Layer::image(format!("Layer {}", usize::from(index) + 1)));
-        Ok(index)
+    pub fn add_image_layer(&mut self) -> Result<LayerId> {
+        self.add_layer(Layer::image(format!("Layer {}", self.layers.len() + 1)), 0)
     }
 
     pub fn paint(
         &mut self,
         frame: u16,
-        layer: u16,
+        layer: LayerId,
         points: &[(u16, u16)],
         color: Rgba,
     ) -> Result<bool> {
-        let layer_info = self
-            .layers
-            .get(usize::from(layer))
-            .ok_or(Error::Invalid("missing layer"))?;
-        if layer_info.group || layer_info.flags & 2 == 0 {
+        let layer_info = self.layer(layer).ok_or(Error::Invalid("missing layer"))?;
+        if layer_info.is_group() || !layer_info.editable() {
             return Err(Error::Invalid("choose an editable image layer"));
         }
         let native = match self.depth {
@@ -543,21 +691,22 @@ mod tests {
     fn successive_stroke_updates_reuse_pixels_and_preserve_undo() {
         let image = Image::blank(16, 16, Depth::Rgba, 0).unwrap();
         let mut history = History::new(Sprite::from_image(image).unwrap());
+        let layer = history.sprite.layers()[0].id();
         let before = history.sprite.clone();
         let color = [5, 10, 20, 255];
-        assert!(history.sprite.paint(0, 0, &[(1, 1)], color).unwrap());
+        assert!(history.sprite.paint(0, layer, &[(1, 1)], color).unwrap());
         let buffer = history
             .sprite
-            .image(0, 0)
+            .image(0, layer)
             .unwrap()
             .pixel(1, 1)
             .unwrap()
             .as_ptr();
-        assert!(history.sprite.paint(0, 0, &[(2, 2)], color).unwrap());
+        assert!(history.sprite.paint(0, layer, &[(2, 2)], color).unwrap());
         assert_eq!(
             history
                 .sprite
-                .image(0, 0)
+                .image(0, layer)
                 .unwrap()
                 .pixel(1, 1)
                 .unwrap()
@@ -567,13 +716,83 @@ mod tests {
         history.record(before, ());
         assert!(history.undo().is_some());
         assert_eq!(
-            history.sprite.image(0, 0).unwrap().pixel(1, 1),
+            history.sprite.image(0, layer).unwrap().pixel(1, 1),
             Some([0; 4].as_slice())
         );
         assert!(history.redo().is_some());
         assert_eq!(
-            history.sprite.image(0, 0).unwrap().pixel(2, 2),
+            history.sprite.image(0, layer).unwrap().pixel(2, 2),
             Some(color.as_slice())
         );
+    }
+}
+
+#[cfg(test)]
+mod layer_model_tests {
+    use super::*;
+
+    #[test]
+    fn layer_moves_and_removals_leave_linked_cels_on_their_original_layer() {
+        let rgba = |bytes: [u8; 4]| Image::from_bytes(1, 1, Depth::Rgba, bytes.to_vec()).unwrap();
+        let mut sprite = Sprite::blank(1, 1, Depth::Rgba).unwrap();
+        let base = sprite.layer_id_at(0).unwrap();
+        let group = sprite.add_layer(Layer::group("Group"), 0).unwrap();
+        let child = sprite.add_layer(Layer::image("Child"), 1).unwrap();
+        let top = sprite.add_layer(Layer::image("Top"), 0).unwrap();
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+        sprite.set_cel(0, child, Cel::image(rgba(red))).unwrap();
+        sprite.set_cel(0, top, Cel::image(rgba(blue))).unwrap();
+
+        for frame in [
+            sprite.append_frame(100).unwrap(),
+            sprite.append_frame(100).unwrap(),
+        ] {
+            for layer in [child, top] {
+                let mut link = sprite.cel(frame - 1, layer).unwrap().clone();
+                link.data = CelData::Link(frame - 1);
+                sprite.set_cel(frame, layer, link).unwrap();
+            }
+        }
+
+        assert!(sprite.move_layer_before(child, Some(top)).is_err());
+        assert_eq!(
+            sprite.render(2, None, false).unwrap().pixel(0, 0),
+            Some(blue.as_slice())
+        );
+        sprite.move_layer_before(top, Some(group)).unwrap();
+        assert_eq!(sprite.layer_id_at(3), Some(child));
+        assert_eq!(
+            sprite.render(2, None, false).unwrap().pixel(0, 0),
+            Some(red.as_slice())
+        );
+        sprite.remove_layer(base).unwrap();
+        assert_eq!(sprite.layer_id_at(2), Some(child));
+        assert_eq!(
+            sprite.image(2, child).unwrap().pixel(0, 0),
+            Some(red.as_slice())
+        );
+
+        sprite.remove_layer(group).unwrap();
+        assert!(sprite.layer(child).is_none());
+        assert!(sprite.cel(2, child).is_none());
+        assert_eq!(
+            sprite.render(2, None, false).unwrap().pixel(0, 0),
+            Some(blue.as_slice())
+        );
+        let new_layer = sprite.add_image_layer().unwrap();
+        assert_ne!(new_layer, group);
+        assert_ne!(new_layer, child);
+    }
+
+    #[test]
+    fn invalid_link_does_not_replace_an_existing_cel() {
+        let mut sprite = Sprite::from_image(Image::blank(1, 1, Depth::Rgba, 0).unwrap()).unwrap();
+        let layer = sprite.layer_id_at(0).unwrap();
+        let original = sprite.cel(0, layer).unwrap().clone();
+        let mut link = original.clone();
+        link.data = CelData::Link(0);
+        assert!(sprite.set_cel(0, layer, link).is_err());
+        assert_eq!(sprite.cel(0, layer), Some(&original));
     }
 }

@@ -4,10 +4,10 @@ mod overlay;
 
 pub use overlay::{PreviewPass, PreviewScope, RenderPreviews};
 
-use crate::{Depth, Error, Image, Rect, Result, Sprite, blend};
+use crate::{BlendMode, Depth, Error, Image, LayerId, Rect, Result, Sprite, blend};
 
 impl Sprite {
-    pub fn render(&self, frame: u16, layer: Option<u16>, show_all: bool) -> Result<Image> {
+    pub fn render(&self, frame: u16, layer: Option<LayerId>, show_all: bool) -> Result<Image> {
         self.render_region(frame, layer, show_all, self.canvas_bounds())
     }
 
@@ -24,7 +24,7 @@ impl Sprite {
     pub fn render_region(
         &self,
         frame: u16,
-        layer: Option<u16>,
+        layer: Option<LayerId>,
         show_all: bool,
         area: Rect,
     ) -> Result<Image> {
@@ -34,7 +34,7 @@ impl Sprite {
     fn composite_region(
         &self,
         frame: u16,
-        layer: Option<u16>,
+        layer: Option<LayerId>,
         show_all: bool,
         area: Rect,
         previews: Option<(&RenderPreviews<'_>, PreviewPass)>,
@@ -53,28 +53,37 @@ impl Sprite {
             .ok_or(Error::Invalid("missing frame"))?
             .cels;
         let visible = self.visible_layers(layer, show_all);
-        let mut draw_order: Vec<_> = cels.iter().collect();
-        draw_order.sort_by_key(|(index, cel)| (i32::from(**index) + i32::from(cel.z), cel.z));
-        for (&index, cel) in draw_order {
-            let layer = self
-                .layers
-                .get(usize::from(index))
-                .ok_or(Error::Invalid("missing layer"))?;
-            if layer.group || !visible[usize::from(index)] {
-                continue;
-            }
+        let mut draw_order: Vec<_> = self
+            .layers
+            .iter()
+            .zip(visible)
+            .enumerate()
+            .filter_map(|(index, (layer, visible))| {
+                if layer.is_group() || !visible {
+                    return None;
+                }
+                Some((index, layer, cels.get(&layer.id())?))
+            })
+            .collect();
+        draw_order.sort_by_key(|(index, _, cel)| (*index as i64 + i64::from(cel.z), cel.z));
+        for (_, layer, cel) in draw_order {
+            let id = layer.id();
             let source = self
-                .image(frame, index)
+                .image(frame, id)
                 .ok_or(Error::Invalid("missing linked cel"))?;
             let (image, (x, y)) = previews
-                .and_then(|(previews, pass)| previews.cel(layer, frame, source, pass))
+                .and_then(|(previews, pass)| previews.cel(id, frame, source, pass))
                 .unwrap_or((source, (i32::from(cel.x), i32::from(cel.y))));
             let palette = self.palette(frame);
             let opacity = blend::multiply(
                 cel.opacity.into(),
                 self.effective_layer_opacity(layer).into(),
             ) as u8;
-            let mode = if layer.background() { 0 } else { layer.blend };
+            let mode = if layer.background() {
+                BlendMode::Normal
+            } else {
+                layer.blend()
+            };
             output.composite(
                 image,
                 x.saturating_sub(area.x),
@@ -101,7 +110,7 @@ impl Sprite {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Cel, CelData, Frame, PaletteEntry};
+    use crate::{Cel, CelData, PaletteEntry};
 
     #[test]
     fn regions_match_composited_crops_across_depths_and_frame_links() {
@@ -120,14 +129,16 @@ mod tests {
             };
             let mut sprite = Sprite::from_image(layer_image(base)).unwrap();
             let top = sprite.add_image_layer().unwrap();
-            sprite.layers[usize::from(top)].blend = 1;
+            sprite
+                .edit_layer(top, |layer| layer.set_blend(BlendMode::Multiply))
+                .unwrap();
             let mut cel = Cel::image(layer_image(over));
             cel.x = -6;
             cel.y = 8;
             cel.z = 2;
             cel.opacity = 191;
             sprite.frames[0].cels.insert(top, cel.clone());
-            sprite.frames.push(Frame::default());
+            sprite.append_frame(100).unwrap();
             cel.data = CelData::Link(0);
             cel.x = 35;
             sprite.frames[1].cels.insert(top, cel);

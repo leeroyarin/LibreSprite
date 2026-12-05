@@ -3,7 +3,7 @@
 
 use crate::{APP_ID, Result, VERSION};
 use pixelee_codecs::{atomic_write, png_codec};
-use pixelee_core::{CelData, Depth, Image, PaletteEntry, Rect, Sprite, UserData};
+use pixelee_core::{CelData, Depth, Image, LayerId, PaletteEntry, Rect, Sprite, UserData};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::io::Write;
@@ -46,7 +46,7 @@ impl Options {
 pub struct Input<'a> {
     pub path: &'a Path,
     pub sprite: &'a Sprite,
-    pub layer: Option<u16>,
+    pub layer: Option<LayerId>,
     pub frames: (u16, u16),
     pub tag: Option<&'a str>,
 }
@@ -160,25 +160,21 @@ fn capture(inputs: &[Input<'_>], options: &Options, indexed: bool) -> Result<Vec
             w: sprite.width,
             h: sprite.height,
         };
-        let layer = input
-            .layer
-            .and_then(|index| sprite.layers.get(usize::from(index)));
+        let layer = input.layer.and_then(|id| sprite.layer(id));
         let visible = sprite.visible_layers(input.layer, false);
         let background = sprite
-            .layers
+            .layers()
             .iter()
             .zip(visible)
             .any(|(layer, visible)| layer.background() && visible);
         for frame in from..=to {
-            let cel = input
-                .layer
-                .and_then(|layer| sprite.frames[usize::from(frame)].cels.get(&layer));
+            let cel = input.layer.and_then(|layer| sprite.cel(frame, layer));
             let target = cel.and_then(|cel| match cel.data {
                 CelData::Link(link) => previous.get(&link).copied(),
                 CelData::Pixels(_) => None,
             });
             let filename = sample_filename(input, options, frame, multi);
-            let duration = sprite.frames[usize::from(frame)].duration;
+            let duration = sprite.frames()[usize::from(frame)].duration();
             if let Some(target) = target {
                 let bounds = samples[target].bounds;
                 previous.insert(frame, target);
@@ -194,7 +190,7 @@ fn capture(inputs: &[Input<'_>], options: &Options, indexed: bool) -> Result<Vec
                 continue;
             }
             if (options.trim || options.ignore_empty)
-                && layer.is_some_and(|layer| !layer.group)
+                && layer.is_some_and(|layer| !layer.is_group())
                 && cel.is_none()
             {
                 continue;
@@ -260,19 +256,20 @@ fn capture(inputs: &[Input<'_>], options: &Options, indexed: bool) -> Result<Vec
 fn sample_filename(input: &Input<'_>, options: &Options, frame: u16, multi: bool) -> String {
     let layer = input
         .layer
-        .map(|layer| input.sprite.layers[usize::from(layer)].name.as_str());
+        .and_then(|id| input.sprite.layer(id))
+        .map(|layer| layer.name());
     let containing = input
         .sprite
-        .tags
+        .tags()
         .iter()
-        .filter(|tag| (tag.from..=tag.to).contains(&frame));
+        .filter(|tag| (tag.from()..=tag.to()).contains(&frame));
     let inner = input.tag.or_else(|| {
         containing
             .clone()
-            .min_by_key(|tag| tag.to - tag.from)
-            .map(|tag| tag.name.as_str())
+            .min_by_key(|tag| tag.to() - tag.from())
+            .map(|tag| tag.name())
     });
-    let outer = containing.max_by_key(|tag| tag.to - tag.from);
+    let outer = containing.max_by_key(|tag| tag.to() - tag.from());
     let default;
     let template = if options.filename.is_empty() {
         default = if multi || layer.is_some() || input.tag.is_some() {
@@ -294,7 +291,7 @@ fn sample_filename(input: &Input<'_>, options: &Options, frame: u16, multi: bool
         input.path,
         layer.unwrap_or_default(),
         inner.unwrap_or_default(),
-        outer.map_or("", |tag| &tag.name),
+        outer.map_or("", |tag| tag.name()),
         multi.then_some(frame - input.frames.0),
         None,
     )
@@ -558,10 +555,8 @@ fn metadata(
         meta["image"] = json!(path.to_string_lossy());
     }
     if options.list_tags {
-        meta["frameTags"] = Value::Array(inputs.iter().flat_map(|input| &input.sprite.tags).map(|tag| {
-            let direction = ["forward", "reverse", "pingpong", "pingpong_reverse"]
-                .get(usize::from(tag.direction)).unwrap_or(&"forward");
-            json!({ "name": tag.name, "from": tag.from, "to": tag.to, "direction": direction })
+        meta["frameTags"] = Value::Array(inputs.iter().flat_map(|input| input.sprite.tags()).map(|tag| {
+            json!({ "name": tag.name(), "from": tag.from(), "to": tag.to(), "direction": tag.direction().name() })
         }).collect());
     }
     if options.list_layers {
@@ -576,45 +571,23 @@ fn metadata(
 }
 
 fn layer_metadata(sprite: &Sprite) -> impl Iterator<Item = Value> + '_ {
-    const MODES: [&str; 16] = [
-        "normal",
-        "multiply",
-        "screen",
-        "overlay",
-        "darken",
-        "lighten",
-        "color_dodge",
-        "color_burn",
-        "hard_light",
-        "soft_light",
-        "difference",
-        "exclusion",
-        "hsl_hue",
-        "hsl_saturation",
-        "hsl_color",
-        "hsl_luminosity",
-    ];
-    sprite.layers.iter().enumerate().map(|(index, layer)| {
-        let mut value = json!({ "name": layer.name });
-        if !layer.group {
+    sprite.layers().iter().map(|layer| {
+        let id = layer.id();
+        let mut value = json!({ "name": layer.name() });
+        if !layer.is_group() {
             value["opacity"] = json!(sprite.effective_layer_opacity(layer));
-            value["blendMode"] = json!(MODES.get(usize::from(layer.blend)).unwrap_or(&"unknown"));
+            value["blendMode"] = json!(layer.blend().name());
         }
-        add_user_data(&mut value, &layer.user_data);
+        add_user_data(&mut value, layer.user_data());
         let cels: Vec<_> = sprite
-            .frames
+            .frames()
             .iter()
             .enumerate()
             .filter_map(|(frame, item)| {
-                let cel = item.cels.get(&(index as u16))?;
+                let cel = item.cel(id)?;
                 let data = match cel.data {
                     CelData::Pixels(_) => &cel.user_data,
-                    CelData::Link(link) => {
-                        &sprite.frames[usize::from(link)]
-                            .cels
-                            .get(&(index as u16))?
-                            .user_data
-                    }
+                    CelData::Link(link) => &sprite.cel(link, id)?.user_data,
                 };
                 if *data == UserData::default() {
                     return None;
