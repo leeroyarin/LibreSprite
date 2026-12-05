@@ -66,6 +66,8 @@ The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest o
 
 ## Verification and continuation
 
+T08 maps the Smart Object and multi-cel inventory to [165 planned Rust acceptance cases across 23 tasks](docs/migration/coverage/import-objects.md). Each row names its owning task and begins in the awaiting status. C05 can now use its renderer cases for implementation and verification.
+
 F07 restricts the Rust release build to the headless CLI profile. The [release build script](packaging/pixelee/build-cli.ps1) checks the exact Cargo selection before compiling. It audits runtime and build-only packages separately and retains the dependency report in the build log. The [F07 target matrix](docs/migration/tasks/F07.md#resolved-release-profile) records development graph exclusions and the Windows native CLI smoke results. The hosted Linux and macOS builds, installer validation, and a compatible desktop distribution remain open.
 
 F09 composites and uploads the changed rectangle after localized desktop edits. The current and onion frames retain their rendered pixels and texture handles. Edits to a single frame leave the other cache intact, and linked edits use the conservative region reported by F03. Eyedropper reads use the current rendered frame. Saved state uses history revisions, so undo/redo can return to a saved state and a new branch after undo remains dirty.
