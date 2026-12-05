@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+mod layer_edit;
+
 use std::collections::BTreeMap;
 
 use crate::{Error, Image, Result, Rgba, UserData};

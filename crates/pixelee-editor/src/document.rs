@@ -182,6 +182,24 @@ impl Document {
         edit
     }
 
+    /// Runs a layer command and keeps the cursor on a surviving layer.
+    pub fn edit_layer(
+        &mut self,
+        command: crate::commands::layer::LayerCommand,
+    ) -> Result<Option<Edit>> {
+        self.finish();
+        let (edit, selected) = self.session.edit_layer(command)?;
+        if let Some(layer) = selected {
+            self.layer = Some(layer);
+        } else if self
+            .layer
+            .is_some_and(|layer| self.sprite().layer(layer).is_none())
+        {
+            self.layer = first_layer(self.sprite());
+        }
+        Ok(edit)
+    }
+
     pub fn add_layer(&mut self) -> Result<Edit> {
         self.finish();
         let (layer, edit) = self.session.add_layer()?;

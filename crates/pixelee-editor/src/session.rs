@@ -286,7 +286,7 @@ impl Session {
     /// Runs one edit. `edit` must return an error before it changes the sprite,
     /// because inside a gesture there is no per-edit snapshot to roll back to.
     /// Keeping one snapshot per gesture lets subsequent edits reuse writable tiles.
-    fn apply(
+    pub(crate) fn apply(
         &mut self,
         edit: impl FnOnce(&mut Sprite) -> Result<Option<Region>>,
     ) -> Result<Option<Edit>> {
