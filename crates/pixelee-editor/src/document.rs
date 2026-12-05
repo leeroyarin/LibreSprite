@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use crate::geometry::contains;
+use crate::commands::select::SelectCommand;
 use crate::{Command, Edit, Modifiers, Point, Session, Tool, ToolContext};
 use pixelee_codecs::{Project, Result};
-use pixelee_core::{Image, Layer, LayerId, Rect, Rgba, Sprite};
+use pixelee_core::{Image, Layer, LayerId, Mask, Rect, Rgba, Sprite};
 
 /// The editing state of one open document: its session, the current frame and
 /// layer, the selection, and the gesture in progress.
@@ -15,7 +15,6 @@ pub struct Document {
     session: Session,
     frame: u16,
     layer: Option<LayerId>,
-    selection: Option<Rect>,
     modifiers: Modifiers,
     gesture: Option<Gesture>,
 }
@@ -43,7 +42,6 @@ impl Document {
             session: Session::new(project),
             frame: 0,
             layer,
-            selection: None,
             modifiers: Modifiers::default(),
             gesture: None,
         }
@@ -70,8 +68,14 @@ impl Document {
         self.layer
     }
 
+    /// The bounds of the shown selection.
     pub fn selection(&self) -> Option<Rect> {
-        self.selection
+        self.mask().and_then(Mask::bounds)
+    }
+
+    /// The shown selection, which limits painting.
+    pub fn mask(&self) -> Option<&Mask> {
+        self.sprite().selection().active()
     }
 
     pub fn set_frame(&mut self, frame: u16) {
@@ -88,8 +92,60 @@ impl Document {
             .or_else(|| first_layer(self.sprite()));
     }
 
+    /// Selects a rectangle, or deselects. Each change is an undo step.
     pub fn set_selection(&mut self, selection: Option<Rect>) {
-        self.selection = selection;
+        let command = match selection {
+            Some(area) => SelectCommand::Set(Mask::from_rect(area)),
+            None => SelectCommand::Deselect,
+        };
+        self.select(command)
+            .expect("setting or hiding a mask cannot fail");
+    }
+
+    /// Runs a selection command as its own undo step.
+    pub fn select(&mut self, command: SelectCommand) -> Result<Option<Edit>> {
+        self.finish();
+        self.session.select(command)
+    }
+
+    /// Selects the pixels of the current cel within `tolerance` of `color`.
+    pub fn select_by_color(&mut self, color: Rgba, tolerance: u8) -> Result<Option<Edit>> {
+        let Some(layer) = self.layer else {
+            return Ok(None);
+        };
+        self.select(SelectCommand::ByColor {
+            frame: self.frame,
+            layer,
+            color,
+            tolerance,
+        })
+    }
+
+    /// Shows the mask from an MSK file, like LibreSprite's load mask command.
+    pub fn load_mask(&mut self, bytes: &[u8]) -> Result<Option<Edit>> {
+        let mask = pixelee_codecs::msk::decode_msk(bytes)?;
+        self.select(SelectCommand::Set(mask))
+    }
+
+    /// The shown selection as an MSK file, like LibreSprite's save mask command.
+    pub fn save_mask(&self) -> Result<Vec<u8>> {
+        match self.mask() {
+            Some(mask) => pixelee_codecs::msk::encode_msk(mask),
+            None => Err(pixelee_codecs::Error::Invalid(
+                "there is no selection to save",
+            )),
+        }
+    }
+
+    /// Selects the rectangle around the current cel's content.
+    pub fn select_content(&mut self) -> Result<Option<Edit>> {
+        let Some(layer) = self.layer else {
+            return Ok(None);
+        };
+        self.select(SelectCommand::Content {
+            frame: self.frame,
+            layer,
+        })
     }
 
     /// The keys that tools see from now on.
@@ -327,19 +383,29 @@ impl Document {
         self.session.set_frame_duration(self.frame, duration)
     }
 
-    /// The current frame as shown, cropped to the selection.
+    /// The current frame as shown, cropped to the selection. Pixels outside
+    /// the selection are transparent.
     pub fn copy(&self) -> Result<Image> {
         let image = self.sprite().render(self.frame, None, false)?;
-        Ok(match self.selection {
-            Some(area) => image.crop(area, 0)?,
-            None => image,
-        })
+        let Some(mask) = self.mask() else {
+            return Ok(image);
+        };
+        let area = mask.bounds().expect("a shown mask has pixels");
+        let mut image = image.crop(area, 0)?;
+        for v in 0..image.height() {
+            for u in 0..image.width() {
+                if !mask.contains(area.x + i32::from(u), area.y + i32::from(v)) {
+                    image.set_pixel(u, v, &[0; 4]);
+                }
+            }
+        }
+        Ok(image)
     }
 
     /// Pastes `image` on a new layer at the selection's corner and selects that layer.
     pub fn paste(&mut self, image: Image) -> Result<Edit> {
         self.finish();
-        let (x, y) = self.selection.map_or((0, 0), |area| (area.x, area.y));
+        let (x, y) = self.selection().map_or((0, 0), |area| (area.x, area.y));
         let (layer, edit) = self.session.paste(self.frame, image, x, y)?;
         self.layer = Some(layer);
         Ok(edit)
@@ -372,8 +438,8 @@ impl Document {
         for command in commands {
             match command {
                 Command::Paint { mut points, color } => {
-                    if let Some(area) = self.selection {
-                        points.retain(|&point| contains(area, point));
+                    if let Some(mask) = self.mask() {
+                        points.retain(|&(x, y)| mask.contains(x.into(), y.into()));
                     }
                     let edit = self.session.paint(
                         self.frame,
@@ -391,7 +457,10 @@ impl Document {
                     let edit = self.session.restore(self.frame, layer, &points)?;
                     feedback.edits.extend(edit);
                 }
-                Command::Select(selection) => self.selection = selection,
+                Command::Select(mask) => {
+                    let edit = self.session.select(SelectCommand::Set(mask))?;
+                    feedback.edits.extend(edit);
+                }
                 Command::Pick(color) => feedback.picked = Some(color),
             }
         }
@@ -404,7 +473,6 @@ impl Document {
         if self.layer.and_then(|id| sprite.layer(id)).is_none() {
             self.layer = first_layer(sprite);
         }
-        self.selection = None;
     }
 }
 
@@ -425,7 +493,7 @@ fn first_layer(sprite: &Sprite) -> Option<LayerId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::{Brush, Picker, RectangleSelect};
+    use crate::tools::{Brush, Marquee, Picker};
     use crate::{Region, rect_between};
     use pixelee_core::Depth;
 
@@ -468,12 +536,15 @@ mod tests {
     #[test]
     fn painting_stays_inside_the_selection() {
         let mut document = document();
-        let mut select = RectangleSelect::default();
+        let mut select = Marquee::rectangle();
         document.press(&mut select, (2, 2), RED).unwrap();
         document.drag(&mut select, (3, 3), RED).unwrap();
         document.release(&mut select, RED).unwrap();
         assert_eq!(document.selection(), Some(rect_between((2, 2), (3, 3))));
-        assert!(document.undo().is_none());
+        assert!(
+            !document.session().dirty(),
+            "selecting does not change the file"
+        );
 
         let mut pencil = Brush::pencil();
         document.press(&mut pencil, (0, 2), RED).unwrap();

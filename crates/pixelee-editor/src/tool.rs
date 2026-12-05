@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use crate::Point;
-use pixelee_core::{Image, LayerId, Rect, Rgba, Sprite};
+use pixelee_core::{Image, LayerId, Mask, Rgba, Sprite};
 
 /// What a tool can read while it handles input.
 pub struct ToolContext<'a> {
@@ -23,6 +23,11 @@ pub struct Modifiers {
     pub square_aspect: bool,
     /// Draws from the press point as the center (Ctrl).
     pub from_center: bool,
+    /// Adds to the selection instead of the selection tool's mode (Shift).
+    pub add_selection: bool,
+    /// Subtracts from the selection (Shift+Alt, or the secondary button).
+    /// This wins over `add_selection`.
+    pub subtract_selection: bool,
 }
 
 /// A change that a tool asks the document to make.
@@ -33,8 +38,8 @@ pub enum Command {
     /// Puts canvas points of the current cel back to how they were when the
     /// gesture began, so a tool can redraw its preview.
     Restore(Vec<Point>),
-    /// Replaces the selection.
-    Select(Option<Rect>),
+    /// Shows `mask` as the selection.
+    Select(Mask),
     /// Reports a color for the frontend to make current.
     Pick(Rgba),
 }

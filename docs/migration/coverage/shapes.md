@@ -33,7 +33,8 @@ No LibreSprite binary is available for this task. Expected pixels were worked by
 | Tolerance | Each channel is compared with the pressed pixel, not with neighbours. Transparent RGBA and grayscale pixels match each other. Indexed pixels compare indices. | `rgba_pixels_compare_each_channel_and_treat_transparency_as_equal`, `grayscale_and_indexed_pixels_compare_their_values`, `tolerance_compares_with_the_pressed_pixel`, `indexed_fills_compare_palette_indices` | Covered |
 | Outside | A start outside the canvas fills nothing. | `starts_outside_the_area_fill_nothing` | Covered |
 | Reference | The active layer counts pixels outside its cel as transparent. All layers compares the composited frame. | `pixels_outside_the_cel_count_as_transparent`, `all_layers_compares_the_composited_frame` | Covered |
-| Tool | Defaults (tolerance 0, contiguous, active layer), ID, key, one undo step, and the selection limits the painted pixels. | `the_defaults_match_libresprite`, `a_contiguous_fill_stops_at_other_colors`, `the_selection_limits_the_fill` | Covered |
+| Tool | Defaults (tolerance 0, contiguous, active layer), ID, key and one undo step. | `the_defaults_match_libresprite`, `a_contiguous_fill_stops_at_other_colors` | Covered |
+| Selection | The fill stops at the selection edge, and a press outside the selection fills nothing ([E05](../tasks/E05.md)). | `the_fill_stops_at_the_selection_edge`, `selected_parts_joined_outside_the_selection_fill_separately` | Covered |
 
 ## Spray and contour
 
@@ -72,6 +73,5 @@ The curve gesture follows `FourPointsController` and the polygon gesture follows
 - **Moving the origin.** LibreSprite moves a shape's start point while Space is held. The port has no such modifier yet.
 - **Grid snapping and pressure.** Shapes do not snap to the grid, and pen pressure is ignored.
 - **All layers on indexed sprites.** LibreSprite renders the frame in indexed form and compares indices. The port compares the RGBA composite.
-- **Selection in flood fill.** LibreSprite stops the fill at the selection edge. The port fills the whole area and the document paints only selected pixels, so two selected parts joined only through unselected pixels are both filled. Tools need the selection in `ToolContext` for this ([E05](../tasks/E05.md)).
 - **Contour with pixel-perfect.** LibreSprite's pixel-perfect contour appends the whole path again on release. The port draws regular lines instead.
 - **Inks.** All tools paint with the simple ink until [E02](../tasks/E02.md).

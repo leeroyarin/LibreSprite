@@ -3,7 +3,7 @@
 use super::brush::{Area, paint};
 use crate::{Command, Point, Tool, ToolContext};
 use pixelee_core::floodfill::{flood_fill, pixels_match};
-use pixelee_core::{Depth, Image, Sprite};
+use pixelee_core::{Depth, Image, Mask, Sprite};
 
 /// Which pixels the paint bucket compares.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -115,6 +115,35 @@ fn source<'a>(context: &ToolContext<'a>, reference: FillReference) -> Option<Sou
     }
 }
 
+/// Calls `hline` for the runs of pixels that match the pressed one, like
+/// LibreSprite's flood fill point shape. Pixels outside `mask` do not match.
+pub(crate) fn flood(
+    context: &ToolContext,
+    at: Point,
+    (tolerance, contiguous, reference): (u8, bool, FillReference),
+    mask: Option<&Mask>,
+    hline: impl FnMut(i32, i32, i32),
+) {
+    let sprite = context.sprite;
+    let Some(source) = source(context, reference) else {
+        return;
+    };
+    let depth = source.depth(sprite);
+    let start = (i32::from(at.0), i32::from(at.1));
+    let seed = source.pixel(start.0, start.1).to_vec();
+    flood_fill(
+        sprite.width,
+        sprite.height,
+        start,
+        contiguous,
+        |x, y| {
+            mask.is_none_or(|mask| mask.contains(x, y))
+                && pixels_match(depth, source.pixel(x, y), &seed, tolerance)
+        },
+        hline,
+    );
+}
+
 impl Tool for PaintBucket {
     fn id(&self) -> &'static str {
         "paint_bucket"
@@ -133,30 +162,21 @@ impl Tool for PaintBucket {
     }
 
     fn press(&mut self, context: &ToolContext, at: Point) -> Vec<Command> {
-        let sprite = context.sprite;
-        let Some(source) = source(context, self.reference) else {
-            return Vec::new();
-        };
         let Some(mut area) = Area::new(
-            sprite,
+            context.sprite,
             0,
             0,
-            i32::from(sprite.width) - 1,
-            i32::from(sprite.height) - 1,
+            i32::from(context.sprite.width) - 1,
+            i32::from(context.sprite.height) - 1,
         ) else {
             return Vec::new();
         };
-        let depth = source.depth(sprite);
-        let start = (i32::from(at.0), i32::from(at.1));
-        let seed = source.pixel(start.0, start.1).to_vec();
-        flood_fill(
-            sprite.width,
-            sprite.height,
-            start,
-            self.contiguous,
-            |x, y| pixels_match(depth, source.pixel(x, y), &seed, self.tolerance),
-            |x1, y, x2| area.hline(x1, y, x2),
-        );
+        // Like LibreSprite, the fill does not cross the selection edge.
+        let mask = context.sprite.selection().active();
+        let settings = (self.tolerance, self.contiguous, self.reference);
+        flood(context, at, settings, mask, |x1, y, x2| {
+            area.hline(x1, y, x2)
+        });
         paint(area.points(), context.color)
     }
 

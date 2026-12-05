@@ -15,11 +15,6 @@ pub fn rect_between(from: Point, to: Point) -> Rect {
     }
 }
 
-pub(crate) fn contains(area: Rect, (x, y): Point) -> bool {
-    (area.x..area.x + i32::from(area.w)).contains(&i32::from(x))
-        && (area.y..area.y + i32::from(area.h)).contains(&i32::from(y))
-}
-
 /// The pixels of a Bresenham line, both ends included.
 pub fn line(from: Point, to: Point) -> Vec<Point> {
     let (mut x, mut y) = (i32::from(from.0), i32::from(from.1));
@@ -73,7 +68,5 @@ mod tests {
                 h: 4
             }
         );
-        assert!(contains(area, (5, 4)));
-        assert!(!contains(area, (6, 4)));
     }
 }

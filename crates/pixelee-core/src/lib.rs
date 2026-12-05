@@ -6,12 +6,14 @@ mod blend;
 pub mod brush;
 pub mod floodfill;
 mod image;
+pub mod mask;
 mod model;
 mod render;
 mod tile;
 
 pub use brush::{Brush, BrushType, Freehand, FreehandAlgorithm};
 pub use image::{Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Rect, Rgba};
+pub use mask::{Mask, Modification, Selection, SelectionMode};
 pub use model::{
     BlendMode, Cel, CelData, Frame, Layer, LayerFlag, LayerFlags, LayerId, PaletteEntry, Tag,
     TagDirection,
@@ -52,6 +54,7 @@ pub struct Sprite {
     frames: Vec<Frame>,
     pub palettes: BTreeMap<u16, Vec<PaletteEntry>>,
     tags: Vec<Tag>,
+    selection: Selection,
 }
 
 impl Sprite {
@@ -79,7 +82,17 @@ impl Sprite {
             frames: Vec::new(),
             palettes: BTreeMap::new(),
             tags: Vec::new(),
+            selection: Selection::default(),
         })
+    }
+
+    /// The selection, which undo and redo restore with the pixels.
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    pub fn set_selection(&mut self, selection: Selection) {
+        self.selection = selection;
     }
 
     pub fn from_image(image: Image) -> Result<Self> {
@@ -523,18 +536,10 @@ impl Sprite {
         self.add_layer(Layer::image(format!("Layer {}", self.layers.len() + 1)), 0)
     }
 
-    pub fn paint(
-        &mut self,
-        frame: u16,
-        layer: LayerId,
-        points: &[(u16, u16)],
-        color: Rgba,
-    ) -> Result<bool> {
-        let layer_info = self.layer(layer).ok_or(Error::Invalid("missing layer"))?;
-        if layer_info.is_group() || !layer_info.editable() {
-            return Err(Error::Invalid("choose an editable image layer"));
-        }
-        let native = match self.depth {
+    /// `color` in the sprite's pixel format. Indexed sprites use the closest
+    /// opaque palette entry of `frame`, or the transparent index.
+    pub fn native_color(&self, frame: u16, color: Rgba) -> Result<Vec<u8>> {
+        Ok(match self.depth {
             Depth::Rgba => color.to_vec(),
             Depth::Grayscale => {
                 let [r, g, b, a] = color;
@@ -565,7 +570,21 @@ impl Sprite {
                     ))?;
                 vec![entry.0 as u8]
             }
-        };
+        })
+    }
+
+    pub fn paint(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        points: &[(u16, u16)],
+        color: Rgba,
+    ) -> Result<bool> {
+        let layer_info = self.layer(layer).ok_or(Error::Invalid("missing layer"))?;
+        if layer_info.is_group() || !layer_info.editable() {
+            return Err(Error::Invalid("choose an editable image layer"));
+        }
+        let native = self.native_color(frame, color)?;
         let Some(current) = self.frames.get(usize::from(frame)) else {
             return Err(Error::Invalid("missing frame"));
         };

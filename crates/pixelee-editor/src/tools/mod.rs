@@ -11,7 +11,7 @@ mod shapes;
 pub use brush::Brush;
 pub use fill::{FillReference, PaintBucket};
 pub use picker::{Picker, sample};
-pub use select::RectangleSelect;
+pub use select::{Lasso, MagicWand, Marquee, PolygonalLasso};
 pub use shapes::{Contour, Curve, Polygon, ShapeTool, Spray};
 
 use crate::Tool;
@@ -22,7 +22,11 @@ pub fn all() -> Vec<Box<dyn Tool>> {
         Box::new(Brush::pencil()),
         Box::new(Brush::eraser()),
         Box::new(Picker),
-        Box::new(RectangleSelect::default()),
+        Box::new(Marquee::rectangle()),
+        Box::new(Marquee::ellipse()),
+        Box::new(Lasso::default()),
+        Box::new(PolygonalLasso::default()),
+        Box::new(MagicWand::default()),
         Box::new(PaintBucket::default()),
         Box::new(Spray::default()),
         Box::new(Contour::default()),

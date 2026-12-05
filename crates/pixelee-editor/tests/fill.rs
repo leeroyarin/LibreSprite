@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use pixelee_codecs::Project;
-use pixelee_core::{Cel, Depth, Image, Rgba, Sprite};
+use pixelee_core::{Cel, Depth, Image, Mask, Rgba, Sprite};
+use pixelee_editor::commands::select::SelectCommand;
 use pixelee_editor::tools::{Brush, FillReference, PaintBucket};
 use pixelee_editor::{Document, Tool, rect_between};
 
@@ -134,11 +135,27 @@ fn all_layers_compares_the_composited_frame() {
 }
 
 #[test]
-fn the_selection_limits_the_fill() {
+fn the_fill_stops_at_the_selection_edge() {
     let mut document = document(4, 2);
     document.set_selection(Some(rect_between((1, 0), (2, 1))));
+    // As in LibreSprite, a press outside the selection fills nothing.
     click(&mut document, &mut PaintBucket::default(), (0, 0), BLUE);
+    assert_eq!(pixels(&document), ["....", "...."]);
+    click(&mut document, &mut PaintBucket::default(), (2, 1), BLUE);
     assert_eq!(pixels(&document), [".bb.", ".bb."]);
+}
+
+#[test]
+fn selected_parts_joined_outside_the_selection_fill_separately() {
+    let mut document = document(5, 2);
+    // Two selected columns, joined only through unselected pixels.
+    let left = Mask::from_rect(rect_between((0, 0), (0, 1)));
+    let right = Mask::from_rect(rect_between((4, 0), (4, 1)));
+    document
+        .select(SelectCommand::Set(left.union(&right)))
+        .unwrap();
+    click(&mut document, &mut PaintBucket::default(), (0, 0), BLUE);
+    assert_eq!(pixels(&document), ["b....", "b...."]);
 }
 
 #[test]

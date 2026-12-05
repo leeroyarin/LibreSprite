@@ -4,6 +4,7 @@
 
 pub mod ase;
 mod flic;
+pub mod msk;
 mod pcx;
 pub mod pixly;
 pub mod png_codec;

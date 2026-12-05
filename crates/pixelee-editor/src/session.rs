@@ -339,6 +339,23 @@ impl Session {
         &mut self,
         edit: impl FnOnce(&mut Sprite) -> Result<Option<Region>>,
     ) -> Result<Option<Edit>> {
+        self.apply_edit(edit, true)
+    }
+
+    /// Runs one selection edit. Like LibreSprite's selection commands, it is
+    /// an undo step but does not mark the document as changed.
+    pub(crate) fn apply_selection(
+        &mut self,
+        edit: impl FnOnce(&mut Sprite) -> Result<Option<Region>>,
+    ) -> Result<Option<Edit>> {
+        self.apply_edit(edit, false)
+    }
+
+    fn apply_edit(
+        &mut self,
+        edit: impl FnOnce(&mut Sprite) -> Result<Option<Region>>,
+        modifies: bool,
+    ) -> Result<Option<Edit>> {
         let before = self.gesture.is_none().then(|| self.history.sprite.clone());
         let region = match edit(&mut self.history.sprite) {
             Ok(Some(region)) => region,
@@ -352,7 +369,9 @@ impl Session {
         };
         let prior_state = self.state_revision;
         let change = self.advance(region);
-        self.state_revision = change.revision;
+        if modifies {
+            self.state_revision = change.revision;
+        }
         match (before, &mut self.gesture) {
             (Some(before), _) => self.record(before, prior_state, region),
             (None, Some(gesture)) => {

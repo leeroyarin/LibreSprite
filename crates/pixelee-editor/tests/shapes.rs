@@ -265,6 +265,7 @@ fn square_aspect_snaps_lines_by_angle() {
         document.set_modifiers(Modifiers {
             square_aspect: true,
             from_center: false,
+            ..Modifiers::default()
         });
         drag(&mut document, &mut ShapeTool::line(), from, &[to]);
         painted(&document)
@@ -291,6 +292,7 @@ fn rectangles_follow_the_square_and_center_modifiers() {
     document.set_modifiers(Modifiers {
         square_aspect: false,
         from_center: true,
+        ..Modifiers::default()
     });
     drag(
         &mut document,
@@ -308,6 +310,7 @@ fn rectangles_follow_the_square_and_center_modifiers() {
     document.set_modifiers(Modifiers {
         square_aspect: true,
         from_center: true,
+        ..Modifiers::default()
     });
     drag(
         &mut document,
@@ -327,6 +330,7 @@ fn rectangles_follow_the_square_and_center_modifiers() {
     document.set_modifiers(Modifiers {
         square_aspect: true,
         from_center: false,
+        ..Modifiers::default()
     });
     drag(
         &mut document,

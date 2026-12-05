@@ -6,14 +6,14 @@ use pixelee_core::brush::{curve, ellipse, ellipse_fill, line, polygon, rectangle
 use pixelee_core::{Brush as Shape, Freehand, FreehandAlgorithm};
 use std::f64::consts::PI;
 
-fn at(point: Point) -> (i32, i32) {
+pub(crate) fn at(point: Point) -> (i32, i32) {
     (i32::from(point.0), i32::from(point.1))
 }
 
 /// Brush centers that join `points` with lines and close the outline, like
 /// LibreSprite's filled line intertwiner. With `fill` and at least three
 /// points, the interior is filled with the polygon rule.
-fn lines(points: &[(i32, i32)], fill: bool) -> Vec<(i32, i32)> {
+pub(crate) fn lines(points: &[(i32, i32)], fill: bool) -> Vec<(i32, i32)> {
     let mut centers = Vec::new();
     let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
         return centers;
@@ -363,38 +363,8 @@ impl ShapeTool {
         self.preview_filled = preview_filled;
     }
 
-    /// Moves the second point to `(x, y)` and applies the modifiers, like
-    /// LibreSprite's two-point controller.
-    fn movement(&mut self, (x, y): (i32, i32), modifiers: Modifiers) {
-        let first = self.first;
-        let mut end = (x, y);
-        if modifiers.square_aspect {
-            let (dx, dy) = (x - first.0, y - first.1);
-            let (sx, sy) = (sign(dx), sign(dy));
-            let min = dx.abs().min(dy.abs());
-            let max = dx.abs().max(dy.abs());
-            end = if self.outline == Outline::Line {
-                let angle = (f64::from(-dy) / f64::from(dx)).atan().to_degrees().abs();
-                if angle < 18.0 {
-                    (x, first.1)
-                } else if angle < 36.0 {
-                    (first.0 + sx * max, first.1 + sy * max / 2)
-                } else if angle < 54.0 {
-                    (first.0 + sx * min, first.1 + sy * min)
-                } else if angle < 72.0 {
-                    (first.0 + sx * max / 2, first.1 + sy * max)
-                } else {
-                    (first.0, y)
-                }
-            } else {
-                (first.0 + sx * min, first.1 + sy * min)
-            };
-        }
-        self.stroke = [first, end];
-        if modifiers.from_center {
-            let (rx, ry) = (end.0 - first.0, end.1 - first.1);
-            self.stroke = [(first.0 - rx, first.1 - ry), (first.0 + rx, first.1 + ry)];
-        }
+    fn movement(&mut self, point: (i32, i32), modifiers: Modifiers) {
+        self.stroke = two_points(self.first, point, modifiers, self.outline == Outline::Line);
     }
 
     /// The brush centers for the current stroke, outlined or filled.
@@ -424,6 +394,45 @@ impl ShapeTool {
         let centers = self.centers(fill);
         self.preview.redraw(context, &self.shape, &centers)
     }
+}
+
+/// The two corners of a shape from the press point `first` to `(x, y)`,
+/// with the modifiers applied like LibreSprite's two-point controller. Lines
+/// snap by angle; other shapes keep a square aspect.
+pub(crate) fn two_points(
+    first: (i32, i32),
+    (x, y): (i32, i32),
+    modifiers: Modifiers,
+    snap_by_angle: bool,
+) -> [(i32, i32); 2] {
+    let mut end = (x, y);
+    if modifiers.square_aspect {
+        let (dx, dy) = (x - first.0, y - first.1);
+        let (sx, sy) = (sign(dx), sign(dy));
+        let min = dx.abs().min(dy.abs());
+        let max = dx.abs().max(dy.abs());
+        end = if snap_by_angle {
+            let angle = (f64::from(-dy) / f64::from(dx)).atan().to_degrees().abs();
+            if angle < 18.0 {
+                (x, first.1)
+            } else if angle < 36.0 {
+                (first.0 + sx * max, first.1 + sy * max / 2)
+            } else if angle < 54.0 {
+                (first.0 + sx * min, first.1 + sy * min)
+            } else if angle < 72.0 {
+                (first.0 + sx * max / 2, first.1 + sy * max)
+            } else {
+                (first.0, y)
+            }
+        } else {
+            (first.0 + sx * min, first.1 + sy * min)
+        };
+    }
+    if modifiers.from_center {
+        let (rx, ry) = (end.0 - first.0, end.1 - first.1);
+        return [(first.0 - rx, first.1 - ry), (first.0 + rx, first.1 + ry)];
+    }
+    [first, end]
 }
 
 /// LibreSprite's `SGN`, which counts zero as positive.
