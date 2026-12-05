@@ -4,7 +4,7 @@
 # A note older than the stall limit gets a STALLED entry and no deadline update,
 # so peers see the missed deadline and the normal takeover rules apply.
 param(
-    [Parameter(Mandatory)][ValidatePattern('^A[123]$')][string]$Lane,
+    [Parameter(Mandatory)][ValidatePattern('^A[1-4]$')][string]$Lane,
     [Parameter(Mandatory)][string]$Session,
     [Parameter(Mandatory)][ValidatePattern('^[A-Z]\d\d$')][string]$Task,
     [Parameter(Mandatory)][string]$ClaimId,
@@ -17,6 +17,7 @@ $log = Join-Path $migration "status\$Lane.md"
 $note = Join-Path $migration "status\.$Lane-progress"
 $record = Join-Path $migration "tasks\$Task.md"
 $utf8 = New-Object System.Text.UTF8Encoding $false
+$who = if ($Session -like "$Lane-*") { $Session } else { "$Lane-$Session" }
 Push-Location $migration
 try { $gitDir = git rev-parse --path-format=absolute --git-common-dir } finally { Pop-Location }
 if ($LASTEXITCODE -ne 0) { throw 'Run this from the migration repository.' }
@@ -37,7 +38,7 @@ function Get-Field([string]$text, [string]$name) {
 }
 
 function Add-Entry([string]$event, [string]$message) {
-    $line = '{0} | {1}-{2} | {3} | {4}-{5} | claim {6} | {7}' -f (Format-Time (Get-Date)), $Lane, $Session, $Task, $event, [guid]::NewGuid(), $ClaimId, ($message -replace '\|', '/')
+    $line = '{0} | {1} | {2} | {3}-{4} | claim {5} | {6}' -f (Format-Time (Get-Date)), $who, $Task, $event, [guid]::NewGuid(), $ClaimId, ($message -replace '\|', '/')
     [IO.File]::AppendAllText($log, $line + "`n", $utf8)
 }
 

@@ -32,7 +32,7 @@ See the [Rust migration handoff](HANDOFF.md) for the plan, implementation status
 
 ## Code discovery
 
-Graphify's Codex skill is included in `.codex/skills/graphify`. Install the CLI with `uv tool install graphifyy`, then run `graphify extract . --code-only` and `graphify cluster-only .` to build the local code map. Use `graphify query "<question>"` for code discovery and `graphify update .` after code changes. Generated files in `graphify-out/` are ignored by Git; this code-only setup needs no API key.
+Graphify's Codex skill is included in `.codex/skills/graphify`. Install the CLI with `uv tool install graphifyy`, then run `graphify extract . --code-only` and `graphify cluster-only . --no-label --no-viz` to build the local code map. Run `graphify hook install` once to update the map after each commit, branch switch, merge and rebase. `.graphifyignore` leaves vendored `third_party/` code out of the map. Use `graphify query "<question>"` for code discovery and `graphify update .` after code changes. Generated files in `graphify-out/` are ignored by Git; this code-only setup needs no API key.
 
 ## History
 LibreSprite originated as a fork of [Aseprite](https://www.aseprite.org), developed by [David Capello](https://github.com/dacap). Aseprite used to be distributed under the GNU General Public License version 2, but was moved to a proprietary license on [August 26th, 2016](https://github.com/aseprite/aseprite/commit/5ecc356a41c8e29977f8608d8826489d24f5fa6c).

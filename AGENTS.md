@@ -20,8 +20,9 @@
 
 ## Multi-agent migration
 
-- Three agents (A1, A2, A3) share this checkout. Before any migration work, read [MIGRATION.md](MIGRATION.md) and follow its protocol for identity, claiming tasks, heartbeats, requests, takeover, worktrees, and carryover.
+- Four agents share this checkout: A1, A2 and A3 implement, and A4 tests and verifies. Before any migration work, read [MIGRATION.md](MIGRATION.md) and follow its protocol for identity, claiming tasks, heartbeats, requests, takeover, worktrees, and carryover.
 - Take work only from the task board in MIGRATION.md, and change only the paths of the task you hold.
+- Find code with graphify as described in MIGRATION.md under "Tools and code discovery", for both the C++ reference and the Rust crates. Run `graphify update .` after code changes.
 - Write status reports only to your own log in `docs/migration/status/`, and read the other agents' logs at every heartbeat.
 
 ## graphify

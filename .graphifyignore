@@ -1,0 +1,2 @@
+# Vendored libraries are not migrated; keep them out of code discovery.
+third_party/

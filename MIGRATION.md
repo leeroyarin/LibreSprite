@@ -1,6 +1,6 @@
 # Pixelee Studio migration plan and coordination
 
-Three agents migrate LibreSprite from C++ to Rust in one shared checkout on the current `work` branch. The [task board](#7-task-board) assigns work and links the independent records agents claim and update.
+Four agents migrate LibreSprite from C++ to Rust in one shared checkout on the current `work` branch. Three implement, and one (A4) tests and verifies. The [task board](#7-task-board) assigns work and links the independent records agents claim and update. The migration also imports the features of your own aseprite2 fork and the upstream Aseprite features LibreSprite lacks, under the [import rules](#import-rules).
 
 Follow [RULES.md](RULES.md) and the [HANDOFF.md work order](HANDOFF.md#work-order). Use LibreSprite C++ as the compatibility reference through cutover.
 
@@ -13,15 +13,38 @@ Each agent has a home lane. Lanes set who starts what and who to ask, but any ag
 | A1 | Engine | `pixelee-core`, `pixelee-editor`, the session edit API, undo, pixel storage, tools logic, editor commands, filters | [F01](docs/migration/tasks/F01.md) |
 | A2 | Formats and automation | `pixelee-codecs`, `pixelee-scripting`, CLI batch, sprite sheets, LibreSprite reference fixtures | [A06](docs/migration/tasks/A06.md) |
 | A3 | Frontends and infrastructure | `pixelee-ui`, desktop, browser, and Android frontends, rendering speed, CI, benchmarks, licensing, packaging | [F10](docs/migration/tasks/F10.md), then [F06](docs/migration/tasks/F06.md) |
+| A4 | Testing and verification | Tests for every feature, option and branch; the [test strategy and coverage matrix](docs/migration/testing.md); verification of finished tasks. Never claims implementation tasks. | [T01](docs/migration/tasks/T01.md) |
 
-Use the lane assigned at launch. If you have no assigned lane, check the three logs and active task owners under the shared lock and claim an unused lane. Start your log with an `ID` entry and a unique session ID. Use that ID with the lane on all claims. A1 backs up A3, A2 backs up A1, and A3 backs up A2. A3 coordinates integration. The backup takes over coordination when the same handoff checks are met.
+Use the lane assigned at launch. If you have no assigned lane, check the four logs and active task owners under the shared lock and claim an unused lane. Start your log with an `ID` entry and a unique session ID. Use that ID with the lane on all claims. A1 backs up A3, A2 backs up A1, A3 backs up A2, and A3 also backs up A4. A3 coordinates integration. The backup takes over coordination when the same handoff checks are met.
+
+### The test lane (A4)
+
+A4 makes sure every piece works, so the implementing lanes can move fast without regressions.
+
+- **What A4 claims.** A4 claims only testing tasks: the T tasks and the test ports S16 and H04. It never claims an implementation task, and it does not fix product code. It sends the failing test to the owner instead.
+- **What A4 writes.** New test files under `crates/<crate>/tests/`, the matrices under `docs/migration/coverage/`, and [testing.md](docs/migration/testing.md). Tests inside a source file's `#[cfg(test)]` module belong to that file's owner; A4 sends them the cases. Reference fixtures under `tests/fixtures/reference/` stay with A06.
+- **Coverage.** Each feature's options and branches get a matrix row naming a passing test. Use the tools and targets in [testing.md](docs/migration/testing.md#coverage-measurement).
+- **Test first.** For a feature still to be built, A4 writes its acceptance rows from the inventory before the implementing task starts. The implementer turns those rows into passing tests.
+- **Verification.** When any task becomes `Done`, A4 reruns its checks and compares its options and branches with its tests, as described in [testing.md](docs/migration/testing.md#verifying-finished-tasks). It logs `VERIFIED-<GUID>`, or sends `REQUEST-<GUID>` with the failing case. A failing acceptance check returns the task to `Assistance required`.
+- **Priority.** Answer verification first, then the suite for code that changed most recently, then matrices for upcoming work.
+
+### Tools and code discovery
+
+All three agents share one Rust toolchain and one code graph.
+
+- **Install.** Rustup installs the Rust version pinned in `rust-toolchain.toml`. Install graphify with `uv tool install graphifyy` or `pip install graphifyy`, and check it with `graphify --version`. On a new machine, also run `graphify hook install` once in the shared checkout.
+- **Build the graph once.** The graph lives in `graphify-out/`, which Git ignores and all agents share. `.graphifyignore` leaves out the vendored `third_party/` libraries. If `graphify-out/graph.json` is missing, build it with `graphify extract . --code-only` and then `graphify cluster-only . --no-label --no-viz`. This takes about two minutes, needs no API key, and indexes both the LibreSprite C++ reference and the Rust crates.
+- **Search the graph first.** Before the first grep or source read in a task, ask the graph. Use `graphify query "<question>"` for a topic, `graphify explain "<symbol>"` for one symbol and its neighbors, and `graphify path "<A>" "<B>"` for how two pieces connect. Find both the C++ behavior a task ports, for example `graphify query "how LibreSprite fills an area with the paint bucket"`, and the Rust code it changes. Then read only the lines the graph points to. Use grep for exact text, or for code the graph has not indexed yet. When a result says it was truncated, rerun it with the `--budget` value it suggests, or narrow the question. Read `graphify-out/GRAPH_REPORT.md` only for broad orientation.
+- **Keep it current.** The Git hooks update the graph in the background after every commit, branch switch, merge and rebase. After you change code, also run `graphify update .`, which takes about ten seconds, so peers query your current code. Graphify serializes its own rebuilds, so this needs no migration lock. If it refuses because you deleted code and the graph shrank, rerun it with `--force`.
 
 ## 2. Shared files and claims
 
 | File | Use |
 | --- | --- |
 | `docs/migration/tasks/<task>.md` | Source of truth for status, owner, claim ID, write paths, heartbeat, and checkpoint. |
-| [A1 log](docs/migration/status/A1.md), [A2 log](docs/migration/status/A2.md), [A3 log](docs/migration/status/A3.md) | Each agent appends progress and requests to its own log. Read the other logs for addressed requests. |
+| [A1 log](docs/migration/status/A1.md), [A2 log](docs/migration/status/A2.md), [A3 log](docs/migration/status/A3.md), [A4 log](docs/migration/status/A4.md) | Each agent appends progress and requests to its own log. Read the other logs for addressed requests. |
+| [Test strategy](docs/migration/testing.md) and [coverage matrices](docs/migration/coverage/) | How every feature, option and branch is tested, and which tests cover it. A4 maintains them. |
+| [Your aseprite2 features](docs/migration/import-own.md) and [upstream Aseprite features](docs/migration/import-upstream.md) | Behaviour specifications for the import tasks. |
 | [Carryover folder](docs/migration/carryover/README.md) | Optional recoverable artifacts named in the task checkpoint. |
 | [HANDOFF.md](HANDOFF.md) | Architecture status and verified results. Update it with the change when implementation status, a known gap, or verification changes. |
 
@@ -64,7 +87,7 @@ You still write every other entry yourself: `CLAIM`, `REQUEST`, `ACK`, `MISSED-H
 ## 4. One shared checkout
 
 - Verify the checkout, branch, `HEAD`, index and working changes at startup and before shared Git operations. Stay within the paths you claimed. Ask the owner for a specific change or an acknowledged scope transfer. Use task-specific Cargo target and fixture output locations.
-- A3 serializes changes to root and crate manifests, `Cargo.lock`, shared CI, `HANDOFF.md`, generated graph output and the Git index. Reserve shared module declarations with their owners. Review the staged diff before committing. Commit only the intended paths or hunks, preserving unrelated staged work. Avoid broad staging, checkout, reset, stash and workspace-wide format writes in the shared checkout. If Git holds its own lock, wait and inspect the owning operation.
+- A3 serializes changes to root and crate manifests, `Cargo.lock`, shared CI, `HANDOFF.md` and the Git index. Reserve shared module declarations with their owners. Review the staged diff before committing. Commit only the intended paths or hunks, preserving unrelated staged work. Avoid broad staging, checkout, reset, stash and workspace-wide format writes in the shared checkout. If Git holds its own lock, wait and inspect the owning operation.
 - Before each short source or status write, acquire the shared lock, confirm your current claim and active paths, and keep the lock through the write. Register the exact scope and handle of any longer shared writer before launching it. Heartbeat while it runs. A takeover clears its scope after confirming the writer has stopped. Use bounded calls for Git and graph updates as well.
 
 Run this wrapper in PowerShell from the shared checkout. The common Git directory gives every agent the same lock, including agents using an exception worktree. If it is busy, retry the short operation after the current writer finishes. The operating system releases the handle when the process exits.
@@ -167,6 +190,126 @@ Prefer ready tasks in your lane. When none are ready, answer requests, plan a te
 | [U16](docs/migration/tasks/U16.md) | Resolve layout and overlay command parity | A3 | U02, U03, U07 |
 | [U14](docs/migration/tasks/U14.md) | Verify Rust cutover and preserve the C++ fallback | A3 | All other tasks |
 
+The tables below add the test lane and the imported features. The implementing lanes take import tasks after their prerequisites are `Done`, in the same order as the gates below. Most import tasks need the shared edit path, stable layer IDs and the new UI crate first.
+Testing:
+
+| ID | Task | Lane | Depends |
+| --- | --- | --- | --- |
+| [T01](docs/migration/tasks/T01.md) | Test strategy, coverage tooling and baseline | A4 | — |
+| [T02](docs/migration/tasks/T02.md) | pixelee-core behaviour and property suite | A4 | T01 |
+| [T03](docs/migration/tasks/T03.md) | pixelee-codecs suite | A4 | T01 |
+| [T04](docs/migration/tasks/T04.md) | pixelee-studio session, batch, atlas and CLI suite | A4 | T01 |
+| [T05](docs/migration/tasks/T05.md) | pixelee-scripting suite | A4 | T01 |
+| [T06](docs/migration/tasks/T06.md) | pixelee-editor suite | A4 | T01, F02 |
+| [T07](docs/migration/tasks/T07.md) | UI interaction suite | A4 | T01, U01 |
+| [T08](docs/migration/tasks/T08.md) | Acceptance matrix: Smart Objects and multi-cel editing | A4 | T01 |
+| [T09](docs/migration/tasks/T09.md) | Acceptance matrix: Six Surface and Model Studio | A4 | T01 |
+| [T10](docs/migration/tasks/T10.md) | Acceptance matrix: versions, recorder and UI test server | A4 | T01 |
+| [T11](docs/migration/tasks/T11.md) | Acceptance matrix: upstream features | A4 | T01 |
+
+Your aseprite2 features:
+
+| ID | Task | Lane | Depends |
+| --- | --- | --- | --- |
+| [S01](docs/migration/tasks/S01.md) | Six Surface: face table, axes, layout maths, name matching | A2 | — |
+| [S02](docs/migration/tasks/S02.md) | Six Surface: sampling, Base clip, symmetric fallback, depth decode | A2 | S01 |
+| [S03](docs/migration/tasks/S03.md) | Six Surface: carving, links, depth sculpt, padding, cache | A2 | S02 |
+| [S04](docs/migration/tasks/S04.md) | Six Surface: raymarcher, camera, lighting, styles, normal and depth maps | A2 | S03 |
+| [S05](docs/migration/tasks/S05.md) | Six Surface: cutouts, outline, shades, grid lines, multi-object depth | A2 | S04 |
+| [S06](docs/migration/tasks/S06.md) | Six Surface: setup, Easy variants, single-layer and legacy migration | A1 | S01, P03, P15, F02 |
+| [S07](docs/migration/tasks/S07.md) | Six Surface: Iso bake and OBJ, MTL and PNG export | A2 | S05, S06 |
+| [S08](docs/migration/tasks/S08.md) | Six Surface: objects, groups, metadata, bands, priority | A1 | S06 |
+| [S09](docs/migration/tasks/S09.md) | Six Surface: Keep/Stretch, linked dimensions, block layout, unify | A1 | S08 |
+| [S10](docs/migration/tasks/S10.md) | Six Surface: depth tools, depth ink, generate from Base | A1 | S06, E01 |
+| [S11](docs/migration/tasks/S11.md) | Six Surface: ghost hints and auto-align | A1 | S06, S08 |
+| [S12](docs/migration/tasks/S12.md) | Six Surface: headless actions, state JSON and script bindings | A2 | S07, S09, S10, S11, H01 |
+| [S13](docs/migration/tasks/S13.md) | Six Surface: studio shell and multi-editor layout | A3 | U01, U07 |
+| [S14](docs/migration/tasks/S14.md) | Six Surface: panel headers, column link, grid, symmetry, flip, anim link | A3 | S13 |
+| [S15](docs/migration/tasks/S15.md) | Six Surface: fields pane, preview widget, pop-out, preferences | A3 | S13, S05 |
+| [S16](docs/migration/tasks/S16.md) | Six Surface: UI test port | A4 | S14, S15, H03 |
+| [M01](docs/migration/tasks/M01.md) | Model Studio: GLB loading and validation, textures, skins, animation sampling | A2 | — |
+| [M02](docs/migration/tasks/M02.md) | Model Studio: rasteriser, sRGB, lights, shadows, ground catcher | A2 | M01 |
+| [M03](docs/migration/tasks/M03.md) | Model Studio: shades, outline, fit, turntable, motion keys | A2 | M02 |
+| [M04](docs/migration/tasks/M04.md) | Model Studio: project persistence, scene JSON, configs, undo re-sync | A2 | M01, P03 |
+| [M05](docs/migration/tasks/M05.md) | Model Studio: UI | A3 | M03, M04, S13 |
+| [M06](docs/migration/tasks/M06.md) | Model Studio: bake to a new or active sprite | A1 | M03, M04, F02 |
+| [O01](docs/migration/tasks/O01.md) | Smart Objects: property maps and ASE round trip, flag 0x80 | A2 | F04, P03 |
+| [O02](docs/migration/tasks/O02.md) | Smart Objects: core layer kind and transform maths | A1 | F04 |
+| [O03](docs/migration/tasks/O03.md) | Smart Objects: RotSprite speed and precision changes | A1 | — |
+| [O04](docs/migration/tasks/O04.md) | Smart Objects: mapping, cel sync, frame insert and remove, undo-safe ownership | A1 | O02, F01 |
+| [O05](docs/migration/tasks/O05.md) | Smart Objects: tag-state parser and evaluator | A1 | O04 |
+| [O06](docs/migration/tasks/O06.md) | Smart Objects: source provider, cache, paths, status, reload | A1 | O02, F02 |
+| [O07](docs/migration/tasks/O07.md) | Smart Objects: place and convert | A1 | O06 |
+| [O08](docs/migration/tasks/O08.md) | Smart Objects: lockout and blocked commands | A1 | O02, F02 |
+| [O09](docs/migration/tasks/O09.md) | Smart Objects: rotate, flip and Layer Properties transform edits | A1 | O04, F02 |
+| [O10](docs/migration/tasks/O10.md) | Smart Objects: source file watcher | A3 | O06, U01 |
+| [O11](docs/migration/tasks/O11.md) | Smart Objects: handles and live-preview drag | A3 | O09, O03, C05 |
+| [O12](docs/migration/tasks/O12.md) | Smart Objects: Layer Properties panel and tag-state dialog | A3 | O05, O09, U01 |
+| [O13](docs/migration/tasks/O13.md) | Smart Objects: script API | A2 | O06, O09, F12 |
+| [C01](docs/migration/tasks/C01.md) | Multi-cel: range model, enumeration and linked-cel dedup | A1 | F04 |
+| [C02](docs/migration/tasks/C02.md) | Multi-cel: session range edits (move, cut, fill and stroke) in one undo | A1 | C01, E05, E08 |
+| [C03](docs/migration/tasks/C03.md) | Multi-cel: shift-wrap, flip and rotate over a range | A1 | C01, C02 |
+| [C04](docs/migration/tasks/C04.md) | Multi-cel: move-tool drag state | A1 | C02, E06 |
+| [C05](docs/migration/tasks/C05.md) | Multi-cel: render preview overlay and onion-skin isolation | A3 | F09 |
+| [C06](docs/migration/tasks/C06.md) | Multi-cel: smart-object targets in multi-cel move | A1 | C04, C05, O04 |
+| [C08](docs/migration/tasks/C08.md) | Multi-cel: paint stroke replay across range cels | A1 | C01, E01 |
+| [C09](docs/migration/tasks/C09.md) | Multi-cel: moving pixels with mixed locked, hidden or reference layers | A1 | C01, E06 |
+| [C10](docs/migration/tasks/C10.md) | Multi-cel: timeline range interaction and status text | A3 | C02, C04, O11, U03 |
+| [C12](docs/migration/tasks/C12.md) | Multi-cel: scripted end-to-end parity suite and range script API | A2 | C02, C03, C04, C06, C08, F12 |
+| [V01](docs/migration/tasks/V01.md) | Versions: store, manifest, atomic write, scan rebuild, thumbnails | A2 | A01 |
+| [V02](docs/migration/tasks/V02.md) | Versions: pixel diff and statistics | A2 | — |
+| [V03](docs/migration/tasks/V03.md) | Versions: editor commands and restore | A1 | V01, U01 |
+| [V04](docs/migration/tasks/V04.md) | Versions: Save Version dialog and History window | A3 | V02, V03 |
+| [R01](docs/migration/tasks/R01.md) | Recorder: schema, session folder, pruning, event log, screenshot worker | A2 | — |
+| [R02](docs/migration/tasks/R02.md) | Recorder: editor observer stream and undo labels | A1 | F02 |
+| [R03](docs/migration/tasks/R03.md) | Recorder: studio wiring, Mark a Problem, preferences | A3 | R01, R02, U01 |
+| [H01](docs/migration/tasks/H01.md) | UI test harness: document-state JSON and headless CLI output | A2 | F02 |
+| [H02](docs/migration/tasks/H02.md) | UI test harness: file-protocol test server | A3 | H01 |
+| [H03](docs/migration/tasks/H03.md) | UI test harness: input injection, widget tree, screenshots | A3 | H02, U01 |
+| [H04](docs/migration/tasks/H04.md) | UI test harness: port the UI test scripts | A4 | H03, R03, V04 |
+
+Upstream Aseprite features (clean-room):
+
+| ID | Task | Lane | Depends |
+| --- | --- | --- | --- |
+| [P01](docs/migration/tasks/P01.md) | Upstream: ASE fixture corpus from the spec and round-trip harness | A2 | A06 |
+| [P02](docs/migration/tasks/P02.md) | Upstream: keep unknown chunks, cel extra, uncompressed save | A2 | P01, A01 |
+| [P03](docs/migration/tasks/P03.md) | Upstream: user data on every object and typed properties | A2 | P01, F04 |
+| [P04](docs/migration/tasks/P04.md) | Upstream: ping-pong reverse, tag repeat, playback order | A1 | P03 |
+| [P05](docs/migration/tasks/P05.md) | Upstream: pixel ratio and grid in the sprite | A2 | P01, F04 |
+| [P06](docs/migration/tasks/P06.md) | Upstream: non-square pixel display and export | A3 | P05, U07 |
+| [P07](docs/migration/tasks/P07.md) | Upstream: Addition, Subtract and Divide blend modes | A1 | F04 |
+| [P08](docs/migration/tasks/P08.md) | Upstream: layer group model and composition | A1 | P01, F04 |
+| [P09](docs/migration/tasks/P09.md) | Upstream: layer groups in the timeline | A3 | P08, U04 |
+| [P10](docs/migration/tasks/P10.md) | Upstream: cel z-index | A1 | P08 |
+| [P11](docs/migration/tasks/P11.md) | Upstream: reference layers and Paste Special as reference | A1 | P08, E13 |
+| [P12](docs/migration/tasks/P12.md) | Upstream: layer UUIDs and external-files chunk | A2 | P01, F04 |
+| [P13](docs/migration/tasks/P13.md) | Upstream: color profile model and codec | A2 | P01, F05 |
+| [P14](docs/migration/tasks/P14.md) | Upstream: assign and convert color profiles, color preferences | A3 | P13, U08 |
+| [P15](docs/migration/tasks/P15.md) | Upstream: slices in core and codec | A2 | P03 |
+| [P16](docs/migration/tasks/P16.md) | Upstream: slice tool and slice properties | A3 | P15, U02 |
+| [P17](docs/migration/tasks/P17.md) | Upstream: slice export and slice CLI options | A2 | P15, P29 |
+| [P18](docs/migration/tasks/P18.md) | Upstream: tilesets in core and codec | A2 | P03 |
+| [P19](docs/migration/tasks/P19.md) | Upstream: tilemap editing, Draw Tiles and manual Draw Pixels | A1 | P18, E01 |
+| [P20](docs/migration/tasks/P20.md) | Upstream: tilemap Auto and Stack modes | A1 | P19 |
+| [P21](docs/migration/tasks/P21.md) | Upstream: tileset panel, tile copy and paste, Export Tileset | A3 | P19, U01 |
+| [P22](docs/migration/tasks/P22.md) | Upstream: gradient tool | A1 | E01 |
+| [P23](docs/migration/tasks/P23.md) | Upstream: dithering in color-mode conversion and its CLI flags | A1 | E10 |
+| [P24](docs/migration/tasks/P24.md) | Upstream: outline, hue and saturation, brightness and contrast | A1 | E12 |
+| [P25](docs/migration/tasks/P25.md) | Upstream: dynamics and stabilizer | A1 | E01, U02 |
+| [P26](docs/migration/tasks/P26.md) | Upstream: intersect selection; transform several cels over a range | A1 | E05, E06, C01 |
+| [P27](docs/migration/tasks/P27.md) | Upstream: skew, brush flip and rotate, 8-connected fill, fill and stroke selection, rounded rectangles, Paste Special | A1 | E03, E06, E13, E15 |
+| [P28](docs/migration/tasks/P28.md) | Upstream: Export As dialog | A3 | P04, P06, U09 |
+| [P29](docs/migration/tasks/P29.md) | Upstream: sprite sheet extras and import options | A2 | P03, P04, A04 |
+| [P30](docs/migration/tasks/P30.md) | Upstream: remaining CLI flags and SVG save | A2 | P29, A05 |
+| [P31](docs/migration/tasks/P31.md) | Upstream: non-adjacent timeline selection | A1 | C01, E08 |
+| [P32](docs/migration/tasks/P32.md) | Upstream: timeline thumbnails, first frame number, tag dragging, play subtags, file drop | A3 | P04, P31, U03 |
+| [P33](docs/migration/tasks/P33.md) | Upstream: wheel and drag-value bindings, context-aware keys, extra mouse buttons | A3 | U08 |
+| [P34](docs/migration/tasks/P34.md) | Upstream: extension packages | A3 | P23, P35, U08 |
+| [P35](docs/migration/tasks/P35.md) | Upstream: scripting API direction and first object-model slice | A2 | P03, P04, A07 |
+| [P36](docs/migration/tasks/P36.md) | Upstream: docking workspace, saved layouts, Run Command window | A3 | U01 |
+| [P37](docs/migration/tasks/P37.md) | Upstream: data recovery extras | A2 | F11 |
+
 The architecture gates run in this order.
 
 | HANDOFF step | Gate |
@@ -186,6 +329,17 @@ Planned layout:
 - `crates/pixelee-editor/src/` holds `session.rs`, `tool.rs`, `tools/{brush,ink,shapes,fill,select,move_tool,symmetry,picker}.rs`, `commands/{layer,frame,sprite,color_mode,palette,clipboard,text,brush}.rs`, and `filters/*.rs`.
 - `crates/pixelee-ui/src/` holds `app.rs`, `canvas.rs`, `commands.rs`, `toolbox.rs`, `timeline.rs`, `layers.rs`, `color.rs`, `view.rs`, `prefs.rs`, `files.rs`, and `dialogs/*.rs`.
 - `crates/pixelee-studio` becomes the CLI and the desktop launcher only.
+- New crates for imported features: `pixelee-model3d` (Six Surface and Model Studio), `pixelee-versions` and `pixelee-recorder`. A3 adds each crate to the workspace manifest when its first task starts.
+
+### Import rules
+
+Current Aseprite is proprietary under its EULA. This project is GPL-2.0-only. These rules keep the import legal.
+
+- **Your own features (S, M, O, C, V, R and H tasks).** Work from [import-own.md](docs/migration/import-own.md). You may read your own commits in `C:\Users\leero\Source\Repos\aseprite2` since merge-base `9cf3c128f` and your docs in its `docs/aseprite2/`. Do not read or translate the surrounding upstream Aseprite code. Rewrite tests from the described behaviour rather than translating the C++ test files, because those files carry the Aseprite EULA header.
+- **Upstream Aseprite features (P tasks).** This is a clean-room implementation. Work only from [import-upstream.md](docs/migration/import-upstream.md), Aseprite's public documentation, release notes, scripting API reference and the public ASE file specification, and from observing the running application. Never open Aseprite source code, in aseprite2 or on GitHub. Do not copy Aseprite's bundled themes, palettes, key files or other assets. Generate fixtures with our own writer.
+- **LibreSprite C++.** It is GPL-2.0 and may be read and ported freely, as before.
+- **Dependencies.** Follow [RULES.md licensing](RULES.md#7-licensing). The inventories flag `notify`, `blake3` and `xxhash-rust` as not allowed.
+- **Open decisions.** When an inventory lists an open question for your task, record the answer and who gave it in the task record before implementing. Ask the user when it changes behaviour they will see.
 
 ## 9. Checks
 
@@ -205,5 +359,6 @@ In PowerShell, set the build directory with `$env:CARGO_TARGET_DIR = 'target/age
 ## 10. Definition of done
 
 - Meet the task’s acceptance checks and attach the appropriate regression, compatibility and runtime results. Update [HANDOFF.md](HANDOFF.md) in the same change when status, a known gap, or verified evidence changes.
-- Run `graphify update .` after code changes under the integration owner's scope. Follow [RULES.md](RULES.md) and preserve existing behavior until its replacement passes.
+- Run `graphify update .` after code changes, as described in [tools and code discovery](#tools-and-code-discovery). Follow [RULES.md](RULES.md) and preserve existing behavior until its replacement passes.
+- Each option and branch of the delivered behaviour has a passing test named in the [coverage matrix](docs/migration/coverage/). A4 verifies the task after it is marked `Done`.
 - Mark `Done` in the task record after verification and append a `DONE-<GUID>` entry with the integrated revision, commands or steps and results. Release the task's active write paths.
