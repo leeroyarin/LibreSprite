@@ -7,19 +7,13 @@ use eframe::egui::{
 };
 use pixelee_codecs::{Project, extension};
 use pixelee_core::{Depth, Image, Rgba, Sprite};
-use pixelee_studio::Session;
+use pixelee_editor::{Feedback, Point, Tool};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const ACCENT: Color32 = Color32::from_rgb(169, 236, 164);
 const MUTED: Color32 = Color32::from_rgb(156, 175, 168);
 const CANVAS: Color32 = Color32::from_rgb(17, 25, 23);
-const TOOLS: [(Tool, &str); 4] = [
-    (Tool::Pencil, "Pencil"),
-    (Tool::Eraser, "Eraser"),
-    (Tool::Picker, "Eyedropper"),
-    (Tool::Select, "Select"),
-];
 const COLORS: [Rgba; 16] = [
     [23, 32, 40, 255],
     [48, 62, 66, 255],
@@ -95,37 +89,21 @@ fn apply_theme(ctx: &egui::Context) {
     ctx.set_visuals(visuals);
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tool {
-    Pencil,
-    Eraser,
-    Picker,
-    Select,
-}
-
 struct Document {
     path: Option<PathBuf>,
-    session: Session,
-    frame: u16,
-    layer: u16,
-    selection: Option<(Pixel, Pixel)>,
+    editor: pixelee_editor::Document,
 }
 
 impl Document {
     fn new(project: Project, path: Option<PathBuf>) -> Self {
-        let layer = first_layer(&project.sprite);
-        let session = Session::new(project);
         Self {
             path,
-            session,
-            frame: 0,
-            layer,
-            selection: None,
+            editor: pixelee_editor::Document::new(project),
         }
     }
 
     fn dirty(&self) -> bool {
-        self.session.dirty()
+        self.editor.session().dirty()
     }
 
     fn name(&self) -> String {
@@ -135,46 +113,20 @@ impl Document {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Untitled".to_owned())
     }
-
-    fn clamp_cursor(&mut self) {
-        self.frame = self
-            .frame
-            .min(self.session.sprite().frames.len().saturating_sub(1) as u16);
-        if usize::from(self.layer) >= self.session.sprite().layers.len() {
-            self.layer = first_layer(self.session.sprite());
-        }
-        self.selection = None;
-    }
-}
-
-fn first_layer(sprite: &Sprite) -> u16 {
-    sprite
-        .layers
-        .iter()
-        .rposition(|layer| !layer.group && layer.visible())
-        .unwrap_or(0) as u16
-}
-
-type Pixel = (u16, u16);
-
-struct Gesture {
-    start: Pixel,
-    last: Pixel,
 }
 
 struct Editor {
     documents: Vec<Document>,
     profile: Option<crate::profile::Profile>,
     active: usize,
-    tool: Tool,
+    tools: Vec<Box<dyn Tool>>,
+    tool: usize,
     color: Rgba,
     zoom: f32,
     texture: Option<TextureHandle>,
     onion_texture: Option<TextureHandle>,
     repaint_canvas: bool,
     onion: bool,
-    gesture: Option<Gesture>,
-    duration_drag: bool,
     playback: Option<Instant>,
     status: String,
     confirm_close: bool,
@@ -198,15 +150,14 @@ impl Editor {
             documents: Vec::new(),
             profile,
             active: 0,
-            tool: Tool::Pencil,
+            tools: pixelee_editor::tools::all(),
+            tool: 0,
             color: COLORS[4],
             zoom,
             texture: None,
             onion_texture: None,
             repaint_canvas: true,
             onion,
-            gesture: None,
-            duration_drag: false,
             playback: None,
             status: profile_error,
             confirm_close: false,
@@ -325,7 +276,7 @@ impl Editor {
             return;
         }
         let doc = self.doc_mut();
-        match doc.session.save_ase(&path) {
+        match doc.editor.session_mut().save_ase(&path) {
             Ok(()) => {
                 doc.path = Some(path);
                 self.status = format!("Saved {}", self.doc().name());
@@ -348,14 +299,14 @@ impl Editor {
         let result = crate::scripting::run(
             &path,
             doc.path.as_deref(),
-            Some(doc.session.sprite()),
-            Some(doc.layer),
-            doc.frame,
+            Some(doc.editor.sprite()),
+            Some(doc.editor.layer()),
+            doc.editor.frame(),
             false,
             Default::default(),
         )
         .and_then(|sprite| match sprite {
-            Some(sprite) => Ok(Some(doc.session.replace_sprite(sprite)?)),
+            Some(sprite) => Ok(Some(doc.editor.replace_sprite(sprite)?)),
             None => Ok(None),
         });
         match result {
@@ -387,7 +338,7 @@ impl Editor {
         };
         let path = path.with_extension("png");
         let doc = self.doc();
-        match pixelee_codecs::save_frame(doc.session.sprite(), doc.frame, &path) {
+        match pixelee_codecs::save_frame(doc.editor.sprite(), doc.editor.frame(), &path) {
             Ok(()) => self.status = format!("Exported {}", path.display()),
             Err(error) => self.status = format!("Could not export PNG. {error}"),
         }
@@ -397,24 +348,18 @@ impl Editor {
         self.finish_gesture();
         let doc = self.doc_mut();
         let edit = if redo {
-            doc.session.redo()
+            doc.editor.redo()
         } else {
-            doc.session.undo()
+            doc.editor.undo()
         };
-        if edit.is_some() {
-            doc.clamp_cursor();
-            self.repaint_canvas = true;
-        }
+        self.repaint_canvas |= edit.is_some();
     }
 
     fn add_layer(&mut self) {
         self.finish_gesture();
         let doc = self.doc_mut();
-        match doc.session.add_layer() {
-            Ok((layer, _)) => {
-                doc.layer = layer;
-                self.repaint_canvas = true;
-            }
+        match doc.editor.add_layer() {
+            Ok(_) => self.repaint_canvas = true,
             Err(error) => self.status = error.to_string(),
         }
     }
@@ -422,26 +367,14 @@ impl Editor {
     fn add_frame(&mut self) {
         self.finish_gesture();
         let doc = self.doc_mut();
-        match doc.session.add_frame() {
-            Ok((frame, _)) => {
-                doc.frame = frame;
-                self.repaint_canvas = true;
-            }
+        match doc.editor.add_frame() {
+            Ok(_) => self.repaint_canvas = true,
             Err(error) => self.status = error.to_string(),
         }
     }
 
     fn copy_selection(&mut self) {
-        let doc = self.doc();
-        let sprite = doc.session.sprite();
-        let image = sprite.render(doc.frame, None, false).and_then(|image| {
-            if let Some((from, to)) = doc.selection {
-                image.crop(core_rect(from, to), 0)
-            } else {
-                Ok(image)
-            }
-        });
-        match image {
+        match self.doc().editor.copy() {
             Ok(image) => {
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(clipboard) = &mut self.system_clipboard {
@@ -470,15 +403,8 @@ impl Editor {
             image = Some(converted);
         }
         let Some(image) = image else { return };
-        let doc = self.doc_mut();
-        let (x, y) = doc.selection.map_or((0, 0), |(from, to)| {
-            (from.0.min(to.0).into(), from.1.min(to.1).into())
-        });
-        match doc.session.paste(doc.frame, image, x, y) {
-            Ok((layer, _)) => {
-                doc.layer = layer;
-                self.repaint_canvas = true;
-            }
+        match self.doc_mut().editor.paste(image) {
+            Ok(_) => self.repaint_canvas = true,
             Err(error) => self.status = error.to_string(),
         }
     }
@@ -526,10 +452,6 @@ impl Editor {
             key("Undo", Modifiers::COMMAND, Key::Z),
             key("Copy", Modifiers::COMMAND, Key::C),
             key("Paste", Modifiers::COMMAND, Key::V),
-            key("pencil", Modifiers::NONE, Key::B),
-            key("eraser", Modifiers::NONE, Key::E),
-            key("eyedropper", Modifiers::NONE, Key::I),
-            key("rectangular_marquee", Modifiers::NONE, Key::M),
             key("DeselectMask", Modifiers::NONE, Key::Escape),
             key("PlayAnimation", Modifiers::NONE, Key::Space),
         ];
@@ -542,13 +464,13 @@ impl Editor {
             undo,
             copy,
             paste,
-            pencil,
-            eraser,
-            picker,
-            select,
             deselect,
             play,
         ] = commands;
+        let tool = self.tools.iter().position(|tool| {
+            let name = tool.key().to_ascii_uppercase().to_string();
+            Key::from_name(&name).is_some_and(|code| key(tool.id(), Modifiers::NONE, code))
+        });
         if save_as {
             self.save(true);
         }
@@ -573,20 +495,12 @@ impl Editor {
         if paste {
             self.paste();
         }
-        if pencil {
-            self.tool = Tool::Pencil;
-        }
-        if eraser {
-            self.tool = Tool::Eraser;
-        }
-        if picker {
-            self.tool = Tool::Picker;
-        }
-        if select {
-            self.tool = Tool::Select;
+        if let Some(tool) = tool {
+            self.finish_gesture();
+            self.tool = tool;
         }
         if deselect {
-            self.doc_mut().selection = None;
+            self.doc_mut().editor.set_selection(None);
         }
         if play {
             self.toggle_play();
@@ -606,9 +520,9 @@ impl Editor {
         if let Some(next) = self.playback {
             let now = Instant::now();
             if now >= next {
-                let doc = self.doc_mut();
-                doc.frame =
-                    ((usize::from(doc.frame) + 1) % doc.session.sprite().frames.len()) as u16;
+                let editor = &mut self.doc_mut().editor;
+                let next = (usize::from(editor.frame()) + 1) % editor.sprite().frames.len();
+                editor.set_frame(next as u16);
                 self.repaint_canvas = true;
                 self.playback = Some(now + frame_delay(self.doc()));
             }
@@ -670,8 +584,8 @@ impl Editor {
         ui.heading("Tools");
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            for (tool, name) in TOOLS {
-                ui.selectable_value(&mut self.tool, tool, name);
+            for (index, tool) in self.tools.iter().enumerate() {
+                ui.selectable_value(&mut self.tool, index, tool.label());
             }
         });
         ui.add_space(13.0);
@@ -680,7 +594,7 @@ impl Editor {
             ui.color_edit_button_srgba_unmultiplied(&mut self.color);
         });
         let doc = self.doc();
-        let source = doc.session.sprite().palette(doc.frame);
+        let source = doc.editor.sprite().palette(doc.editor.frame());
         let colors: Vec<Rgba> = if source.is_empty() {
             COLORS.to_vec()
         } else {
@@ -725,8 +639,8 @@ impl Editor {
         egui::ScrollArea::vertical()
             .id_salt("layers")
             .show(ui, |ui| {
-                for index in (0..doc.session.sprite().layers.len()).rev() {
-                    let item = &doc.session.sprite().layers[index];
+                for index in (0..doc.editor.sprite().layers.len()).rev() {
+                    let item = &doc.editor.sprite().layers[index];
                     let mut visible = item.visible();
                     let was_visible = visible;
                     let label = item.name.clone();
@@ -738,14 +652,14 @@ impl Editor {
                             .on_hover_text("Layer visibility");
                         let label = if group { format!("▸ {label}") } else { label };
                         if ui
-                            .selectable_label(doc.layer == index as u16, label)
+                            .selectable_label(doc.editor.layer() == index as u16, label)
                             .clicked()
                         {
-                            doc.layer = index as u16;
+                            doc.editor.set_layer(index as u16);
                         }
                     });
                     if visible != was_visible {
-                        match doc.session.set_layer_visible(index as u16, visible) {
+                        match doc.editor.set_layer_visible(index as u16, visible) {
                             Ok(edit) => changed |= edit.is_some(),
                             Err(error) => status = Some(error.to_string()),
                         }
@@ -776,27 +690,28 @@ impl Editor {
                 self.repaint_canvas = true;
             }
             ui.separator();
-            let doc = self.doc();
-            let mut ms = doc.session.sprite().frames[usize::from(doc.frame)].duration;
+            let editor = &self.doc().editor;
+            let mut ms = editor.sprite().frames[usize::from(editor.frame())].duration;
             let response = ui.add(
                 egui::DragValue::new(&mut ms)
                     .range(1..=u16::MAX)
                     .suffix(" ms"),
             );
             // A drag is one undo step that ends however the drag stops.
-            if response.dragged() && !self.duration_drag {
-                self.finish_gesture();
-                self.doc_mut().session.begin_gesture();
-                self.duration_drag = true;
+            let editor = &mut self.doc_mut().editor;
+            if response.dragged() {
+                editor.begin_control();
             }
-            if response.changed() {
-                let doc = self.doc_mut();
-                if let Err(error) = doc.session.set_frame_duration(doc.frame, ms) {
-                    self.status = error.to_string();
-                }
+            let result = if response.changed() {
+                editor.set_frame_duration(ms).map(drop)
+            } else {
+                Ok(())
+            };
+            if !response.dragged() {
+                editor.end_control();
             }
-            if self.duration_drag && !response.dragged() {
-                self.finish_gesture();
+            if let Err(error) = result {
+                self.status = error.to_string();
             }
         });
         let mut clicked = None;
@@ -805,10 +720,10 @@ impl Editor {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let doc = self.doc();
-                    for frame in 0..doc.session.sprite().frames.len() {
+                    for frame in 0..doc.editor.sprite().frames.len() {
                         if ui
                             .selectable_label(
-                                usize::from(doc.frame) == frame,
+                                usize::from(doc.editor.frame()) == frame,
                                 format!("{:02}", frame + 1),
                             )
                             .clicked()
@@ -820,7 +735,7 @@ impl Editor {
             });
         if let Some(frame) = clicked {
             self.finish_gesture();
-            self.doc_mut().frame = frame;
+            self.doc_mut().editor.set_frame(frame);
             self.playback = None;
             self.repaint_canvas = true;
         }
@@ -830,12 +745,12 @@ impl Editor {
         if !std::mem::take(&mut self.repaint_canvas) {
             return;
         }
-        let doc = self.doc();
-        let sprite = doc.session.sprite();
+        let editor = &self.doc().editor;
+        let (sprite, frame) = (editor.sprite(), editor.frame());
         let size = [sprite.width.into(), sprite.height.into()];
-        let current = sprite.render(doc.frame, None, false);
-        let previous = if self.onion && doc.frame > 0 {
-            sprite.render(doc.frame - 1, None, false).ok()
+        let current = sprite.render(frame, None, false);
+        let previous = if self.onion && frame > 0 {
+            sprite.render(frame - 1, None, false).ok()
         } else {
             None
         };
@@ -867,7 +782,7 @@ impl Editor {
         self.refresh_canvas(ui.ctx());
         let viewport_size = ui.available_size();
         ui.horizontal(|ui| {
-            let sprite = self.doc().session.sprite();
+            let sprite = self.doc().editor.sprite();
             ui.label(
                 egui::RichText::new(format!("{} × {} px", sprite.width, sprite.height))
                     .color(MUTED),
@@ -878,7 +793,7 @@ impl Editor {
                     .suffix("×"),
             );
             if ui.button("Fit").clicked() {
-                let sprite = self.doc().session.sprite();
+                let sprite = self.doc().editor.sprite();
                 self.zoom = ((viewport_size.x - 32.0) / f32::from(sprite.width))
                     .min((viewport_size.y - 62.0) / f32::from(sprite.height))
                     .clamp(0.25, 32.0);
@@ -887,7 +802,7 @@ impl Editor {
                 ui.label(&self.status);
             }
         });
-        let sprite = self.doc().session.sprite();
+        let sprite = self.doc().editor.sprite();
         let size = Vec2::new(f32::from(sprite.width), f32::from(sprite.height)) * self.zoom;
         let texture = self.texture.as_ref().map(TextureHandle::id);
         let previous = self.onion_texture.as_ref().map(TextureHandle::id);
@@ -921,7 +836,7 @@ impl Editor {
                     .filter(|&position| rect.contains(position));
                 let pixel = pointer.map(|position| {
                     let offset = (position - rect.min) / self.zoom;
-                    let sprite = self.doc().session.sprite();
+                    let sprite = self.doc().editor.sprite();
                     (
                         (offset.x as u16).min(sprite.width - 1),
                         (offset.y as u16).min(sprite.height - 1),
@@ -931,15 +846,14 @@ impl Editor {
                 if let Some(pixel) = pixel
                     && (response.is_pointer_button_down_on()
                         || response.clicked()
-                        || self.gesture.is_some())
+                        || self.doc().editor.in_tool_gesture())
                 {
                     self.draw_to(pixel);
                 }
                 if !pressed {
                     self.finish_gesture();
                 }
-                if let Some((start, end)) = self.doc().selection {
-                    let bounds = core_rect(start, end);
+                if let Some(bounds) = self.doc().editor.selection() {
                     let selection = Rect::from_min_size(
                         rect.min + Vec2::new(bounds.x as f32, bounds.y as f32) * self.zoom,
                         Vec2::new(f32::from(bounds.w), f32::from(bounds.h)) * self.zoom,
@@ -969,60 +883,33 @@ impl Editor {
         }
     }
 
-    fn draw_to(&mut self, pixel: Pixel) {
+    fn draw_to(&mut self, pixel: Point) {
         self.playback = None;
-        if self.tool == Tool::Picker {
-            let doc = self.doc();
-            if let Ok(image) = doc.session.sprite().render(doc.frame, None, false)
-                && let Some(color) = image.pixel(pixel.0, pixel.1)
-            {
-                self.color.copy_from_slice(color);
-            }
-            return;
-        }
-        if self.gesture.is_none() {
-            self.finish_gesture();
-            if self.tool != Tool::Select {
-                self.doc_mut().session.begin_gesture();
-            }
-            self.gesture = Some(Gesture {
-                start: pixel,
-                last: pixel,
-            });
-        }
-        let Some(gesture) = &mut self.gesture else {
-            return;
-        };
-        let (start, last) = (gesture.start, gesture.last);
-        gesture.last = pixel;
-        if self.tool == Tool::Select {
-            self.doc_mut().selection = Some((start, pixel));
-            return;
-        }
-        let color = if self.tool == Tool::Eraser {
-            [0; 4]
-        } else {
-            self.color
-        };
-        let doc = self.doc_mut();
-        let mut points = line(last, pixel);
-        if let Some((start, end)) = doc.selection {
-            let area = core_rect(start, end);
-            points.retain(|&(x, y)| {
-                (area.x..area.x + i32::from(area.w)).contains(&i32::from(x))
-                    && (area.y..area.y + i32::from(area.h)).contains(&i32::from(y))
-            });
-        }
-        match doc.session.paint(doc.frame, doc.layer, &points, color) {
-            Ok(edit) => self.repaint_canvas |= edit.is_some(),
-            Err(error) => self.status = error.to_string(),
-        }
+        let color = self.color;
+        let tool = self.tools[self.tool].as_mut();
+        let result = self.documents[self.active].editor.drag(tool, pixel, color);
+        self.show(result);
     }
 
+    /// Ends the tool gesture and any control gesture as undo steps.
     fn finish_gesture(&mut self) {
-        let stroke = self.gesture.take().is_some();
-        if stroke | std::mem::take(&mut self.duration_drag) {
-            self.doc_mut().session.end_gesture();
+        let color = self.color;
+        let tool = self.tools[self.tool].as_mut();
+        let editor = &mut self.documents[self.active].editor;
+        let result = editor.release(tool, color);
+        editor.finish();
+        self.show(result);
+    }
+
+    fn show(&mut self, result: pixelee_codecs::Result<Feedback>) {
+        match result {
+            Ok(feedback) => {
+                self.repaint_canvas |= !feedback.edits.is_empty();
+                if let Some(color) = feedback.picked {
+                    self.color = color;
+                }
+            }
+            Err(error) => self.status = error.to_string(),
         }
     }
 }
@@ -1086,7 +973,7 @@ impl eframe::App for Editor {
 
 fn frame_delay(doc: &Document) -> Duration {
     Duration::from_millis(u64::from(
-        doc.session.sprite().frames[usize::from(doc.frame)]
+        doc.editor.sprite().frames[usize::from(doc.editor.frame())]
             .duration
             .max(1),
     ))
@@ -1094,39 +981,6 @@ fn frame_delay(doc: &Document) -> Duration {
 
 fn to_color([r, g, b, a]: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
-}
-
-fn core_rect(from: Pixel, to: Pixel) -> pixelee_core::Rect {
-    pixelee_core::Rect {
-        x: i32::from(from.0.min(to.0)),
-        y: i32::from(from.1.min(to.1)),
-        w: from.0.abs_diff(to.0) + 1,
-        h: from.1.abs_diff(to.1) + 1,
-    }
-}
-
-fn line(from: Pixel, to: Pixel) -> Vec<Pixel> {
-    let (mut x, mut y) = (i32::from(from.0), i32::from(from.1));
-    let (finish_x, finish_y) = (i32::from(to.0), i32::from(to.1));
-    let dx = (finish_x - x).abs();
-    let dy = -(finish_y - y).abs();
-    let mut error = dx + dy;
-    let mut points = Vec::new();
-    loop {
-        points.push((x as u16, y as u16));
-        if x == finish_x && y == finish_y {
-            return points;
-        }
-        let doubled = 2 * error;
-        if doubled >= dy {
-            error += dy;
-            x += (finish_x - x).signum();
-        }
-        if doubled <= dx {
-            error += dx;
-            y += (finish_y - y).signum();
-        }
-    }
 }
 
 fn checkerboard(painter: &egui::Painter, rect: Rect, square: f32) {

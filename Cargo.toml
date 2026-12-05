@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/pixelee-core", "crates/pixelee-codecs", "crates/pixelee-scripting", "crates/pixelee-studio"]
+members = ["crates/pixelee-core", "crates/pixelee-codecs", "crates/pixelee-scripting", "crates/pixelee-editor", "crates/pixelee-studio"]
 default-members = ["crates/pixelee-studio"]
 resolver = "3"
 
@@ -12,4 +12,5 @@ license = "GPL-2.0-only"
 [workspace.dependencies]
 pixelee-core = { path = "crates/pixelee-core" }
 pixelee-codecs = { path = "crates/pixelee-codecs" }
+pixelee-editor = { path = "crates/pixelee-editor" }
 thiserror = "2"

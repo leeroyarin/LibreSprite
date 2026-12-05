@@ -2604,6 +2604,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pixelee-editor"
+version = "0.1.0"
+dependencies = [
+ "pixelee-codecs",
+ "pixelee-core",
+]
+
+[[package]]
 name = "pixelee-scripting"
 version = "0.1.0"
 dependencies = [
@@ -2622,6 +2630,7 @@ dependencies = [
  "libarchive_oxide",
  "pixelee-codecs",
  "pixelee-core",
+ "pixelee-editor",
  "pixelee-scripting",
  "quick-xml 0.42.0",
  "rar-rs",

@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+use crate::geometry::contains;
+use crate::{Command, Edit, Point, Session, Tool, ToolContext};
+use pixelee_codecs::{Project, Result};
+use pixelee_core::{Image, Rect, Rgba, Sprite};
+
+/// The editing state of one open document: its session, the current frame and
+/// layer, the selection, and the gesture in progress.
+///
+/// A tool gesture runs from `press` to `release`, and a continuous control such
+/// as a slider runs from `begin_control` to `end_control`. Each is one undo
+/// step. Starting another gesture or a discrete edit finishes the open one.
+pub struct Document {
+    session: Session,
+    frame: u16,
+    layer: u16,
+    selection: Option<Rect>,
+    gesture: Option<Gesture>,
+}
+
+enum Gesture {
+    Tool { last: Point },
+    Control,
+}
+
+/// What the frontend needs to show after input.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Feedback {
+    pub edits: Vec<Edit>,
+    pub picked: Option<Rgba>,
+}
+
+impl Document {
+    pub fn new(project: Project) -> Self {
+        let layer = first_layer(&project.sprite);
+        Self {
+            session: Session::new(project),
+            frame: 0,
+            layer,
+            selection: None,
+            gesture: None,
+        }
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// For saving and other operations that do not change the cursor.
+    pub fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
+    pub fn sprite(&self) -> &Sprite {
+        self.session.sprite()
+    }
+
+    pub fn frame(&self) -> u16 {
+        self.frame
+    }
+
+    pub fn layer(&self) -> u16 {
+        self.layer
+    }
+
+    pub fn selection(&self) -> Option<Rect> {
+        self.selection
+    }
+
+    pub fn set_frame(&mut self, frame: u16) {
+        self.finish();
+        self.frame = frame.min(last_index(self.sprite().frames.len()));
+    }
+
+    pub fn set_layer(&mut self, layer: u16) {
+        self.finish();
+        self.layer = layer.min(last_index(self.sprite().layers.len()));
+    }
+
+    pub fn set_selection(&mut self, selection: Option<Rect>) {
+        self.selection = selection;
+    }
+
+    pub fn press(&mut self, tool: &mut dyn Tool, at: Point, color: Rgba) -> Result<Feedback> {
+        self.finish();
+        if tool.edits() {
+            self.session.begin_gesture();
+        }
+        self.gesture = Some(Gesture::Tool { last: at });
+        let commands = tool.press(&self.context(color), at);
+        self.run(commands)
+    }
+
+    /// Continues the tool gesture, or starts one if none is open.
+    pub fn drag(&mut self, tool: &mut dyn Tool, at: Point, color: Rgba) -> Result<Feedback> {
+        let Some(Gesture::Tool { last }) = &mut self.gesture else {
+            return self.press(tool, at, color);
+        };
+        *last = at;
+        let commands = tool.drag(&self.context(color), at);
+        self.run(commands)
+    }
+
+    /// Ends the tool gesture at the last pointer position.
+    pub fn release(&mut self, tool: &mut dyn Tool, color: Rgba) -> Result<Feedback> {
+        let Some(Gesture::Tool { last }) = self.gesture else {
+            return Ok(Feedback::default());
+        };
+        let commands = tool.release(&self.context(color), last);
+        let result = self.run(commands);
+        self.finish();
+        result
+    }
+
+    pub fn in_tool_gesture(&self) -> bool {
+        matches!(self.gesture, Some(Gesture::Tool { .. }))
+    }
+
+    /// Starts grouping continuous control changes into one undo step.
+    pub fn begin_control(&mut self) {
+        if !matches!(self.gesture, Some(Gesture::Control)) {
+            self.finish();
+            self.session.begin_gesture();
+            self.gesture = Some(Gesture::Control);
+        }
+    }
+
+    /// Records the control gesture, if one is open.
+    pub fn end_control(&mut self) {
+        if matches!(self.gesture, Some(Gesture::Control)) {
+            self.finish();
+        }
+    }
+
+    /// Records any open gesture as one undo step.
+    pub fn finish(&mut self) {
+        self.gesture = None;
+        self.session.end_gesture();
+    }
+
+    pub fn undo(&mut self) -> Option<Edit> {
+        self.finish();
+        let edit = self.session.undo();
+        if edit.is_some() {
+            self.clamp_cursor();
+        }
+        edit
+    }
+
+    pub fn redo(&mut self) -> Option<Edit> {
+        self.finish();
+        let edit = self.session.redo();
+        if edit.is_some() {
+            self.clamp_cursor();
+        }
+        edit
+    }
+
+    pub fn add_layer(&mut self) -> Result<Edit> {
+        self.finish();
+        let (layer, edit) = self.session.add_layer()?;
+        self.layer = layer;
+        Ok(edit)
+    }
+
+    pub fn add_frame(&mut self) -> Result<Edit> {
+        self.finish();
+        let (frame, edit) = self.session.add_frame()?;
+        self.frame = frame;
+        Ok(edit)
+    }
+
+    pub fn set_layer_visible(&mut self, layer: u16, visible: bool) -> Result<Option<Edit>> {
+        self.finish();
+        self.session.set_layer_visible(layer, visible)
+    }
+
+    /// Sets the current frame's duration. Inside a control gesture the changes
+    /// share one undo step.
+    pub fn set_frame_duration(&mut self, duration: u16) -> Result<Option<Edit>> {
+        if !matches!(self.gesture, Some(Gesture::Control)) {
+            self.finish();
+        }
+        self.session.set_frame_duration(self.frame, duration)
+    }
+
+    /// The current frame as shown, cropped to the selection.
+    pub fn copy(&self) -> Result<Image> {
+        let image = self.sprite().render(self.frame, None, false)?;
+        Ok(match self.selection {
+            Some(area) => image.crop(area, 0)?,
+            None => image,
+        })
+    }
+
+    /// Pastes `image` on a new layer at the selection's corner and selects that layer.
+    pub fn paste(&mut self, image: Image) -> Result<Edit> {
+        self.finish();
+        let (x, y) = self.selection.map_or((0, 0), |area| (area.x, area.y));
+        let (layer, edit) = self.session.paste(self.frame, image, x, y)?;
+        self.layer = layer;
+        Ok(edit)
+    }
+
+    /// Replaces the document with a script result as one undo step.
+    pub fn replace_sprite(&mut self, sprite: Sprite) -> Result<Option<Edit>> {
+        self.finish();
+        let edit = self.session.replace_sprite(sprite)?;
+        if edit.is_some() {
+            self.clamp_cursor();
+        }
+        Ok(edit)
+    }
+
+    fn context(&self, color: Rgba) -> ToolContext<'_> {
+        ToolContext {
+            sprite: self.session.sprite(),
+            frame: self.frame,
+            layer: self.layer,
+            color,
+        }
+    }
+
+    fn run(&mut self, commands: Vec<Command>) -> Result<Feedback> {
+        let mut feedback = Feedback::default();
+        for command in commands {
+            match command {
+                Command::Paint { mut points, color } => {
+                    if let Some(area) = self.selection {
+                        points.retain(|&point| contains(area, point));
+                    }
+                    let edit = self.session.paint(self.frame, self.layer, &points, color)?;
+                    feedback.edits.extend(edit);
+                }
+                Command::Select(selection) => self.selection = selection,
+                Command::Pick(color) => feedback.picked = Some(color),
+            }
+        }
+        Ok(feedback)
+    }
+
+    fn clamp_cursor(&mut self) {
+        let sprite = self.session.sprite();
+        self.frame = self.frame.min(last_index(sprite.frames.len()));
+        if usize::from(self.layer) >= sprite.layers.len() {
+            self.layer = first_layer(sprite);
+        }
+        self.selection = None;
+    }
+}
+
+fn last_index(len: usize) -> u16 {
+    len.saturating_sub(1).min(usize::from(u16::MAX)) as u16
+}
+
+/// The topmost visible image layer, which new documents edit first.
+fn first_layer(sprite: &Sprite) -> u16 {
+    sprite
+        .layers
+        .iter()
+        .rposition(|layer| !layer.group && layer.visible())
+        .unwrap_or(0) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::{Brush, Picker, RectangleSelect};
+    use crate::{Region, rect_between};
+    use pixelee_core::Depth;
+
+    const RED: Rgba = [255, 0, 0, 255];
+
+    fn document() -> Document {
+        let image = Image::blank(8, 8, Depth::Rgba, 0).unwrap();
+        Document::new(Project::new(Sprite::from_image(image).unwrap()))
+    }
+
+    fn pixel(document: &Document, x: u16, y: u16) -> Rgba {
+        let image = document.sprite().image(document.frame(), 0).unwrap();
+        image.pixel(x, y).unwrap().try_into().unwrap()
+    }
+
+    #[test]
+    fn a_brush_stroke_is_one_undo_step_with_connected_points() {
+        let mut document = document();
+        let mut pencil = Brush::pencil();
+        let first = document.press(&mut pencil, (0, 0), RED).unwrap();
+        assert_eq!(first.edits.len(), 1);
+        let second = document.drag(&mut pencil, (3, 0), RED).unwrap();
+        let area = Rect {
+            x: 0,
+            y: 0,
+            w: 4,
+            h: 1,
+        };
+        assert_eq!(second.edits[0].region, Region::Frame { frame: 0, area });
+        document.release(&mut pencil, RED).unwrap();
+        assert_eq!(pixel(&document, 2, 0), RED);
+        assert!(document.undo().is_some());
+        assert_eq!(pixel(&document, 0, 0), [0; 4]);
+        assert!(document.undo().is_none());
+    }
+
+    #[test]
+    fn painting_stays_inside_the_selection() {
+        let mut document = document();
+        let mut select = RectangleSelect::default();
+        document.press(&mut select, (2, 2), RED).unwrap();
+        document.drag(&mut select, (3, 3), RED).unwrap();
+        document.release(&mut select, RED).unwrap();
+        assert_eq!(document.selection(), Some(rect_between((2, 2), (3, 3))));
+        assert!(document.undo().is_none());
+
+        let mut pencil = Brush::pencil();
+        document.press(&mut pencil, (0, 2), RED).unwrap();
+        document.drag(&mut pencil, (7, 2), RED).unwrap();
+        document.release(&mut pencil, RED).unwrap();
+        assert_eq!(pixel(&document, 1, 2), [0; 4]);
+        assert_eq!(pixel(&document, 2, 2), RED);
+        assert_eq!(pixel(&document, 3, 2), RED);
+        assert_eq!(pixel(&document, 4, 2), [0; 4]);
+    }
+
+    #[test]
+    fn the_eraser_and_picker_use_the_document() {
+        let mut document = document();
+        let mut pencil = Brush::pencil();
+        document.press(&mut pencil, (1, 1), RED).unwrap();
+        document.release(&mut pencil, RED).unwrap();
+        let picked = document.press(&mut Picker, (1, 1), [0; 4]).unwrap();
+        assert_eq!(picked.picked, Some(RED));
+        document.release(&mut Picker, [0; 4]).unwrap();
+        let mut eraser = Brush::eraser();
+        document.press(&mut eraser, (1, 1), RED).unwrap();
+        document.release(&mut eraser, RED).unwrap();
+        assert_eq!(pixel(&document, 1, 1), [0; 4]);
+        assert!(document.undo().is_some());
+        assert_eq!(pixel(&document, 1, 1), RED);
+    }
+
+    #[test]
+    fn copy_and_paste_round_trip_through_undo_and_redo() {
+        let mut document = document();
+        let mut pencil = Brush::pencil();
+        document.press(&mut pencil, (2, 2), RED).unwrap();
+        document.release(&mut pencil, RED).unwrap();
+        document.set_selection(Some(rect_between((2, 2), (3, 3))));
+        let copied = document.copy().unwrap();
+        assert_eq!((copied.width(), copied.height()), (2, 2));
+        document.set_selection(Some(rect_between((5, 5), (6, 6))));
+        document.paste(copied).unwrap();
+        assert_eq!(document.layer(), 1);
+        let shown = |document: &Document| document.sprite().render(0, None, false).unwrap();
+        assert_eq!(shown(&document).pixel(5, 5), Some(RED.as_slice()));
+        assert!(document.undo().is_some());
+        assert_eq!(document.layer(), 0);
+        assert_eq!(shown(&document).pixel(5, 5), Some([0; 4].as_slice()));
+        assert!(document.redo().is_some());
+        assert_eq!(shown(&document).pixel(5, 5), Some(RED.as_slice()));
+    }
+
+    #[test]
+    fn a_duration_drag_commits_on_release_and_keeps_tool_strokes_separate() {
+        let mut document = document();
+        document.begin_control();
+        for duration in [110, 130, 150] {
+            document.set_frame_duration(duration).unwrap();
+        }
+        document.end_control();
+        let mut pencil = Brush::pencil();
+        document.press(&mut pencil, (1, 1), RED).unwrap();
+        document.end_control();
+        document.drag(&mut pencil, (2, 1), RED).unwrap();
+        document.release(&mut pencil, RED).unwrap();
+
+        assert!(document.undo().is_some());
+        assert_eq!(pixel(&document, 1, 1), [0; 4]);
+        assert_eq!(document.sprite().frames[0].duration, 150);
+        assert!(document.undo().is_some());
+        assert_eq!(document.sprite().frames[0].duration, 100);
+        assert!(document.undo().is_none());
+    }
+
+    #[test]
+    fn layers_frames_and_visibility_are_separate_steps() {
+        let mut document = document();
+        document.add_layer().unwrap();
+        assert_eq!(document.layer(), 1);
+        document.add_frame().unwrap();
+        assert_eq!(document.frame(), 1);
+        assert!(document.set_layer_visible(0, false).unwrap().is_some());
+        assert!(document.undo().is_some());
+        assert!(document.sprite().layers[0].visible());
+        assert!(document.undo().is_some());
+        assert_eq!(document.frame(), 0);
+        assert!(document.undo().is_some());
+        assert_eq!(document.layer(), 0);
+        assert!(document.undo().is_none());
+    }
+
+    #[test]
+    fn script_results_keep_the_cursor_inside_the_document() {
+        let mut document = document();
+        document.add_frame().unwrap();
+        document.add_layer().unwrap();
+        let mut sprite = document.sprite().clone();
+        sprite.frames.truncate(1);
+        sprite.layers.truncate(1);
+        sprite.frames[0].cels.retain(|&layer, _| layer == 0);
+        document.replace_sprite(sprite).unwrap();
+        assert_eq!((document.frame(), document.layer()), (0, 0));
+        assert!(document.undo().is_some());
+        assert_eq!(document.sprite().frames.len(), 2);
+    }
+}

@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 pixelee-core.workspace = true
 pixelee-codecs.workspace = true
+pixelee-editor.workspace = true
 serde_json = "1"
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"], optional = true }
 rfd = { version = "0.18", optional = true }
