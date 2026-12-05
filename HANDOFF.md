@@ -6,6 +6,8 @@ All Rust work follows [RULES.md](RULES.md). The [architecture review](#architect
 
 For parallel migration work, use the [three-agent plan and task queue](MIGRATION.md) to claim work, post progress, and coordinate integration.
 
+The [C++ parity inventory](docs/migration/parity.md) maps the registered commands, tools, codecs, filters, script API and CLI options at `1e88802b4` to Rust source status and follow-up tasks. Reference fixture comparisons and runtime acceptance remain tracked separately.
+
 ## Plan and implementation status
 
 | Area | Planned outcome | Implemented scope | Status and remaining work |
