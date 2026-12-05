@@ -61,6 +61,10 @@ impl Project {
         if !format.capabilities().can_read() {
             return Err(unsupported_format(path));
         }
+        if let Some(extension) = format.sidecar_extension() {
+            // Two-file saves go through pixly::save_pair, which may need a rollback first.
+            pixly::recover(path, &path.with_extension(extension))?;
+        }
         let bytes = read_file(path, format.max_read_bytes())?;
         let sidecar = format
             .sidecar_extension()

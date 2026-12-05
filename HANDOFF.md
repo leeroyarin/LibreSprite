@@ -1,6 +1,6 @@
 # Pixelee Studio Rust migration handoff
 
-This handoff records the Rust migration on the `work` branch through F05 format registration and byte-based Pixly. The Rust CLI and desktop development build are usable today. The overall migration is **partial**. The C++ application remains the compatibility reference, and the shipping browser and Android builds still use the legacy pipeline.
+This handoff records the Rust migration on the `work` branch through F11 Pixly save recovery. The Rust CLI and desktop development build are usable today. The overall migration is **partial**. The C++ application remains the compatibility reference, and the shipping browser and Android builds still use the legacy pipeline.
 
 All Rust work follows [RULES.md](RULES.md). The [architecture review](#architecture-review) lists where the current code breaks those rules and the order in which to fix it.
 
@@ -26,7 +26,7 @@ The [C++ parity inventory](docs/migration/parity.md) maps the registered command
 | Review finding | Change in `3194e98ec` | Evidence and follow-up |
 | --- | --- | --- |
 | Brush updates copied the whole active cel | Existing pixel cels with unchanged bounds are edited in place. The history snapshot retains the old buffer, and successive edits reuse the writable buffer. | Regression test checks buffer reuse and undo/redo. On a 2048 × 2048 cel, repeated single-pixel edits went from about 1.424 ms to under 1 µs per call in a local Linux release probe. Full CPU compositing still measured about 55 ms there. Profile compositing and GPU upload separately before changing the render path. |
-| Pixly could publish a new PNG alongside old metadata on error | Stage the PNG and metadata first. Restore the old sheet, or remove the new sheet for a first save, if metadata replacement returns an error. | An injected replacement failure preserved the old PNG and reopened the prior project. Process termination between the two replacements remains a recovery gap. A durable recovery mechanism would need a restart test for that gap. |
+| Pixly could publish a new PNG alongside old metadata on error | Stage the PNG and metadata first. Restore the old sheet, or remove the new sheet for a first save, if metadata replacement returns an error. | F11 replaced this with a save journal next to the `.anim` file. A save stages both files, records which targets existed, moves the old files to backups and the new files into place, and deletes the journal as its commit point. Open and save roll back any journal they find. A child process stopped before each save step reopened as the previous pair before the commit point and as the new pair after it, for first saves and existing projects. Power loss was not tested: it also depends on the file system writing renames in order. |
 | Desktop and scripting duplicated layer edits | Both call `Sprite::add_image_layer`. The studio `Session` owns the open project, history, and saved state. Desktop handles dialogs and updates selection separately. | Desktop build checks and scripting integration tests passed. Move other mutations into shared operations as additional frontends adopt them. |
 | Cross-platform checks stopped at codecs | Added the `document_smoke` example and updated CI to exercise the session on native hosts and WASI, check the browser-target library, and check the example on Android. | Linux and WASI ran the example successfully. Browser WebAssembly and Android were compile checks. Native UI, browser UI, and Android UI each need their own runtime acceptance check. |
 
@@ -34,7 +34,7 @@ The [C++ parity inventory](docs/migration/parity.md) maps the registered command
 
 A review on 2026-12-05 compared the code at `b5377966c` with the goal of a shared, modular, and efficient editor. The review read the code but did not build or run it, because the reviewing machine had no Rust toolchain. Each finding names the [RULES.md](RULES.md) section it breaks. Remove a row when its fix lands with evidence.
 
-F05 closed finding 5 by routing format selection and capabilities through one registry. F11 still owns recovery if the process stops while saving the Pixly file pair.
+F05 closed finding 5 by routing format selection and capabilities through one registry. F11 made the Pixly file pair recoverable when the process stops during a save.
 
 ### Work order
 
@@ -42,11 +42,11 @@ F05 closed finding 5 by routing format selection and capabilities through one re
 2. Tiled pixel storage and region-based undo.
 3. Dirty-region rendering, partial texture upload, a revision counter for saved state, and benchmarks in CI.
 4. Stable layer IDs and typed model fields, then the format registry.
-5. Pixly recovery after process termination, then browser and Android frontends on the shared editor library.
+5. Pixly recovery after process termination (F11, done), then browser and Android frontends on the shared editor library.
 
 F07 addressed the distribution policy for finding 7 through an audited headless profile. The desktop graph still needs compatible replacements before the desktop cutover.
 
-The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest of the migration into claimable tasks. F12 closed finding 1, F03 closed finding 2, F09 closed finding 3, and F04 closed the layer identity and metadata issues in finding 4. F07 resolved the current distribution scope for finding 7. F11 is next in the work order.
+The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest of the migration into claimable tasks. F12 closed finding 1, F03 closed finding 2, F09 closed finding 3, and F04 closed the layer identity and metadata issues in finding 4. F07 resolved the current distribution scope for finding 7. F11 closed the Pixly termination gap, so the browser and Android frontends are next in the work order.
 
 ## Where to start
 
@@ -63,7 +63,9 @@ The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest o
 
 ## Verification and continuation
 
-F05 registers 12 formats in one table and wires Project open, save and frame export, CLI sequence dispatch, and desktop file picker filters to the registry. The [registry tests](crates/pixelee-codecs/tests/registry.rs) cover unique format and extension registration, round trips through bytes, capability checks, unsupported data, Pixly sidecars, and failure paths that preserve existing files. Pixly path saves retain rollback when metadata replacement returns an error. F11 covers process termination between publishing the two files.
+F11 makes Pixly saves recoverable after process termination. [The Pixly codec](crates/pixelee-codecs/src/pixly.rs) writes both new files and a journal before replacing anything, keeps the old files as backups until the journal is deleted, and rolls back any journal it finds when a project is opened or saved. `Project::open` runs the same recovery for sidecar formats. On Windows 10 x86_64 with Rust 1.95.0, a test started a separate save process and ended it with `std::process::exit` before each of the seven save steps, for a first save and for an existing project. After each stop, `Project::open` restored the previous pair, or no files for a first save, before the commit point and the new pair after it, and no journal, staged or backup files remained. Unit tests also cover an injected error at each step, an unreadable journal, a stale backup that cannot be removed, and a non-file destination. Removing the mandatory cleanup or the `Project::open` recovery call made the corresponding test fail. Formatting, Clippy on all targets and features, 148 all-feature and 144 scripting and extensions workspace tests, native and WASI document smoke, browser WASM checks for core, editor and studio, the Android example check, both offline fixture suites, and the core and codec benchmark smoke runs passed. Not verified: power loss and the order in which a file system persists renames, Linux and macOS runs, and the live LibreSprite comparison, because no C++ binary was available.
+
+F05 registers 12 formats in one table and wires Project open, save and frame export, CLI sequence dispatch, and desktop file picker filters to the registry. The [registry tests](crates/pixelee-codecs/tests/registry.rs) cover unique format and extension registration, round trips through bytes, capability checks, unsupported data, Pixly sidecars, and failure paths that preserve existing files. Pixly path saves roll back on errors and, since F11, after process termination.
 
 On Windows x86_64 with Rust 1.95.0, A3 reran formatting, Clippy on all targets and features, all 143 all-feature workspace tests, native and WASI document smoke, browser WebAssembly library checks, Android example compilation, and both offline fixture suites. Live LibreSprite 1.3 comparisons matched rendered pixels and normalized sheet JSON and reproduced the five known ASE metadata differences tracked in A01 and A05. Interactive desktop file dialogs and browser and Android UI runtime remain unverified.
 

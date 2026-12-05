@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use crate::{Error, Project, Result, png_codec, read_file, stage_write};
+use crate::{Error, Project, Result, png_codec, read_file};
 use pixelee_core::{BlendMode, Cel, CelData, Depth, Image, Layer, Rect, Sprite};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
 
@@ -72,8 +72,10 @@ struct Index {
 }
 
 pub fn open(path: &Path) -> Result<Project> {
+    let png_path = path.with_extension("png");
+    recover(path, &png_path)?;
     let xml = read_file(path, MAX_METADATA_BYTES)?;
-    let png = read_file(&path.with_extension("png"), crate::MAX_FILE_BYTES)?;
+    let png = read_file(&png_path, crate::MAX_FILE_BYTES)?;
     decode(&xml, &png)
 }
 
@@ -241,65 +243,210 @@ pub fn save(sprite: &Sprite, path: &Path) -> Result<()> {
     save_pair(path, &png_path, &encoded.metadata, &encoded.sheet)
 }
 
-/// Stages both Pixly files and replaces the PNG sheet before the `.anim` metadata,
-/// restoring or removing the PNG sheet if metadata replacement returns an error.
+// A Pixly project is two files, and no file system replaces two files at once.
+// A save therefore keeps a journal next to the `.anim` file:
+//
+// 1. Write both new files to `<target>.pixelee-new`.
+// 2. Atomically write `<anim>.pixelee-journal`, which records which targets existed.
+// 3. For the sheet and then the metadata, move the old target to
+//    `<target>.pixelee-old` and the new file onto the target.
+// 4. Delete the journal. This is the commit point.
+// 5. Delete the backups.
+//
+// Opening or saving the project first rolls back any journal it finds: backups
+// return to their targets and targets that did not exist before are removed.
+// A save that stops at any point before step 4, by an error or by the process
+// ending, therefore leaves the previous project, and one that reaches step 4
+// leaves the new one.
+const JOURNAL: &str = "pixelee-journal";
+const STAGED: &str = "pixelee-new";
+const BACKUP: &str = "pixelee-old";
+const JOURNAL_HEADER: &str = "pixelee pixly save journal 1";
+
+/// A point in the save sequence, reported before it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Journal,
+    SheetBackup,
+    Sheet,
+    MetadataBackup,
+    Metadata,
+    Commit,
+    Cleanup,
+}
+
+/// Which targets existed before the save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Existed {
+    sheet: bool,
+    metadata: bool,
+}
+
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Replaces the `.anim` metadata and its PNG sheet as one unit. See the comment above.
 pub(crate) fn save_pair(path: &Path, png_path: &Path, metadata: &[u8], sheet: &[u8]) -> Result<()> {
+    save_pair_with(path, png_path, metadata, sheet, &mut |_| Ok(()))
+}
+
+fn save_pair_with(
+    path: &Path,
+    png_path: &Path,
+    metadata: &[u8],
+    sheet: &[u8],
+    hook: &mut dyn FnMut(Step) -> io::Result<()>,
+) -> Result<()> {
     if path.is_dir() || png_path.is_dir() {
         return Err(Error::Invalid("Pixly output path is a directory"));
     }
-    let staged_metadata = stage_write(path, |file| Ok(file.write_all(metadata)?))?;
-    let staged_sheet = stage_write(png_path, |file| Ok(file.write_all(sheet)?))?;
-    replace_pair(png_path, staged_sheet, || {
-        staged_metadata.persist(path).map_err(|error| error.error)?;
-        Ok(())
+    recover(path, png_path)?;
+    let existed = Existed {
+        sheet: existing_file(png_path)?,
+        metadata: existing_file(path)?,
+    };
+    // A rollback restores any backup it finds, so none may be left from an earlier save.
+    remove_leftovers(path, png_path)?;
+    let journal = sibling(path, JOURNAL);
+    let staged_journal = sibling(&journal, STAGED);
+    let text = format!(
+        "{JOURNAL_HEADER}\nsheet existed: {}\nmetadata existed: {}\n",
+        existed.sheet, existed.metadata
+    );
+    let staged = write_synced(&sibling(png_path, STAGED), sheet)
+        .and_then(|()| write_synced(&sibling(path, STAGED), metadata))
+        .and_then(|()| write_synced(&staged_journal, text.as_bytes()));
+    if let Err(error) = staged {
+        let _ = remove_staged(path, png_path);
+        return Err(error.into());
+    }
+    let result = hook(Step::Journal)
+        .and_then(|()| fs::rename(&staged_journal, &journal))
+        .and_then(|()| commit(path, png_path, existed, hook));
+    if let Err(error) = result {
+        return match roll_back(path, png_path, existed) {
+            Ok(()) => Err(error.into()),
+            Err(restore) => Err(Error::Codec(format!(
+                "Pixly save failed ({error}) and the previous files could not be restored yet ({restore}). Opening the project restores them."
+            ))),
+        };
+    }
+    // The save is committed. Backups that cannot be removed now go with the next open or save.
+    if hook(Step::Cleanup).is_ok() {
+        let _ = remove_leftovers(path, png_path);
+    }
+    Ok(())
+}
+
+fn commit(
+    path: &Path,
+    png_path: &Path,
+    existed: Existed,
+    hook: &mut dyn FnMut(Step) -> io::Result<()>,
+) -> io::Result<()> {
+    let files = [
+        (png_path, existed.sheet, Step::SheetBackup, Step::Sheet),
+        (path, existed.metadata, Step::MetadataBackup, Step::Metadata),
+    ];
+    for (target, existed, backup_step, replace_step) in files {
+        if existed {
+            hook(backup_step)?;
+            fs::rename(target, sibling(target, BACKUP))?;
+        }
+        hook(replace_step)?;
+        fs::rename(sibling(target, STAGED), target)?;
+    }
+    hook(Step::Commit)?;
+    fs::remove_file(sibling(path, JOURNAL))
+}
+
+/// Rolls back a save that stopped before its commit point. Returns whether one was found.
+/// Without a journal it only tries to remove leftover files, which are never needed then.
+pub fn recover(path: &Path, png_path: &Path) -> Result<bool> {
+    let journal = match fs::read_to_string(sibling(path, JOURNAL)) {
+        Ok(journal) => journal,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // Opening may happen in a read-only folder, so this cleanup is best effort.
+            let _ = remove_leftovers(path, png_path);
+            return Ok(false);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let existed = parse_journal(&journal).ok_or_else(|| {
+        Error::Codec(format!(
+            "unreadable Pixly save journal at {}",
+            sibling(path, JOURNAL).display()
+        ))
+    })?;
+    roll_back(path, png_path, existed)?;
+    Ok(true)
+}
+
+fn parse_journal(text: &str) -> Option<Existed> {
+    let mut lines = text.lines();
+    if lines.next()? != JOURNAL_HEADER {
+        return None;
+    }
+    let mut value = |name: &str| lines.next()?.strip_prefix(name)?.parse().ok();
+    Some(Existed {
+        sheet: value("sheet existed: ")?,
+        metadata: value("metadata existed: ")?,
     })
 }
 
-fn replace_pair(
-    png_path: &Path,
-    sheet: tempfile::NamedTempFile,
-    commit_metadata: impl FnOnce() -> io::Result<()>,
-) -> Result<()> {
-    let backup = match fs::symlink_metadata(png_path) {
-        Ok(info) if info.is_file() => Some(stage_write(png_path, |backup| {
-            io::copy(&mut File::open(png_path)?, backup)?;
-            backup.set_permissions(info.permissions())?;
-            Ok(())
-        })?),
-        Ok(_) => {
-            return Err(Error::Invalid(
-                "Pixly sheet destination must be a regular file",
-            ));
+/// Restores the previous targets. Every step can repeat, so a rollback that is
+/// itself interrupted finishes on the next open.
+fn roll_back(path: &Path, png_path: &Path, existed: Existed) -> io::Result<()> {
+    for (target, existed) in [(png_path, existed.sheet), (path, existed.metadata)] {
+        let backup = sibling(target, BACKUP);
+        if backup.exists() {
+            fs::rename(&backup, target)?;
+        } else if !existed {
+            remove_if_present(target)?;
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    sheet.persist(png_path).map_err(|error| error.error)?;
-    if let Err(error) = commit_metadata() {
-        match backup {
-            Some(backup) => {
-                if let Err(restore) = backup.persist(png_path) {
-                    let path = restore.file.into_temp_path();
-                    let location = path.to_path_buf();
-                    path.keep().map_err(|keep| keep.error)?;
-                    return Err(Error::Codec(format!(
-                        "Pixly metadata save failed ({error}) and the sheet could not be restored ({}). The previous sheet is at {}",
-                        restore.error,
-                        location.display()
-                    )));
-                }
-            }
-            None => {
-                if let Err(restore) = fs::remove_file(png_path) {
-                    return Err(Error::Codec(format!(
-                        "Pixly metadata save failed ({error}) and the new sheet could not be removed ({restore})"
-                    )));
-                }
-            }
-        }
-        return Err(error.into());
     }
-    Ok(())
+    remove_staged(path, png_path)?;
+    remove_if_present(&sibling(path, JOURNAL))
+}
+
+/// Removes files of earlier saves when no journal exists. Backups then belong to a
+/// committed save, and staged files to one that never reached its journal.
+fn remove_leftovers(path: &Path, png_path: &Path) -> io::Result<()> {
+    remove_if_present(&sibling(png_path, BACKUP))?;
+    remove_if_present(&sibling(path, BACKUP))?;
+    remove_staged(path, png_path)
+}
+
+fn remove_staged(path: &Path, png_path: &Path) -> io::Result<()> {
+    remove_if_present(&sibling(png_path, STAGED))?;
+    remove_if_present(&sibling(path, STAGED))?;
+    remove_if_present(&sibling(&sibling(path, JOURNAL), STAGED))
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn existing_file(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(info) if info.is_file() => Ok(true),
+        Ok(_) => Err(Error::Invalid("Pixly destination must be a regular file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 fn save_metadata(
@@ -358,37 +505,263 @@ fn save_metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env;
+    use std::process::{Command, Stdio};
 
-    #[test]
-    fn metadata_failure_restores_the_previous_sheet() {
+    const CHILD_DIR: &str = "PIXELEE_PIXLY_CHILD_DIR";
+    const CHILD_STEP: &str = "PIXELEE_PIXLY_CHILD_STEP";
+    const TERMINATED: i32 = 86;
+
+    fn old_sprite() -> Sprite {
+        let mut image = Image::blank(3, 2, Depth::Rgba, 0).unwrap();
+        image.set_pixel(1, 1, &[255, 0, 0, 255]);
+        Sprite::from_image(image).unwrap()
+    }
+
+    fn new_sprite() -> Sprite {
+        let mut image = Image::blank(4, 3, Depth::Rgba, 0).unwrap();
+        image.set_pixel(2, 0, &[0, 0, 255, 255]);
+        let mut sprite = Sprite::from_image(image).unwrap();
+        sprite.append_frame(80).unwrap();
+        sprite
+    }
+
+    /// The steps a save reaches: backups exist only for targets that existed.
+    fn steps(existing: bool) -> Vec<Step> {
+        let mut steps = vec![Step::Journal];
+        if existing {
+            steps.push(Step::SheetBackup);
+        }
+        steps.push(Step::Sheet);
+        if existing {
+            steps.push(Step::MetadataBackup);
+        }
+        steps.extend([Step::Metadata, Step::Commit, Step::Cleanup]);
+        steps
+    }
+
+    /// The `.anim` and `.png` bytes on disk, or `None` when neither exists.
+    fn pair(path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
+        let metadata = fs::read(path).ok();
+        let sheet = fs::read(path.with_extension("png")).ok();
+        match (metadata, sheet) {
+            (Some(metadata), Some(sheet)) => Some((metadata, sheet)),
+            (None, None) => None,
+            (metadata, sheet) => panic!(
+                "inconsistent pair: metadata {}, sheet {}",
+                metadata.is_some(),
+                sheet.is_some()
+            ),
+        }
+    }
+
+    fn encoded(sprite: &Sprite) -> (Vec<u8>, Vec<u8>) {
+        let bytes = encode(sprite).unwrap();
+        (bytes.metadata, bytes.sheet)
+    }
+
+    /// Journal, staged and backup files left in the folder.
+    fn leftovers(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".pixelee-"))
+            .collect()
+    }
+
+    /// Creates a folder holding the old project, or an empty one for a first save.
+    fn setup(existing: bool) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sprite.anim");
-        let png = path.with_extension("png");
-        let sprite = Sprite::blank(3, 2, Depth::Rgba).unwrap();
-        save(&sprite, &path).unwrap();
-        let previous = fs::read(&png).unwrap();
-        let replacement = stage_write(&png, |file| Ok(file.write_all(b"new sheet")?)).unwrap();
-        let result = replace_pair(&png, replacement, || {
-            assert_eq!(fs::read(&png)?, b"new sheet");
-            Err(io::Error::other("injected metadata write failure"))
-        });
-        assert!(result.is_err());
-        assert_eq!(fs::read(&png).unwrap(), previous);
-        assert_eq!(open(&path).unwrap().sprite.width, 3);
+        if existing {
+            save(&old_sprite(), &path).unwrap();
+        }
+        (dir, path)
+    }
+
+    fn previous(existing: bool) -> Option<(Vec<u8>, Vec<u8>)> {
+        existing.then(|| encoded(&old_sprite()))
     }
 
     #[test]
-    fn metadata_failure_removes_a_newly_created_sheet() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("first.anim");
+    fn a_save_replaces_both_files_and_leaves_nothing_else() {
+        for existing in [false, true] {
+            let (dir, path) = setup(existing);
+            save(&new_sprite(), &path).unwrap();
+            assert_eq!(pair(&path), Some(encoded(&new_sprite())));
+            assert_eq!(leftovers(dir.path()), Vec::<String>::new());
+            assert_eq!(open(&path).unwrap().sprite.width, 4);
+        }
+    }
+
+    #[test]
+    fn a_failure_at_any_step_keeps_the_previous_project() {
+        for existing in [false, true] {
+            for step in steps(existing) {
+                let (dir, path) = setup(existing);
+                let (metadata, sheet) = encoded(&new_sprite());
+                let result = save_pair_with(
+                    &path,
+                    &path.with_extension("png"),
+                    &metadata,
+                    &sheet,
+                    &mut |at| {
+                        if at == step {
+                            Err(io::Error::other("injected failure"))
+                        } else {
+                            Ok(())
+                        }
+                    },
+                );
+                let context = format!("existing {existing}, step {step:?}");
+                if step == Step::Cleanup {
+                    // The save is already committed, so it reports success.
+                    result.expect(&context);
+                    assert_eq!(pair(&path), Some(encoded(&new_sprite())), "{context}");
+                    recover(&path, &path.with_extension("png")).unwrap();
+                } else {
+                    assert!(result.is_err(), "{context}");
+                    assert_eq!(pair(&path), previous(existing), "{context}");
+                }
+                assert_eq!(leftovers(dir.path()), Vec::<String>::new(), "{context}");
+            }
+        }
+    }
+
+    /// Run only by `a_terminated_save_reopens_as_a_consistent_pair` in a child process.
+    #[test]
+    #[ignore = "runs as a child process of a_terminated_save_reopens_as_a_consistent_pair"]
+    fn save_child_process() {
+        let (Ok(dir), Ok(step)) = (env::var(CHILD_DIR), env::var(CHILD_STEP)) else {
+            return;
+        };
+        let path = Path::new(&dir).join("sprite.anim");
+        let (metadata, sheet) = encoded(&new_sprite());
+        save_pair_with(
+            &path,
+            &path.with_extension("png"),
+            &metadata,
+            &sheet,
+            &mut |at| {
+                if format!("{at:?}") == step {
+                    // Ends the process at once, without unwinding or cleanup.
+                    std::process::exit(TERMINATED);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_terminated_save_reopens_as_a_consistent_pair() {
+        let program = env::current_exe().unwrap();
+        for existing in [false, true] {
+            for step in steps(existing) {
+                let (dir, path) = setup(existing);
+                let context = format!("existing {existing}, step {step:?}");
+                let status = Command::new(&program)
+                    .args([
+                        "--exact",
+                        "pixly::tests::save_child_process",
+                        "--ignored",
+                        "--test-threads=1",
+                    ])
+                    .env(CHILD_DIR, dir.path())
+                    .env(CHILD_STEP, format!("{step:?}"))
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap();
+                assert_eq!(status.code(), Some(TERMINATED), "{context}");
+                let png = path.with_extension("png");
+                if step == Step::Metadata {
+                    // The case this design exists for: the new sheet is in place
+                    // and the metadata is not.
+                    assert_eq!(fs::read(&png).unwrap(), encoded(&new_sprite()).1);
+                    assert!(!path.exists() || fs::read(&path).unwrap() != encoded(&new_sprite()).0);
+                    assert!(sibling(&path, JOURNAL).exists(), "{context}");
+                }
+                let expected = if step == Step::Cleanup {
+                    Some(encoded(&new_sprite()))
+                } else {
+                    previous(existing)
+                };
+                // Reopen as the application does after a restart.
+                let opened = crate::Project::open(&path);
+                assert_eq!(pair(&path), expected, "{context}");
+                match &expected {
+                    Some(_) => assert!(opened.is_ok(), "{context}"),
+                    None => assert!(opened.is_err(), "{context}"),
+                }
+                assert_eq!(leftovers(dir.path()), Vec::<String>::new(), "{context}");
+                // The project saves normally afterwards.
+                save(&new_sprite(), &path).unwrap();
+                assert_eq!(pair(&path), Some(encoded(&new_sprite())), "{context}");
+                assert_eq!(leftovers(dir.path()), Vec::<String>::new(), "{context}");
+            }
+        }
+    }
+
+    #[test]
+    fn pixly_open_also_rolls_back_an_interrupted_save() {
+        let (dir, path) = setup(true);
         let png = path.with_extension("png");
-        let replacement = stage_write(&png, |file| Ok(file.write_all(b"new sheet")?)).unwrap();
-        let result = replace_pair(&png, replacement, || {
-            assert_eq!(fs::read(&png)?, b"new sheet");
-            Err(io::Error::other("injected first-save metadata failure"))
+        let (metadata, sheet) = encoded(&new_sprite());
+        // Simulate a save stopped after the sheet was replaced.
+        fs::rename(&png, sibling(&png, BACKUP)).unwrap();
+        fs::write(&png, &sheet).unwrap();
+        fs::write(sibling(&path, STAGED), &metadata).unwrap();
+        fs::write(
+            sibling(&path, JOURNAL),
+            format!("{JOURNAL_HEADER}\nsheet existed: true\nmetadata existed: true\n"),
+        )
+        .unwrap();
+        assert_eq!(open(&path).unwrap().sprite.width, 3);
+        assert_eq!(pair(&path), previous(true));
+        assert_eq!(leftovers(dir.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unreadable_journal_is_reported_without_changing_files() {
+        let (dir, path) = setup(true);
+        fs::write(sibling(&path, JOURNAL), "not a journal").unwrap();
+        assert!(matches!(crate::Project::open(&path), Err(Error::Codec(_))));
+        assert!(save(&new_sprite(), &path).is_err());
+        assert_eq!(pair(&path), previous(true));
+        assert_eq!(
+            leftovers(dir.path()),
+            vec!["sprite.anim.pixelee-journal".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_save_does_not_start_while_an_old_backup_remains() {
+        // A rollback restores any backup it finds, so a stale one that cannot be
+        // removed must stop the save before its journal exists.
+        let (_dir, path) = setup(true);
+        let png = path.with_extension("png");
+        fs::create_dir(sibling(&png, BACKUP)).unwrap();
+        let (metadata, sheet) = encoded(&new_sprite());
+        let result = save_pair_with(&path, &png, &metadata, &sheet, &mut |at| {
+            if at == Step::SheetBackup {
+                Err(io::Error::other("injected failure"))
+            } else {
+                Ok(())
+            }
         });
         assert!(result.is_err());
-        assert!(!png.exists());
+        assert!(!sibling(&path, JOURNAL).exists());
+        assert_eq!(pair(&path), previous(true));
+    }
+
+    #[test]
+    fn destinations_must_be_regular_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sprite.anim");
+        fs::create_dir(path.with_extension("png")).unwrap();
+        assert!(save(&new_sprite(), &path).is_err());
         assert!(!path.exists());
+        assert_eq!(leftovers(dir.path()), Vec::<String>::new());
     }
 }
