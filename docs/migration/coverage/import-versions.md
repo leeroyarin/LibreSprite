@@ -1,0 +1,186 @@
+# Versions, recorder and UI test harness acceptance matrix
+
+This matrix maps [group 4 of your aseprite2 features](../import-own.md#group-4-versions-session-recorder-and-ui-test-server) to the V, R and H task cards. Identifiers name planned Rust tests. A row changes to `Covered` when its tests pass at the integrated revision. When a test is parameterized, run every listed case before marking the row Covered.
+
+Some rows depend on open decisions in the inventory's [open questions](../import-own.md#open-questions-and-ambiguous-behaviour), numbered there. Those rows say `Decision needed (Qn)`. The implementing task records the decision in its task record, then turns the row into `Ignored (awaiting <task>)` with the chosen behaviour.
+
+Where aseprite2 names an environment variable `ASEPRITE_*`, the Rust port uses `PIXELEE_*` with the same meaning, for product identity. Its tests check the new names.
+
+## Versions
+
+### [V01](../tasks/V01.md) · Version store
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Store location | The store folder is the normalized document path plus `.versions`, created with all missing parents. | `version_store_creates_folder_next_to_document` | V01 | Ignored (awaiting V01) |
+| Manifest | A missing manifest starts fresh with format 1, the document basename and next id 1. | `version_manifest_missing_starts_fresh` | V01 | Ignored (awaiting V01) |
+| Manifest | An unparseable manifest, a manifest with the wrong format number, and one that is not a JSON object each start fresh without panicking. | `version_manifest_invalid_starts_fresh` | V01 | Ignored (awaiting V01) |
+| Manifest | On load, next id is raised to max(id) + 1 when the stored next id is lower. | `version_manifest_next_id_never_reuses_an_id` | V01 | Ignored (awaiting V01) |
+| Manifest | Every entry field round-trips: id, file, thumbnail, created, note, author, width, height, frames, layers (recursive count including groups' children), bytes. | `version_manifest_entry_round_trips_all_fields` | V01 | Ignored (awaiting V01) |
+| Manifest | Authors `user`, `agent`, `auto` and an unknown string are kept as written. | `version_manifest_keeps_any_author` | V01 | Ignored (awaiting V01) |
+| Manifest | `created` is written as local time to the second. Whether it carries a UTC offset is decided first. | `version_created_timestamp_format` | V01 | Decision needed (Q33) |
+| Save | Each save takes the next id, then increments it. Two saves within the same second get distinct ids and distinct file names. | `version_save_assigns_increasing_ids_within_one_second` | V01 | Ignored (awaiting V01) |
+| Save | The snapshot file is a complete native document named `vNNNN_YYYYMMDD-HHMMSS` with four-digit zero-padded ids, and reopening it gives the saved sprite. | `version_snapshot_reopens_to_saved_sprite` | V01 | Ignored (awaiting V01) |
+| Save | A dirty document is saved from memory. The document's own path and dirty flag do not change. | `version_save_captures_unsaved_edits_without_cleaning_document` | V01 | Ignored (awaiting V01) |
+| Thumbnail | The thumbnail is frame 0 flattened, scaled so the longest side is 128 px. A sprite smaller than 128 px is not upscaled. Cover wide, tall, square and 1×1 sprites. | `version_thumbnail_fits_128_without_upscaling` | V01 | Ignored (awaiting V01) |
+| Thumbnail | A thumbnail write failure still saves the version, and the entry still names the thumbnail file. | `version_thumbnail_failure_keeps_version` | V01 | Ignored (awaiting V01) |
+| Save failure | When the snapshot write fails, save returns an error, the manifest is unchanged and the id is not consumed: the next successful save uses it. | `version_snapshot_failure_does_not_consume_id` | V01 | Ignored (awaiting V01) |
+| Atomic write | The manifest is written to a temporary file and renamed. A failed rename returns an error rather than reporting success. | `version_manifest_write_is_atomic_and_checked` | V01 | Ignored (awaiting V01) |
+| List | Lists all versions in a defined order. The order (ascending as the code does, or newest first as the doc says) is decided first. | `version_list_order` | V01 | Decision needed (Q33) |
+| Delete | Delete removes the snapshot, the thumbnail and the entry. A missing thumbnail or snapshot file is ignored. Next id is not decremented. | `version_delete_removes_files_and_keeps_next_id` | V01 | Ignored (awaiting V01) |
+| Delete | Deleting an unknown id, id 0 and a negative id fails and changes nothing. | `version_delete_rejects_unknown_and_non_positive_ids` | V01 | Ignored (awaiting V01) |
+| Rebuild | A corrupt or missing manifest with snapshots present: either rebuild the list by scanning the files, or list nothing. The choice is decided first. With rebuild, ids and next id come from the file names. | `version_manifest_rebuild_by_scan` | V01 | Decision needed (Q33) |
+| Cache | An external manifest change is seen on the next read, including a change of equal size within the same second. | `version_manifest_cache_sees_external_change` | V01 | Ignored (awaiting V01) |
+| Storage | The store works over a byte-storage interface, so a browser or Android host can supply it. An in-memory store passes the same save, list and delete cases. | `version_store_runs_on_in_memory_storage` | V01 | Decision needed (Q34) |
+
+### [V02](../tasks/V02.md) · Pixel diff
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Diff classes | Both pixels transparent gives transparent and counts nothing. | `version_diff_both_transparent_is_unchanged` | V02 | Ignored (awaiting V02) |
+| Diff classes | Identical pixels give gray (r + 2g + b) / 4 with alpha × 90 / 256, and count nothing. Check a fully opaque and a half-transparent pixel. | `version_diff_identical_is_dimmed_gray` | V02 | Ignored (awaiting V02) |
+| Diff classes | Transparent in the version and visible now is added, drawn (16, 245, 150). | `version_diff_added_pixel` | V02 | Ignored (awaiting V02) |
+| Diff classes | Visible in the version and transparent now is removed, drawn (255, 60, 90). | `version_diff_removed_pixel` | V02 | Ignored (awaiting V02) |
+| Diff classes | Visible in both with any channel different is modified, drawn (255, 190, 20). Cover a color change and an alpha-only change. | `version_diff_modified_pixel` | V02 | Ignored (awaiting V02) |
+| Counts | changed = added + removed + modified, and total = width × height of the compared area. | `version_diff_counts_are_consistent` | V02 | Ignored (awaiting V02) |
+| Sizes | Different sprite sizes compare over (max width, max height). Pixels outside a sprite count as transparent, so a grown canvas reports added pixels. | `version_diff_different_sizes_use_union_area` | V02 | Ignored (awaiting V02) |
+| Frames | The frame index is clamped per sprite: frame 5 of a 3-frame version compares its last frame. The result reports the compared frame (0-based) and both frame counts. | `version_diff_clamps_frame_per_sprite` | V02 | Ignored (awaiting V02) |
+| Flattening | Both frames are flattened with layer visibility, opacity and blend modes before comparing, so a hidden-layer change counts as no change. | `version_diff_compares_flattened_visible_result` | V02 | Ignored (awaiting V02) |
+| Color modes | Indexed and grayscale sprites compare by their rendered colors, including an indexed sprite compared with an RGB one. | `version_diff_compares_rendered_colors_across_modes` | V02 | Ignored (awaiting V02) |
+
+### [V03](../tasks/V03.md) · Version commands and restore
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Save Version | Parameters `note` (default empty) and `author` (default `user`) are stored. With the dialog, its text replaces `note`; the entry is limited to 256 characters. | `save_version_command_stores_note_and_author` | V03 | Ignored (awaiting V03) |
+| Save Version | An untitled document runs Save As first. Cancelling Save As, or having no UI, saves no version and reports nothing. | `save_version_untitled_requires_save_as` | V03 | Ignored (awaiting V03) |
+| Save Version | Success reports "Version #NNNN saved". A snapshot failure reports "Failed to save project version." | `save_version_reports_result` | V03 | Ignored (awaiting V03) |
+| Enabled state | All five version commands are enabled only with an open document. | `version_commands_need_an_open_document` | V03 | Ignored (awaiting V03) |
+| Version History | An untitled document shows "Please save this document before viewing version history." | `version_history_untitled_shows_save_first` | V03 | Ignored (awaiting V03) |
+| Restore | A missing entry or a missing snapshot file fails and leaves the document unchanged. | `restore_version_missing_entry_or_file_fails` | V03 | Ignored (awaiting V03) |
+| Restore | Before restoring, an automatic backup version is saved with author `auto` and note "Auto-backup before restoring vNNNN". | `restore_version_saves_auto_backup_first` | V03 | Ignored (awaiting V03) |
+| Restore | If the backup fails, decide whether restore continues and what the message says (the original continues and reports "backup v0000"). | `restore_version_backup_failure` | V03 | Decision needed (Q32) |
+| Restore | A snapshot that fails to load returns an error, leaves the document unchanged, and keeps the backup version. | `restore_version_load_failure_keeps_document_and_backup` | V03 | Ignored (awaiting V03) |
+| Restore | Restore keeps the document's path, including a `.png` path, and leaves it dirty. Whether restore is one undoable edit or replaces the document and its history is decided first. Test undo after restore for the chosen behaviour. | `restore_version_replaces_content` | V03 | Decision needed (Q32) |
+| Restore | Success reports "Restored vNNNN (backup vNNNN created)". | `restore_version_reports_backup_id` | V03 | Ignored (awaiting V03) |
+| Open copy | Opens the snapshot as a new document named `<title> (vNNNN).<ext>` in the original folder, at a path that does not exist yet. The current document is unchanged. | `open_version_copy_creates_new_document` | V03 | Ignored (awaiting V03) |
+| Open copy | Whether the copy is read-only is decided first. | `open_version_copy_read_only` | V03 | Decision needed (Q35) |
+| Open copy | A missing entry or file reports "Failed to open version as copy." | `open_version_copy_missing_fails` | V03 | Ignored (awaiting V03) |
+| Ids | Restore, open and delete ignore an id of 0 or below. | `version_commands_ignore_non_positive_ids` | V03 | Ignored (awaiting V03) |
+
+### [V04](../tasks/V04.md) · Save Version dialog and History window
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| List | Each row reads `vNNNN MM-DDTHH:MM - note`, with notes longer than 33 characters cut to 33 plus "...". The newest version is selected on opening. | `version_history_list_labels_and_selection` | V04 | Ignored (awaiting V04) |
+| Diff panels | The three panels are titled "vNNNN [Fk]", "Now [Fk]" and "Diff (Npx)", and the details label shows the changed percentage and `+added/-removed/~modified`. | `version_history_diff_panel_titles` | V04 | Ignored (awaiting V04) |
+| Frame stepper | Shows `n / N` over the larger frame count, wraps at both ends, and is disabled when that count is 1. | `version_history_frame_stepper_wraps` | V04 | Ignored (awaiting V04) |
+| Diff cache | Holds one loaded snapshot and up to 32 diffs keyed by version and frame, evicting the oldest first. A deleted version's entries are dropped. | `version_history_diff_cache_evicts_oldest` | V04 | Ignored (awaiting V04) |
+| Live document | The "Now" panel uses the current unsaved state; an edit made while the window is open shows on the next refresh. | `version_history_uses_unsaved_state` | V04 | Ignored (awaiting V04) |
+| Buttons | Restore asks "Restore version #NNNN? Current unsaved changes will be backed up automatically before restoring." and closes the window on success. Cancel changes nothing. | `version_history_restore_confirms` | V04 | Ignored (awaiting V04) |
+| Buttons | Delete asks "Are you sure you want to delete version #NNNN?" and removes the row on success. Cancel changes nothing. | `version_history_delete_confirms` | V04 | Ignored (awaiting V04) |
+| Buttons | Open Copy opens a new tab and leaves the window open. Close closes it. | `version_history_open_copy_and_close` | V04 | Ignored (awaiting V04) |
+| Empty | A saved document with no versions shows an empty list with the action buttons disabled. | `version_history_empty_store` | V04 | Ignored (awaiting V04) |
+| Save dialog | The Save Version dialog's entry starts empty and accepts up to 256 characters; Cancel saves nothing. | `save_version_dialog_entry_limits` | V04 | Ignored (awaiting V04) |
+| Menus | File > Save Version... (Ctrl+Alt+S, Cmd+Alt+S on macOS) and File > Version History... exist. | `version_menu_items_and_shortcut` | V04 | Ignored (awaiting V04) |
+
+## Session recorder
+
+### [R01](../tasks/R01.md) · Recorder core
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Preferences | Defaults are enabled, screenshots on and a 1000 MB limit. A limit below 50 MB acts as 50. | `recorder_preferences_defaults_and_minimum` | R01 | Ignored (awaiting R01) |
+| Session folder | No folder is created until the first event. The folder is named from local time `YYYYMMDD-HHMMSS`, with `-2`, `-3` and so on when the name exists. | `recorder_creates_session_folder_lazily_with_unique_name` | R01 | Ignored (awaiting R01) |
+| Session folder | A folder creation failure stops recording for the rest of the run without retrying or panicking. | `recorder_folder_failure_disables_recording` | R01 | Ignored (awaiting R01) |
+| Pruning | Before a new session, the oldest folders by name are deleted until the total is within the limit. Whether only session-named folders may be deleted is decided first; the original deletes any folder. | `recorder_prunes_oldest_sessions_to_limit` | R01 | Decision needed (Q36) |
+| Event lines | Every line is one JSON object with `type`, `t` (milliseconds since start, never decreasing) and `time` (local HH:MM:SS), and is flushed when written. | `recorder_lines_have_type_time_and_monotonic_t` | R01 | Ignored (awaiting R01) |
+| Event schema | Each event type in the inventory's table writes its listed fields, and omits optional fields when empty: `mods` when no modifier is held, `repeat` unless above 0, `char` unless printable. | `recorder_event_fields_match_schema` | R01 | Ignored (awaiting R01) |
+| Text input | `char` is written only for code points of 32 and above; non-ASCII becomes "?". Whether typed text is recorded at all is decided first. | `recorder_char_field_rules` | R01 | Decision needed (Q36) |
+| Off state | While off, no events or screenshots are written and a pending screenshot is cleared. `recorder_off` is written only if a session file is open; `recorder_on` opens a session if needed. | `recorder_off_writes_nothing` | R01 | Ignored (awaiting R01) |
+| Screenshots | A screenshot is due 150 ms after a trigger, at most one per 500 ms, and a note forces one. Use an injected clock. | `recorder_screenshot_timing_rules` | R01 | Ignored (awaiting R01) |
+| Screenshots | Screenshots are written as numbered PNGs (`shots/NNNNNN.png`) on a worker thread. The `shot` event names the file, reason and size, and the file has a valid PNG signature. | `recorder_screenshots_are_numbered_pngs` | R01 | Ignored (awaiting R01) |
+| Screenshot queue | The queue holds 8. A ninth pending shot is dropped. Whether a dropped shot still logs its event is decided first. | `recorder_screenshot_queue_limit` | R01 | Decision needed (Q36) |
+| Shutdown | A normal stop drains the queue and writes `session_end` last. | `recorder_shutdown_drains_and_ends_session` | R01 | Ignored (awaiting R01) |
+| Robustness | A write error, including a full disk, is ignored without panicking; a crash leaves at most one truncated last line, and a reader skips it. | `recorder_write_errors_are_ignored` | R01 | Ignored (awaiting R01) |
+| Gating | A non-empty `PIXELEE_UITEST_DIR` blocks recording unless `PIXELEE_RECORD=1`. While blocked, toggling still saves the preference. | `recorder_blocked_under_test_harness_unless_forced` | R01 | Ignored (awaiting R01) |
+| Reader | The session summary tool lists sessions, prints notes with the 25 events before each, hides drag samples with `--no-drag`, and skips lines that fail to parse. | `recorder_summary_lists_notes_with_context` | R01 | Ignored (awaiting R01) |
+| Replay | Replaying a recording is not part of the original. Whether the port adds it is decided first. | `recorder_replay` | R01 | Decision needed (Q37) |
+
+### [R02](../tasks/R02.md) · Editor observer stream and undo labels
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Undo labels | Every committed edit has a label, and undo and redo report it. Cover a paint stroke, a layer command and a scripted transaction. | `edit_history_steps_have_labels` | R02 | Ignored (awaiting R02) |
+| Command events | Each executed command reports its id, name and parameters; a cancelled command is marked cancelled. | `observer_reports_commands_and_cancellation` | R02 | Ignored (awaiting R02) |
+| Edit events | Each committed edit reports its undo label once. A gesture with many pointer events reports one edit. | `observer_reports_one_edit_per_gesture` | R02 | Ignored (awaiting R02) |
+| Site events | Changing the document, layer, frame or tool reports a site event with file, size, layer, frame (1-based) and tool. Repeating the same site reports nothing. | `observer_deduplicates_site_events` | R02 | Ignored (awaiting R02) |
+| Active document | Only the active document's edits are reported, and the observer follows the active document when it changes. | `observer_follows_active_document` | R02 | Ignored (awaiting R02) |
+| Lifetime | Closing a document or editor while observed is safe, and later events do not refer to it. | `observer_survives_closed_document_and_editor` | R02 | Ignored (awaiting R02) |
+
+### [R03](../tasks/R03.md) · Studio wiring
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Input capture | Mouse moves without a button and key releases are not recorded. Drag samples are at most every 60 ms. Modifier-only keys and key repeats do not trigger screenshots. | `recorder_input_filter_rules` | R03 | Ignored (awaiting R03) |
+| Widget path | The widget path has up to four levels, outermost first, joined by " > ". Each level is the widget kind plus its id, or its text cut to 24 characters plus "...". Text-entry contents never appear. | `recorder_widget_path_format` | R03 | Ignored (awaiting R03) |
+| View events | Zoom and scroll changes are polled every 100 ms for the active editor and the last one under the pointer. The first sighting records only a baseline. | `recorder_view_events_poll_with_baseline` | R03 | Ignored (awaiting R03) |
+| Toggle | Help > Record Session flips the preference, writes `recorder_on` or `recorder_off`, and shows the matching tip. Its checked state follows the preference. | `toggle_session_recorder_command` | R03 | Ignored (awaiting R03) |
+| Mark a Problem | Ctrl+Alt+M opens "What did you expect, and what happened instead?" with a 512-character entry. Save writes a `note` with context and forces a screenshot. Cancel writes nothing. | `mark_problem_writes_note_and_screenshot` | R03 | Ignored (awaiting R03) |
+| Mark a Problem | With recording off it shows "Session recording is off (Help > Record Session)"; when blocked it shows "Could not write the note (recording is off)"; without a UI it does nothing. | `mark_problem_off_and_blocked_messages` | R03 | Ignored (awaiting R03) |
+| Folder | Help > Open Session Recordings Folder creates the folder if needed and asks the host to open it. | `open_recordings_folder_creates_it` | R03 | Ignored (awaiting R03) |
+| Start and stop order | The test server starts before the recorder, and the recorder stops first at shutdown. | `recorder_and_test_server_start_stop_order` | R03 | Ignored (awaiting R03) |
+| End to end | A recorded session of a stroke, a key, a wheel zoom, a scripted command and a note contains the matching events in order, with real screenshots, and nothing after `recorder_off`. This ports `recorder_test.py`. | `recorder_end_to_end_session` | R03 | Ignored (awaiting R03) |
+
+## UI test harness
+
+### [H01](../tasks/H01.md) · Document-state JSON
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Schema | Version 1 with `version`, `uiAvailable`, `sprite` (width, height, frames, 0-based frame, filename) and `layers` (name, kind, visible, editable, active, cel bounds when present), `activeLayer` and `tool`. | `state_json_generic_schema` | H01 | Ignored (awaiting H01) |
+| No document | With no open document, `sprite` is null and `layers` is empty. | `state_json_without_document` | H01 | Ignored (awaiting H01) |
+| Layer kinds | Group, image and other layers report `group`, `image` and `other`; nested layers are listed in order. | `state_json_layer_kinds` | H01 | Ignored (awaiting H01) |
+| Hash | The pixel hash is 16 lowercase hex digits of 64-bit FNV-1a over every pixel value in the rectangle, transparent included, with pixels outside the cel counted as 0 and the cel offset applied. Check against a hand-computed value. | `state_json_pixel_hash_is_fnv1a` | H01 | Ignored (awaiting H01) |
+| Headless | The same JSON is available from the CLI without a window, written to a file or to standard output when no file is given. | `state_json_headless_cli_output` | H01 | Ignored (awaiting H01) |
+| Extensions | A feature, such as Six Surface Studio, can add its own section without changing the generic part. | `state_json_accepts_extension_sections` | H01 | Ignored (awaiting H01) |
+| Studio faces | Whether `studio.faces` is an array or keyed by face is decided first. | `state_json_studio_faces_shape` | H01 | Decision needed (Q39) |
+
+### [H02](../tasks/H02.md) · File-protocol test server
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Transport | Whether to keep the file protocol or use a socket, and whether to add authentication for script execution, is decided first. The rows below assume the file protocol. | `test_server_transport` | H02 | Decision needed (Q38) |
+| Enablement | The server runs only with `PIXELEE_UITEST_DIR` set and a window, never in batch mode. | `test_server_starts_only_in_gui_with_dir` | H02 | Ignored (awaiting H02) |
+| Start | Starting creates the folder and writes `ready.json` with ready true and the process id. | `test_server_writes_ready_file` | H02 | Ignored (awaiting H02) |
+| Bad commands | An empty, unparseable or non-object `cmd.json` is retried. After 200 failed reads it is deleted, logged as `bad cmd.json`, and answered with id -1, ok false and "bad json". | `test_server_retries_then_rejects_bad_json` | H02 | Ignored (awaiting H02) |
+| Execution | A valid command is deleted, run alone, and answered in `res.json` with its id, `ok`, `uiMaxGapMs` and `cursor`, after a settle step (default 60 ms). | `test_server_answers_with_id_and_timing` | H02 | Ignored (awaiting H02) |
+| Errors | Unknown ops, missing widgets, unknown keys and a screenshot without a path give `ok` false with the listed messages. A failure inside an op gives `ok` false rather than stopping the server. | `test_server_error_replies` | H02 | Ignored (awaiting H02) |
+| Atomic files | Replies are written atomically; a client never reads a partial `res.json`. | `test_server_writes_replies_atomically` | H02 | Ignored (awaiting H02) |
+| Log | `server.log` has one begin and one finish line per command, with the id, op and result. | `test_server_log_lines` | H02 | Ignored (awaiting H02) |
+| Basic ops | `ping`, `state`, `sleep`, `quit` (normal close, may prompt) and `kill` (no reply) behave as listed. | `test_server_basic_ops` | H02 | Ignored (awaiting H02) |
+| Script op | The script op runs JavaScript (replacing `lua`) and returns output, errors and an ok flag. A script that opens a modal dialog ends the command with an error the client can recognize. | `test_server_script_op_and_modal_dialog` | H02 | Ignored (awaiting H02) |
+
+### [H03](../tasks/H03.md) · Input injection, widget tree and screenshots
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Native input | By default, real OS input is ignored while testing; `PIXELEE_UITEST_REAL_INPUT=1` keeps it. The reported pointer position is the injected one. | `test_server_ignores_native_input_by_default` | H03 | Ignored (awaiting H03) |
+| Widget tree | `ui` returns the window tree with role, name, bounds, visibility, enabled and focus state, limited by `maxDepth` (default 40), and `all` includes hidden widgets. | `test_server_ui_tree` | H03 | Ignored (awaiting H03) |
+| Find | `find` by exact text, exact id or kind substring, with `nth`, returns only visible matches. At least one selector is required. | `test_server_find_selectors` | H03 | Ignored (awaiting H03) |
+| Pointer ops | `mouse_move`, `mouse_down`, `mouse_up`, `click`, `click_widget`, `double_click` and `wheel` accept a position or selector, a button (left, right, middle) and modifiers, with the listed step timings. | `test_server_pointer_ops` | H03 | Ignored (awaiting H03) |
+| Drag | `drag` interpolates 8 steps per segment through every `via` point, pressing and releasing after three steps. | `test_server_drag_via_points` | H03 | Ignored (awaiting H03) |
+| Keys | `key` accepts the listed names; a single uppercase letter adds Shift. `type` sends each supported character. Decide whether unsupported characters are an error rather than skipped. | `test_server_key_and_type` | H03 | Ignored (awaiting H03) |
+| Cursor | `cursor` reports the current cursor shape from the listed set, or `outside`. | `test_server_cursor_names` | H03 | Ignored (awaiting H03) |
+| Screenshot | `screenshot` writes the window image to the given path, in the format of its extension, and returns its size and scale. | `test_server_screenshot_op` | H03 | Ignored (awaiting H03) |
+| Active cel | `active_cel_screen` returns the active cel's screen rectangle and scale. | `test_server_active_cel_screen` | H03 | Ignored (awaiting H03) |
+| First click | The first injected click after launch is not swallowed by window activation, or the harness documents and handles it. | `test_server_first_click_reaches_target` | H03 | Ignored (awaiting H03) |
+
+### [H04](../tasks/H04.md) · Ported UI test scripts
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Client | The test client offers the operations of the original Python client, plus `wait_for`, `dismiss_dialogs` and `widgets_with_text`, and isolates the user folder for each run. | `uitest_client_api` | H04 | Ignored (awaiting H04) |
+| Runner | One runner executes the headless script suites, the golden checks and every UI test, and exits non-zero on any failure. `--no-ui` skips the UI tests. | `run_all_reports_failures` | H04 | Ignored (awaiting H04) |
+| Recorder suite | The 15 checks of `recorder_test.py` pass against the Rust build. | `recorder_suite_port` | H04 | Ignored (awaiting H04) |
+| Version suite | New UI tests cover saving, listing, diffing, restoring, opening a copy and deleting a version, since the original has none. | `version_suite` | H04 | Ignored (awaiting H04) |
