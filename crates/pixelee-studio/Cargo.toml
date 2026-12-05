@@ -1,0 +1,26 @@
+[package]
+name = "pixelee-studio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+pixelee-core.workspace = true
+pixelee-codecs.workspace = true
+serde_json = "1"
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"], optional = true }
+rfd = { version = "0.18", optional = true }
+pixelee-scripting = { path = "../pixelee-scripting", optional = true }
+cap-std = { version = "4", optional = true }
+libarchive_oxide = { version = "0.2", default-features = false, features = ["gzip"], optional = true }
+rar-rs = { version = "0.19", optional = true }
+tempfile = "3"
+quick-xml = { version = "0.42", optional = true }
+arboard = { version = "3.7", optional = true }
+
+[features]
+extensions = ["dep:cap-std", "dep:libarchive_oxide", "dep:rar-rs"]
+extensions-7z = ["extensions", "libarchive_oxide/sevenz"]
+scripting = ["dep:pixelee-scripting"]
+desktop = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:quick-xml"]

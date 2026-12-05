@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.leeroyarin.pixeleestudio</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-only</project_license>
+  <name>Pixelee Studio</name>
+  <summary>Create pixel art and animate sprites</summary>
+  <description>
+    <p>Draw on a pixel canvas, organize artwork into layers, and animate it on a timeline. Open ASE sprite files and export frames and sprite sheets.</p>
+  </description>
+  <launchable type="desktop-id">io.github.leeroyarin.pixeleestudio.desktop</launchable>
+  <provides>
+    <mediatype>image/x-aseprite</mediatype>
+  </provides>
+</component>

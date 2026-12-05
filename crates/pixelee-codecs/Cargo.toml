@@ -1,0 +1,17 @@
+[package]
+name = "pixelee-codecs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+pixelee-core.workspace = true
+thiserror.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+png = "0.18"
+tempfile = "3"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "qoi", "tga"] }
+oxideav-webp = { version = "0.3.2", default-features = false }
+quick-xml = { version = "0.42", features = ["serialize"] }
+serde = { version = "1", features = ["derive"] }

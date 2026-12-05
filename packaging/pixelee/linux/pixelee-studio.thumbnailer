@@ -1,0 +1,4 @@
+[Thumbnailer Entry]
+TryExec=pixelee-studio
+Exec=pixelee-studio --thumbnail %i %o %s
+MimeType=image/x-aseprite;

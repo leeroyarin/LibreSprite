@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Pixelee Studio
+GenericName=Pixel Art Editor
+Comment=Draw and animate sprites
+Exec=pixelee-studio %F
+Icon=io.github.leeroyarin.pixeleestudio
+Terminal=false
+Categories=Graphics;2DGraphics;RasterGraphics;
+MimeType=image/x-aseprite;
+StartupWMClass=io.github.leeroyarin.pixeleestudio

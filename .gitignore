@@ -24,3 +24,6 @@ build
 /.cache/
 *~
 /android/
+
+# Cargo output
+/target/
