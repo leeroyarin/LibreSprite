@@ -10,6 +10,20 @@
 - Reuse test infrastructure and add meaningful checks for changed behavior.
 - Use `Assisted-by: Codex` in commits with substantial agent assistance.
 
+## Architecture rules
+
+- Read [RULES.md](RULES.md) before changing anything under `crates/`, and follow it in every task.
+- Read [HANDOFF.md](HANDOFF.md) for the current status, the known rule violations, and the agreed work order. Follow that order unless the user asks otherwise.
+- Do not extend code listed as a known violation. Move it toward the rule first, or record in HANDOFF.md why that was not possible.
+- If a request conflicts with RULES.md, tell the user before implementing it.
+- Update HANDOFF.md in the same change whenever a status, a known gap, or a verification result changes.
+
+## Multi-agent migration
+
+- Three agents (A1, A2, A3) share this checkout. Before any migration work, read [MIGRATION.md](MIGRATION.md) and follow its protocol for identity, claiming tasks, heartbeats, requests, takeover, worktrees, and carryover.
+- Take work only from the task board in MIGRATION.md, and change only the paths of the task you hold.
+- Write status reports only to your own log in `docs/migration/status/`, and read the other agents' logs at every heartbeat.
+
 ## graphify
 
 This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.

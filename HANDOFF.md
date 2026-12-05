@@ -2,12 +2,16 @@
 
 This handoff records the Rust migration on the `work` branch through implementation commit `3194e98ec`. The Rust CLI and desktop development build are usable today. The overall migration is **partial**. The C++ application remains the compatibility reference, and the shipping browser and Android builds still use the legacy pipeline.
 
+All Rust work follows [RULES.md](RULES.md). The [architecture review](#architecture-review) lists where the current code breaks those rules and the order in which to fix it.
+
+For parallel migration work, use the [three-agent plan and task queue](MIGRATION.md) to claim work, post progress, and coordinate integration.
+
 ## Plan and implementation status
 
 | Area | Planned outcome | Implemented scope | Status and remaining work |
 | --- | --- | --- | --- |
 | Product identity | Ship as **Pixelee Studio** | Rust executable `pixelee-studio`, application ID `io.github.leeroyarin.pixeleestudio`, branded desktop window, Linux launch and thumbnail metadata, and supported LibreSprite profile import | **Partial.** Legacy platform packages, workflows, and assets still carry LibreSprite identifiers. Preserve upstream credits and license notices. |
-| Rust workspace | Share one editor engine across platforms and entry points | Rust 2024 Cargo workspace. `pixelee-core` owns sprites, layers, frames, cels, rendering, and edit history. Codecs and Boa scripting depend on core independently. The studio crate consumes those libraries and isolates desktop, scripting, and archive features. | **Implemented for the current Rust scope.** Further desktop and scripting commands still need shared editing operations as they are ported. |
+| Rust workspace | Share one editor engine across platforms and entry points | Rust 2024 Cargo workspace. `pixelee-core` owns sprites, layers, frames, cels, rendering, and edit history. Codecs and Boa scripting depend on core independently. The studio crate consumes those libraries and isolates desktop, scripting, and archive features. | **Partial.** The crate split is sound, but the shared `Session` covers only open, history, and save. Editing commands and tools live in the desktop frontend, so other frontends cannot reuse them. See [architecture review](#architecture-review) findings 1 and 4. |
 | Headless workflows | Match LibreSprite batch and sprite-sheet workflows | Ordered batch operations, frame filtering, image and sheet export, trim, padding, packing, JSON metadata, and thumbnails | **Partial parity.** PNG pixels and normalized JSON matched LibreSprite 1.3 on the tested indexed, tagged RGBA, and numbered export fixtures. Expand the reference fixture matrix before switching defaults. |
 | File formats | Preserve editable projects and cover raster and animation interchange | ASE/ASEPRITE with all three depths, linked cels, palettes, tags, and byte preservation for unchanged inputs. PNG, GIF, BMP, ICO, JPEG, QOI, TGA, WebP, PCX, FLI/FLC, and Pixly ANIM/PNG support. | **Partial parity.** Edited ASE saves fail explicitly for unsupported chunks. WebP export is still-image only, FLI/FLC export requires indexed input, and Pixly export requires RGBA with ungrouped layers. |
 | Native desktop | Provide a Rust editor using egui, eframe, and wgpu | Canvas, pencil, eraser, picker, selection, palette, clipboard, layers, timeline, playback, onion skin, undo/redo, and supported profile import | **Partial.** Linux editing was smoke-tested. Full tools and legacy workflow parity, installer cutover, and native Windows/macOS runtime verification remain open. |
@@ -24,10 +28,38 @@ This handoff records the Rust migration on the `work` branch through implementat
 | Desktop and scripting duplicated layer edits | Both call `Sprite::add_image_layer`. The studio `Session` owns the open project, history, and saved state. Desktop handles dialogs and updates selection separately. | Desktop build checks and scripting integration tests passed. Move other mutations into shared operations as additional frontends adopt them. |
 | Cross-platform checks stopped at codecs | Added the `document_smoke` example and updated CI to exercise the session on native hosts and WASI, check the browser-target library, and check the example on Android. | Linux and WASI ran the example successfully. Browser WebAssembly and Android were compile checks. Native UI, browser UI, and Android UI each need their own runtime acceptance check. |
 
+## Architecture review
+
+A review on 2026-12-05 compared the code at `b5377966c` with the goal of a shared, modular, and efficient editor. The review read the code but did not build or run it, because the reviewing machine had no Rust toolchain. Each finding names the [RULES.md](RULES.md) section it breaks. Remove a row when its fix lands with evidence.
+
+| # | Finding | Evidence | Required change |
+| --- | --- | --- | --- |
+| 1 | Editing logic lives in the desktop frontend. | `desktop`, `batch`, `atlas`, `profile`, and `scripting` are modules of the binary in `main.rs`, not of the library. Tools, line drawing, selection, copy and paste, frame and layer commands, and visibility toggles are in `desktop.rs`. `Session` exposes `history` publicly, and each action clones the sprite and calls `History::record` itself. `Editor::paste` changes the sprite after its undo step is recorded, and the frame duration control records an undo step on every drag tick. | Add the session edit API and a UI-independent editor library, then move commands and tools out of `desktop.rs` behind a tool interface (rules 1 and 2). |
+| 2 | Each cel is one contiguous buffer, and undo stores whole-sprite snapshots. | `Image` holds one `Arc<[u8]>`. The first edit in a gesture copies the whole cel, and `History` keeps up to 64 snapshots. At 2048 × 2048 RGBA that is 16 MB per step, or about 1 GB in total. When a stroke grows a cel, `Sprite::paint` reallocates and copies it on every pointer event. | Tiled pixel storage with per-tile copy-on-write, and undo sized to the edited area (rule 4). |
+| 3 | Every canvas change redraws and re-uploads the whole canvas. | `Editor::refresh_canvas` composites every layer (about 55 ms at 2048 × 2048, measured earlier), converts the full image, and replaces the texture. Onion skin re-renders the previous frame and creates a new texture each time. The eyedropper renders the full sprite on each pointer move. `Session::dirty` compares whole sprites for every tab on every UI frame. | Redraw only the changed region and update only that part of the texture. Cache the onion-skin frame, read eyedropper colors from the cached render, and track saved state with a revision counter (rule 4). |
+| 4 | The core model mirrors the ASE file layout. | `Layer::flags` and `Layer::blend` are raw `u16` values, and `Tag::direction` is a `u8`. Cels are keyed by layer position, so inserting, deleting, or reordering a layer would renumber every frame and linked cel. All `Sprite` fields are public. | Enums and flag types, stable layer IDs, private fields with validating methods, and the ASE mapping kept in the codec (rule 3). |
+| 5 | File formats are dispatched by extension in several places. | `Project::open`, `Project::from_bytes`, `Project::save`, `save_frame`, and the desktop file picker each keep their own format list. Pixly opens only from a path, so browser and Android cannot use it. | A format registry with byte-based read and write (rule 5). |
+| 6 | Verification is thinner than the status implies. | 15 tests cover about 6,500 lines, and there are no benchmarks. CI does not run Clippy or test the `desktop` feature. | Add Clippy and `desktop` tests to CI, plus benchmarks for painting, compositing, and texture upload (rules 4 and 6). |
+| 7 | Desktop and 7z builds include Apache-2.0-only dependencies. | Recorded in the status table. This review did not identify the crates. | Identify the crates and replace them, or leave the feature out of distributed builds, before any release (rule 7). |
+
+### Work order
+
+1. Session edit API and editor library. Move commands and tools out of `desktop.rs` and introduce the tool interface. The later steps depend on this single edit path.
+2. Tiled pixel storage and region-based undo.
+3. Dirty-region rendering, partial texture upload, a revision counter for saved state, and benchmarks in CI.
+4. Stable layer IDs and typed model fields, then the format registry.
+5. Pixly recovery after process termination, then browser and Android frontends on the shared editor library.
+
+Resolve finding 7 during steps 1 to 3, because it may force a change of desktop dependencies.
+
+The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest of the migration into claimable tasks. Finding 1 maps to F01 and F02, finding 2 to F03, finding 3 to F09 (the revision counter is part of F01), finding 4 to F04, finding 5 to F05, finding 6 to F06 and F08, and finding 7 to F07.
+
 ## Where to start
 
 | Need | Entry point |
 | --- | --- |
+| Architecture rules and current violations | [Rules](RULES.md) and [architecture review](#architecture-review) |
+| Multi-agent plan, task board, and status logs | [Migration plan](MIGRATION.md) and [status logs](docs/migration/status/) |
 | Sprite data, paint, and undo | [Core](crates/pixelee-core/src/lib.rs) and [pixel buffers](crates/pixelee-core/src/image.rs) |
 | Open/save, native format, and two-file recovery | [Codecs](crates/pixelee-codecs/src/lib.rs), [ASE](crates/pixelee-codecs/src/ase.rs), and [Pixly](crates/pixelee-codecs/src/pixly.rs) |
 | Shared editor session and desktop canvas | [Session](crates/pixelee-studio/src/lib.rs) and [desktop](crates/pixelee-studio/src/desktop.rs) |
@@ -37,7 +69,7 @@ This handoff records the Rust migration on the `work` branch through implementat
 
 ## Verification and continuation
 
-All 15 workspace tests passed with all features enabled at `3194e98ec`. Formatting and Clippy passed. An earlier Linux desktop smoke check verified drawing, undo, and redo with an imported profile. The branch has no cross-application performance comparison against LibreSprite. The brush timings measure a core operation in isolation.
+All 15 workspace tests passed with all features enabled at `3194e98ec`. Formatting and Clippy passed locally. CI runs formatting, tests without the `desktop` feature, and an all-features build check, but not Clippy. An earlier Linux desktop smoke check verified drawing, undo, and redo with an imported profile. The branch has no cross-application performance comparison against LibreSprite. The brush timings measure a core operation in isolation.
 
 ```sh
 cargo fmt --all --check
@@ -51,4 +83,4 @@ cargo check --locked -p pixelee-studio --example document_smoke --target aarch64
 
 Use the [Rust workflow](.github/workflows/pixelee-rust.yml) for the WASI runner command. On a fresh checkout, follow [Graphify setup](README.md#code-discovery) and use `graphify query` to find related code. The local index is generated and ignored by Git.
 
-For the next implementation pass, start with measurable canvas refresh performance and Pixly recovery after process termination. For each new frontend, verify open → edit → save → reopen through the real platform file picker or storage API. Keep the legacy build available until format, workflow, platform, and packaging checks cover the intended Rust release. Update the status and evidence tables as those checks land.
+For the next implementation pass, follow the [work order](#work-order) and the rules in [RULES.md](RULES.md). For each new frontend, verify open → edit → save → reopen through the real platform file picker or storage API. Keep the legacy build available until format, workflow, platform, and packaging checks cover the intended Rust release. Update the status and evidence tables as those checks land.
