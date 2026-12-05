@@ -1,0 +1,197 @@
+# Upstream Aseprite features acceptance matrix
+
+This matrix maps the [upstream feature list](../import-upstream.md) to the P task cards. Identifiers name planned Rust tests. A row changes to `Covered` when its tests pass at the integrated revision. When a test is parameterized, run every listed case before marking the row Covered.
+
+These are clean-room rows under the [import rules](../../../MIGRATION.md#import-rules). Expected values come from the public documentation, the ASE file specification, or a recorded observation of the running application, never from Aseprite source. A row marked `Observe first` names behaviour the docs leave open (the list numbers it in [Behaviour to observe](../import-upstream.md#behaviour-to-observe-in-the-running-application)). The implementing task records what it observed in its task record, then fixes the expectation.
+
+ASE fixtures are generated with our own writer from the specification (P01). Do not use files saved by Aseprite or copied from its distribution.
+
+## Document model and file format
+
+### [P01](../tasks/P01.md) · Specification fixture corpus
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Corpus | The generator writes one fixture per chunk type and flag in the specification: header flags 1, 2 and 4; layer types 0, 1 and 2; cel types 0, 1, 2 and 3; chunks 0x2004 to 0x2023. Each fixture states what it exercises. | `spec_corpus_covers_every_chunk_and_flag` | P01 | Ignored (awaiting P01) |
+| Round trip | Every fixture opens, saves and reopens with an equal document. A chunk the model does not hold yet is reported as unsupported, not dropped silently. | `spec_corpus_round_trips` | P01 | Ignored (awaiting P01) |
+| Malformed input | Truncated chunks, sizes beyond the file, unknown chunk types and out-of-range indexes return errors without panicking. | `spec_corpus_rejects_malformed_chunks` | P01 | Ignored (awaiting P01) |
+
+### [P02](../tasks/P02.md) · Unknown chunks, cel extra, uncompressed save
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Unknown chunks | An unknown chunk survives load and save unchanged and in the same frame. | `unknown_chunks_are_preserved` | P02 | Ignored (awaiting P02) |
+| Deprecated chunk | The old slice chunk 0x2021 is ignored on read and not written. | `deprecated_slice_chunk_is_ignored` | P02 | Ignored (awaiting P02) |
+| Cel extra | Precise cel bounds (0x2006) round-trip with the cel they follow. | `cel_extra_round_trips` | P02 | Ignored (awaiting P02) |
+| Uncompressed save | With the raw cel preference, cels are written as type 0; by default they are compressed. The reader accepts both, and both reopen to the same pixels. | `ase_writes_raw_or_compressed_cels` | P02 | Ignored (awaiting P02) |
+| Tag user data | A file with user data after the tags chunk assigns each user-data chunk to its tag in order, and leaves the last layer's and cel's user data unchanged. This guards against the LibreSprite association bug. | `tag_user_data_attaches_to_tags_not_layers` | P02 | Ignored (awaiting P02) |
+
+### [P03](../tasks/P03.md) · User data and typed properties
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Owners | Sprite, layer, cel, tag, slice, tileset and tile each hold text, color and properties, and each round-trips. | `user_data_round_trips_on_every_object` | P03 | Ignored (awaiting P03) |
+| Flags | Flags 1 (text), 2 (color) and 4 (properties) alone and in every combination round-trip; absent parts stay absent. | `user_data_flag_combinations` | P03 | Ignored (awaiting P03) |
+| Property types | Each of the 19 property types in the specification round-trips, including its smallest and largest values. | `user_properties_every_type_round_trips` | P03 | Ignored (awaiting P03) |
+| Vectors and maps | Typed vectors, mixed vectors, nested maps and maps nested to the documented depth limit round-trip; one level deeper is rejected. | `user_properties_vectors_and_nested_maps` | P03 | Ignored (awaiting P03) |
+| Extension maps | Property maps keyed by an extension id (key not 0) are kept separate from the user's own map and round-trip. | `user_properties_extension_keyed_maps` | P03 | Ignored (awaiting P03) |
+| Association order | User data for the sprite, for each tag after the tags chunk, and for each tileset and tile is associated in the order the specification describes. | `user_data_association_order` | P03 | Ignored (awaiting P03) |
+| Tag color | A tag's color comes from its user data when present, and from the legacy RGB otherwise. | `tag_color_prefers_user_data` | P03 | Ignored (awaiting P03) |
+| Export | User properties appear in the sprite sheet JSON for layers, tags, cels and slices. | `sheet_json_includes_user_properties` | P03 | Ignored (awaiting P03) |
+
+### [P04](../tasks/P04.md) · Tag direction, repeat and playback order
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Directions | Forward, reverse, ping-pong and ping-pong reverse (values 0 to 3) round-trip and produce their documented frame orders. | `tag_directions_produce_frame_order` | P04 | Ignored (awaiting P04) |
+| Repeat | Repeat 0 loops in the editor and plays once in export; repeat 1 plays once; repeat N plays N times. | `tag_repeat_counts` | P04 | Ignored (awaiting P04) |
+| Ping-pong repeat | How a repeat counts with ping-pong, and whether end frames show twice. | `tag_ping_pong_repeat_counting` | P04 | Observe first (1) |
+| Nested tags | Overlapping and nested tags give the documented order; play subtags follows the inner tag. | `tag_nested_and_subtag_playback` | P04 | Observe first (1) |
+| Single frame | A one-frame tag with every direction yields that frame. | `tag_single_frame_every_direction` | P04 | Ignored (awaiting P04) |
+
+### [P05](../tasks/P05.md) and [P06](../tasks/P06.md) · Pixel aspect ratio and grid
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Pixel ratio | 1:1, 2:1 and 1:2 round-trip in the header; a zero in either byte reads as 1:1. | `pixel_ratio_round_trips` | P05 | Ignored (awaiting P05) |
+| Grid | Grid origin and size round-trip; size 0 means no grid; a new sprite defaults to 16×16. | `grid_round_trips_and_defaults` | P05 | Ignored (awaiting P05) |
+| Sprite properties | Changing the pixel ratio and grid is one undoable edit. | `sprite_properties_edit_is_undoable` | P05 | Ignored (awaiting P05) |
+| Display | A 2:1 sprite is drawn twice as wide on screen. | `view_draws_non_square_pixels` | P06 | Ignored (awaiting P06) |
+| Export | Export with "Apply pixel ratio" scales the output; without it the output keeps sprite pixels. | `export_applies_pixel_ratio_when_asked` | P06 | Ignored (awaiting P06) |
+| Ratio list and snapping | The full list of ratios and whether tools snap in screen or sprite pixels. | `pixel_ratio_options_and_snapping` | P06 | Observe first (6) |
+
+### [P07](../tasks/P07.md) · Addition, Subtract and Divide
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Formulas | Each mode gives its standard result on opaque pixels, including clamping at 0 and 255 and division by zero in Divide. | `blend_addition_subtract_divide_values` | P07 | Ignored (awaiting P07) |
+| Opacity | Each mode with layer and cel opacity, and over a transparent bottom. | `blend_new_modes_with_opacity` | P07 | Ignored (awaiting P07) |
+| File | Blend values 16, 17 and 18 round-trip. | `blend_new_modes_round_trip` | P07 | Ignored (awaiting P07) |
+
+### [P08](../tasks/P08.md) and [P09](../tasks/P09.md) · Layer groups
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Nesting | Groups nest several levels deep and round-trip with child levels and the collapsed flag (32). | `layer_groups_nest_and_round_trip` | P08 | Ignored (awaiting P08) |
+| Visibility and lock | A hidden or locked parent hides or locks its children when drawing and editing, while each child keeps its own flags. | `layer_group_parent_flags_apply_to_children` | P08 | Ignored (awaiting P08) |
+| Group opacity and blend | With header flag 2, group opacity and blend apply; without it they are ignored. | `layer_group_opacity_and_blend` | P08 | Ignored (awaiting P08) |
+| Composition | Pass-through vs isolated composition of a group. | `layer_group_composition_mode` | P08 | Observe first (4) |
+| Create | New group with and without a timeline range; with a range, the selected layers move into it. | `new_group_wraps_selected_range` | P09 | Ignored (awaiting P09) |
+| Expand and collapse | Expanding and collapsing a group changes only the collapsed flag. | `group_expand_collapse` | P09 | Ignored (awaiting P09) |
+| Toggle children | Toggling visibility of all children of a group. | `group_toggle_children_visibility` | P09 | Ignored (awaiting P09) |
+| Move | Dragging layers into and out of groups changes their parent and order, as one undo step. | `drag_layers_into_and_out_of_groups` | P09 | Ignored (awaiting P09) |
+
+### [P10](../tasks/P10.md), [P11](../tasks/P11.md) and [P12](../tasks/P12.md) · Cel z-index, reference layers, UUIDs and external files
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Z-index order | Cels draw in order of layer index plus z, then z. Cover 0, +N, -N and the ends of the 16-bit range, and ties. | `cel_z_index_draw_order` | P10 | Ignored (awaiting P10) |
+| Z-index file | Z-index round-trips. | `cel_z_index_round_trips` | P10 | Ignored (awaiting P10) |
+| Z-index and groups | Whether z-index can move a cel across a group boundary. | `cel_z_index_with_groups` | P10 | Observe first (4) |
+| Reference layer | The reference flag (64) round-trips; Paste Special creates a reference layer. | `reference_layer_flag_and_paste_special` | P11 | Ignored (awaiting P11) |
+| Reference behaviour | Inclusion in export, flatten, eyedropper, onion skin and sprite sheets; locking; default opacity. | `reference_layer_exclusions` | P11 | Observe first (3) |
+| Layer UUIDs | With header flag 4, every layer has a UUID that round-trips and survives copying the layer within the sprite; without the flag none is written. | `layer_uuids_round_trip_and_survive_copy` | P12 | Ignored (awaiting P12) |
+| External files | Entries of types 0 to 3 round-trip; a reference to a missing external file reports a clear error or warning without losing the rest. | `external_files_chunk_round_trips` | P12 | Ignored (awaiting P12) |
+
+### [P13](../tasks/P13.md) and [P14](../tasks/P14.md) · Color profiles
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Profile chunk | None, sRGB and embedded ICC round-trip, including the fixed-gamma flag and value. | `color_profile_chunk_round_trips` | P13 | Ignored (awaiting P13) |
+| Images | An ICC profile embedded in PNG and JPEG is read and written back. | `png_jpeg_embedded_icc_round_trips` | P13 | Ignored (awaiting P13) |
+| Assign | Assigning a profile keeps pixel values. | `assign_profile_keeps_pixel_values` | P14 | Ignored (awaiting P14) |
+| Convert | Converting keeps the appearance: a known color in one profile maps to its expected value in the other within a tolerance. | `convert_profile_keeps_appearance` | P14 | Ignored (awaiting P14) |
+| Edge cases | Rendering intent, missing or unknown profiles, and the screen profile. | `color_profile_edge_cases` | P14 | Observe first (11) |
+
+### [P15](../tasks/P15.md), [P16](../tasks/P16.md) and [P17](../tasks/P17.md) · Slices
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Model | A slice has a name, color, user data and per-frame keys with bounds, an optional 9-slice center and an optional pivot. All round-trip with flags 1 and 2 in each combination. | `slice_round_trips_keys_center_and_pivot` | P15 | Ignored (awaiting P15) |
+| Keys | The key in effect for a frame is the latest key at or before it; a key with width 0 hides the slice from that frame on. | `slice_key_lookup_and_hiding` | P15 | Ignored (awaiting P15) |
+| Tool | Creating by drag, selecting by touching with a marquee, moving and resizing several, deleting, and editing properties each make one undo step. | `slice_tool_edits_are_undoable` | P16 | Ignored (awaiting P16) |
+| Clipboard | Copy, paste and duplicate create independent slices with unique names. | `slice_copy_paste_duplicate` | P16 | Ignored (awaiting P16) |
+| Export | `meta.slices` in the sheet JSON lists name, color and keys with frame, bounds, center and pivot. `--split-slices`, `--slice` and `--list-slices` behave as documented. | `slice_export_json_and_cli` | P17 | Ignored (awaiting P17) |
+
+### [P18](../tasks/P18.md) to [P21](../tasks/P21.md) · Tilemaps and tilesets
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Tileset chunk | Tilesets round-trip with their flags, base index, tile size and tiles; tile 0 is the empty tile. | `tileset_round_trips` | P18 | Ignored (awaiting P18) |
+| Tilemap cels | Cel type 3 round-trips tile ids with X, Y and diagonal flip bits, using the masks in the file. | `tilemap_cel_round_trips_with_flips` | P18 | Ignored (awaiting P18) |
+| Base index | Base index 1 and 0 change only how tiles are numbered for the user. | `tileset_base_index_numbering` | P18 | Ignored (awaiting P18) |
+| Convert | Converting an image layer to a tilemap uses the current grid and reuses identical tiles. | `convert_layer_to_tilemap_uses_grid` | P19 | Ignored (awaiting P19) |
+| Draw Tiles | Drawing tiles writes tile ids, with the foreground and background tile, and each flip. | `draw_tiles_mode_writes_ids` | P19 | Ignored (awaiting P19) |
+| Manual mode | Draw Pixels in manual mode edits the tile shared by every use, without creating tiles. | `draw_pixels_manual_edits_shared_tile` | P19 | Ignored (awaiting P19) |
+| Auto and Stack | Auto creates or reuses tiles and removes unused ones; Stack adds new tiles. Timing of removal, flipped matching and ordering are observed first. | `draw_pixels_auto_and_stack_modes` | P20 | Observe first (5) |
+| Tileset panel | Choosing, copying and pasting tiles between tilemap layers; Export Tileset writes the tiles as an image. | `tileset_panel_copy_paste_and_export` | P21 | Ignored (awaiting P21) |
+
+## Drawing tools, inks and brushes
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Gradient | Linear and radial gradients from foreground to background, in RGB and HSL, with no dithering and with each ordered matrix. Cover a zero-length drag. | `gradient_tool_shapes_spaces_and_dithering` | P22 | Ignored (awaiting P22) |
+| Conversion dithering | Converting to indexed with none, ordered (each matrix), old and Floyd-Steinberg dithering, and the dithering factor at 0 and 100%. Results are deterministic. | `color_mode_conversion_dithering_options` | P23 | Ignored (awaiting P23) |
+| Conversion CLI | `--color-mode`, `--dithering-algorithm` and `--dithering-matrix`, including invalid values. | `cli_color_mode_and_dithering_flags` | P23 | Ignored (awaiting P23) |
+| Outline | Outline color, inside and outside placement and matrix shape, on one cel, several cels and in tiled mode. | `outline_filter_options` | P24 | Observe first (9) |
+| Hue/Saturation | HSV and HSL, addition mode, and each channel target; zero adjustment changes nothing. | `hue_saturation_filter_options` | P24 | Ignored (awaiting P24) |
+| Brightness/Contrast | Each slider at minimum, zero and maximum, with clamping. | `brightness_contrast_filter_options` | P24 | Ignored (awaiting P24) |
+| Dynamics | Pressure and velocity for size, angle and gradient, with thresholds and minimum and maximum; a mouse uses velocity only. | `dynamics_map_pressure_and_velocity` | P25 | Observe first (8) |
+| Stabilizer | On and off; with it on, a jittery path is smoothed. | `stabilizer_smooths_strokes` | P25 | Observe first (8) |
+| 8-connected fill | 4- and 8-connected fill crossed with contiguous on and off and stop at grid. | `fill_connectivity_options` | P27 | Ignored (awaiting P27) |
+| Fill and stroke selection | Fill and stroke with and without a selection, and stroke with brush sizes 1 and 3. | `fill_and_stroke_selection` | P27 | Ignored (awaiting P27) |
+| Rounded rectangles | Corner radius 0, small and larger than half the side; filled and outline. | `rounded_rectangle_radius` | P27 | Ignored (awaiting P27) |
+| Rotated shapes | Rectangles and ellipses rotated by an angle, filled and outline. | `rotated_rectangle_and_ellipse` | P27 | Ignored (awaiting P27) |
+| Brush flip and rotate | A custom brush flipped on X, Y and the diagonal and rotated, then used to stamp. | `custom_brush_flip_and_rotate` | P27 | Ignored (awaiting P27) |
+| Shading ramp ends | Clamp or wrap at the ends of the ramp, and colors outside it, in each color mode. | `shading_ink_ramp_ends` | E02 | Observe first (2) |
+| Symmetry | A mid-pixel axis and reset to the view center. | `symmetry_mid_pixel_axis_and_view_reset` | E04 | Observe first (7) |
+
+## Selection and transformation
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Intersect | Replace, add, subtract and intersect with each selection tool and with color range. | `selection_modes_with_every_tool` | P26 | Ignored (awaiting P26) |
+| Range transform | With a range of layers, frames or cels, flip, rotate, scale and clear apply to every cel in one undo step; with no range only the active cel changes; the preference turns it off. | `transform_applies_to_timeline_range` | P26 | Ignored (awaiting P26) |
+| Skew | Skew from the handles with the default and a custom pivot. | `skew_with_pivot` | P27 | Ignored (awaiting P27) |
+| New layer via copy or cut | With and without a selection, and on a background layer. | `new_layer_via_copy_and_cut` | P27 | Ignored (awaiting P27) |
+| Paste Special | Paste as a new sprite, a new layer and a new reference layer. | `paste_special_targets` | P27 | Ignored (awaiting P27) |
+
+## Timeline and playback
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Non-adjacent selection | Ctrl-click toggles layers and frames, Shift-click extends, and each range command acts on exactly the selected items. | `timeline_non_adjacent_selection` | P31 | Ignored (awaiting P31) |
+| Thumbnails | Thumbnails show at each size and hide when off. | `timeline_thumbnails` | P32 | Ignored (awaiting P32) |
+| First frame number | 0, 1 and another value change only the displayed numbers. | `timeline_first_frame_number` | P32 | Ignored (awaiting P32) |
+| Tag dragging | Resizing a tag from either edge and moving frames into and out of it, with overlapping tags. | `timeline_tag_resize_and_move` | P32 | Ignored (awaiting P32) |
+| Playback options | Play once, play all, rewind on stop and play subtags, crossed with tag direction and repeat. | `playback_options` | P32 | Ignored (awaiting P32) |
+| Tag groups | Tag groups and the "+" popup on frames. | `timeline_tag_groups` | P32 | Observe first (10) |
+| Dropped files | Dropping an image or a sequence onto a layer and frame. | `timeline_file_drop` | P32 | Ignored (awaiting P32) |
+
+## Export, sprite sheets and CLI
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Export As | Resize factor; layers (visible, one, groups); frames (all, selected, a tag); direction; pixel ratio; play subtags; export area (selection or slice); ignore empty; relative and absolute paths; remembered settings. | `export_as_dialog_options` | P28 | Ignored (awaiting P28) |
+| Export for Twitter | What the option changes. | `export_for_twitter` | P28 | Observe first (12) |
+| Sheet extras | Trim by grid, trim sprite vs cells, extrude, merge duplicates, split layers and tags, power-of-two size, tag-name format and `{duration}`, each alone and with trim plus extrude. | `sprite_sheet_extra_options` | P29 | Ignored (awaiting P29) |
+| Sheet JSON | Frames, tags with direction and repeat, layers and slices follow the documented schema; field order and naming are observed first. | `sprite_sheet_json_schema` | P29 | Observe first (12) |
+| Sheet import | Padding, columns and rows, and each sheet type. | `sprite_sheet_import_options` | P29 | Ignored (awaiting P29) |
+| CLI flags | Each flag listed as missing in the upstream list works alone and with the options it combines with, and rejects invalid values. | `cli_upstream_flags` | P30 | Ignored (awaiting P30) |
+| CLI order | Options apply to the sprite opened before or after them as documented; `--layer` can repeat; every filename placeholder expands. | `cli_argument_order_and_placeholders` | P30 | Ignored (awaiting P30) |
+| SVG | Saving SVG writes one rectangle per opaque pixel run and leaves transparent pixels out. | `svg_save_pixels_and_transparency` | P30 | Ignored (awaiting P30) |
+
+## Workspace, keys, extensions and scripting
+
+| Feature | Option or branch | Planned test | Owning task | Status |
+| --- | --- | --- | --- | --- |
+| Wheel and drag bindings | Wheel and drag-value actions, context-aware keys, X1 and X2 buttons and search by shortcut; conflicting bindings are reported. | `input_bindings_options` | P33 | Ignored (awaiting P33) |
+| Key file schema | The key file format. | `key_file_schema` | P33 | Observe first (13) |
+| Extensions | Install, disable and uninstall each contribution type (theme, palette, keys, language, dithering matrix, script); preferences survive a reinstall. | `extension_lifecycle` | P34 | Ignored (awaiting P34) |
+| Package schema | The package manifest fields. | `extension_package_schema` | P34 | Observe first (13) |
+| Scripting direction | Whether scripting follows the Aseprite Lua API or extends the JavaScript API is decided first; then each object gets method, error and transaction rows. | `scripting_object_model` | P35 | Decision needed (P35 record) |
+| Transactions | A script transaction is one undo step, and an error inside it rolls everything back. | `script_transaction_is_one_undo_step` | P35 | Ignored (awaiting P35) |
+| Layouts | Default and mirrored layouts, a saved user layout, and the timeline on each edge. | `workspace_layouts` | P36 | Ignored (awaiting P36) |
+| Run Command | Running a command by name, a math expression and an inline script. | `run_command_window` | P36 | Ignored (awaiting P36) |
+| Recovery | Reopen the last closed file; keep edited sprites between sessions for the set number of days; recover after a crash mid-stroke. | `data_recovery_options` | P37 | Ignored (awaiting P37) |
+| Recovery timing | Retention and the timing for keeping closed sprites in memory. | `data_recovery_retention_timing` | P37 | Observe first (14) |

@@ -65,6 +65,8 @@ The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest o
 
 ## Verification and continuation
 
+T11 maps the upstream feature list to 108 planned acceptance rows across P01–P37 and related tasks. The [upstream matrix](docs/migration/coverage/import-upstream.md) has 19 rows marked Observe first. A3 verified that all 37 upstream task IDs are represented and all 22 local file links resolve.
+
 T02 integrates the image, blend, transform and history suites from A1 and A4 and adds the remaining layer, linked-cel, paint, and indexed-render tests against F04. The [core coverage matrix](docs/migration/coverage/core.md) records each tested behavior and the remaining region gaps. On Windows x86_64 with Rust 1.95.0, formatting, all-feature and all-target Clippy, and all 133 all-feature workspace tests passed. The 85 core tests measured 97.97% region coverage. Branch coverage requires the nightly report and was outside this run.
 
 F04 stores cels under sprite-local layer IDs. Moving a layer or removing another layer preserves those IDs and linked pixel data. Layers and tags expose typed metadata, and the ASE codec translates between the model and file ordinals. The model retains opaque layer flag bits for round trips. Existing signed 16-bit cel coordinate checks remain in editing and transformations so crop, scale, and Pixly keep their current limits. Review those limits alongside cel placement in E08 before widening them.

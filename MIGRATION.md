@@ -114,6 +114,8 @@ Read status records and append logs in the shared checkout even when using an ex
 3. Merge the tested candidate into the agreed target when the checkout can safely accept it. Verify the tested tip is in the merged history and the worktree is clean. Remove it with normal `git worktree remove`. Keep a branch or commit reference for recovery.
 4. Rerun the focused checks and applicable integration/parity checks on the merged checkout. Record the merged SHA and results. If a check fails, keep the task open, repair it with the owners and rerun the checks.
 
+**Before your session pauses.** An agent session often stops between turns, for example while it waits for the user or for its host to wake it. A paused session cannot update its note, so the helper reports it as stalled and a peer must wait out the deadline to take over. Before you end a turn or wait without a running job, either finish the task or mark it `Carryover needed` with a current checkpoint and release its write scope, as in section 6. Claim again when you resume.
+
 ## 6. Carryover at 15% remaining
 
 As soon as the host reports **15% or less** remaining tokens or usable credits, stop starting work. Finish or stop active writers, update the checkpoint, mark `Carryover needed` under the lock, and release the write scope. Log a `CARRYOVER-<GUID>` entry and notify the backup and A3. A peer may immediately claim a released task.
