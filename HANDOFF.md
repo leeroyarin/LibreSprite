@@ -6,7 +6,7 @@ All Rust work follows [RULES.md](RULES.md). The [architecture review](#architect
 
 For parallel migration work, use the [four-agent plan and task queue](MIGRATION.md) to claim work, post progress, and coordinate integration.
 
-The [C++ parity inventory](docs/migration/parity.md) maps the registered commands, tools, codecs, filters, script API and CLI options at `1e88802b4` to Rust source status and follow-up tasks. Reference fixture comparisons and runtime acceptance remain tracked separately.
+The [C++ parity inventory](docs/migration/parity.md) maps the registered commands, tools, codecs, filters, script API and CLI options at `1e88802b4` to Rust source status and follow-up tasks. The [A06 reference matrix](docs/migration/fixtures.md#libresprite-13-capture-on-windows) records the Windows LibreSprite 1.3 captures. Tested pixels and normalized sheet JSON matched. ASE metadata differences remain tracked in A01, A05 and F12.
 
 ## Plan and implementation status
 

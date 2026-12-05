@@ -1,0 +1,134 @@
+{
+  "schema_version": 1,
+  "scope": "pixelee-codecs",
+  "source_baseline": {
+    "package": "LibreSprite",
+    "version": "1.3-dev",
+    "git_head": "665a62da4",
+    "reference_source": "crates/pixelee-codecs/tests/compatibility.rs"
+  },
+  "cases": [
+    {
+      "id": "codec-splash-ase-vs-png",
+      "task": "A06",
+      "source": "data/splash.ase",
+      "tracked_reference": "data/splash.png",
+      "depth": "Indexed",
+      "libresprite_command": "libresprite --batch data/splash.ase --save-as <out>/splash.png",
+      "rust_command": "pixelee-studio --batch data/splash.ase --save-as <out>/splash.png",
+      "compare": ["decoded_pixels_rgba", "indexed_indices", "palette_plte_trns"],
+      "capture_status": "verified_against_tracked_asset",
+      "notes": "Verified at 665a62da4 on Windows: 320x160 indexed PNG, 33 PLTE+tRNS entries, pixel indices and RGBA identical."
+    },
+    {
+      "id": "codec-ase-roundtrip-rgba-linked",
+      "task": "A06",
+      "source": "compatibility::sample(Depth::Rgba)",
+      "depth": "Rgba",
+      "libresprite_command": "libresprite --batch <in>/sample_rgba.ase --save-as <out>/roundtrip.ase --save-as <out>/frame_{frame}.png",
+      "compare": ["decoded_pixels_rgba", "ase_header", "ase_layers", "ase_cels", "ase_tags", "ase_palettes", "ase_user_data"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "5x4 RGBA, 2 layers (opacity 190 + user_data), 2 frames (80ms, 130ms), linked cel, Idle tag (dir=2, repeat=3). Verified offline via verify_reference.py."
+    },
+    {
+      "id": "codec-ase-roundtrip-grayscale-linked",
+      "task": "A06",
+      "source": "compatibility::sample(Depth::Grayscale)",
+      "depth": "Grayscale",
+      "libresprite_command": "libresprite --batch <in>/sample_gray.ase --save-as <out>/roundtrip.ase --save-as <out>/frame_{frame}.png",
+      "compare": ["decoded_pixels_rgba", "ase_header", "ase_layers", "ase_cels", "ase_tags", "ase_palettes"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "5x4 Grayscale (16-bit Gray+Alpha), 2 frames, linked cel. Verified offline via verify_reference.py."
+    },
+    {
+      "id": "codec-ase-roundtrip-indexed-linked",
+      "task": "A06",
+      "source": "compatibility::sample(Depth::Indexed)",
+      "depth": "Indexed",
+      "libresprite_command": "libresprite --batch <in>/sample_indexed.ase --save-as <out>/roundtrip.ase --save-as <out>/frame_{frame}.png",
+      "compare": ["decoded_pixels_rgba", "indexed_indices", "ase_header", "ase_palettes"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "5x4 Indexed (8-bit), 3-entry named palette, 2 frames, linked cel. Verified offline via verify_reference.py."
+    },
+    {
+      "id": "codec-ase-unsupported-chunks",
+      "task": "A01",
+      "source": "compatibility::unsupported_chunks_are_preserved_and_protect_an_existing_save",
+      "depth": "Rgba",
+      "libresprite_command": "libresprite --batch <in>/with_chunks.ase --save-as <out>/resaved.ase",
+      "compare": ["ase_chunk_types", "ase_cel_extra_0x2006", "ase_color_profile_0x2007", "ase_slice_0x2022", "ase_tileset_0x2023"],
+      "capture_status": "pending_libresprite_capture",
+      "notes": "Expanded per F10/A01: currently Rust refuses edited save when unhandled chunks exist."
+    },
+    {
+      "id": "codec-raster-pcx-indexed",
+      "task": "A06",
+      "source": "compatibility::legacy_raster_and_animation_codecs_preserve_pixels",
+      "depth": "Indexed",
+      "libresprite_command": "libresprite --batch <in>/sample.ase --save-as <out>/sample.pcx",
+      "compare": ["decoded_pixels_rgba", "indexed_indices", "palette_rgb"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "Verified offline round-trip + all 5 tracked data/fonts/*.pcx decode cleanly."
+    },
+    {
+      "id": "codec-raster-flc-indexed",
+      "task": "A06",
+      "source": "compatibility::legacy_raster_and_animation_codecs_preserve_pixels",
+      "depth": "Indexed",
+      "libresprite_command": "libresprite --batch <in>/sample.ase --save-as <out>/sample.flc",
+      "compare": ["decoded_pixels_rgba", "indexed_indices", "frame_durations"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "2-frame indexed animation (80ms, 130ms). Offline round-trip verified."
+    },
+    {
+      "id": "codec-raster-webp-still-and-anim",
+      "task": "A02",
+      "source": "compatibility::legacy_raster_and_animation_codecs_preserve_pixels",
+      "depth": "Rgba",
+      "libresprite_command": "libresprite --batch <in>/sample.ase --save-as <out>/sample.webp",
+      "compare": ["decoded_pixels_rgba", "frame_durations"],
+      "capture_status": "pending_libresprite_capture",
+      "notes": "Rust currently encodes still-image WebP only; animated WebP encode is tracked in A02."
+    },
+    {
+      "id": "codec-raster-gif-bmp-ico-jpg-qoi-tga",
+      "task": "A02",
+      "source": "docs/migration/parity.md#built-in-file-handlers",
+      "depth": "Rgba",
+      "libresprite_command": "libresprite --batch <in>/sample.{gif,bmp,ico,jpg,qoi,tga} --save-as <out>/reopened.png",
+      "compare": ["decoded_pixels_rgba", "frame_durations"],
+      "capture_status": "pending_libresprite_capture",
+      "notes": "Tracked icons data/icons/ase.ico and data/icons/doc.ico can be decode-checked offline."
+    },
+    {
+      "id": "codec-pixly-anim",
+      "task": "F11",
+      "source": "compatibility::pixly_keeps_sprite_dimensions_layers_and_frame_timing",
+      "depth": "Rgba",
+      "libresprite_command": "libresprite --batch <in>/sample.ase --save-as <out>/sprite.anim",
+      "compare": ["decoded_pixels_rgba", "frame_durations", "layer_count", "pixly_xml"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "Two-file (.anim + .png) sidecar format. Offline CLI round-trip verified."
+    },
+    {
+      "id": "codec-palette-gpl-pal-col",
+      "task": "A03",
+      "source": "docs/migration/parity.md#palette-formats",
+      "depth": "Indexed",
+      "libresprite_command": "libresprite --batch --palette <in>/pal.{gpl,pal,col} <in>/sample.ase --save-as <out>/out.png",
+      "compare": ["palette_rgba", "decoded_pixels_rgba"],
+      "capture_status": "pending_libresprite_capture",
+      "notes": "Standalone GPL/JASC PAL/COL palette formats tracked in A03."
+    },
+    {
+      "id": "codec-content-fallback-import",
+      "task": "A10",
+      "source": "docs/migration/parity.md#built-in-file-handlers",
+      "depth": "Rgba",
+      "libresprite_command": "libresprite --batch <in>/png_without_ext --save-as <out>/out.png",
+      "compare": ["decoded_pixels_rgba", "error_behavior"],
+      "capture_status": "pending_libresprite_capture",
+      "notes": "No extension, unknown extension, mismatched extension, invalid bytes."
+    }
+  ]
+}

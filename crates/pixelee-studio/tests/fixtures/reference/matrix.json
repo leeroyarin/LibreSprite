@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "scope": "pixelee-studio",
+  "source_baseline": {
+    "package": "LibreSprite",
+    "version": "1.3-dev",
+    "git_head": "665a62da4",
+    "reference_source": "crates/pixelee-studio/tests/batch.rs"
+  },
+  "normalization": {
+    "meta.app": "<app>",
+    "meta.version": "<version>",
+    "meta.image": "basename_forward_slash"
+  },
+  "cases": [
+    {
+      "id": "batch-order-scale",
+      "task": "A06",
+      "source": "batch::batch_operations_follow_command_line_order",
+      "libresprite_command": "libresprite --batch source.ase --save-as before.ase --scale 2 --save-as after.ase",
+      "compare": ["decoded_pixels_rgba", "sprite_dimensions"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "Verifies ordered execution: before.ase stays 8x6, after.ase scales to 16x12. Verified offline via verify_reference.py."
+    },
+    {
+      "id": "sheet-tagged-rgba-linked-trim-pad",
+      "task": "A06",
+      "source": "batch::sheets_include_trim_padding_tag_and_link_metadata",
+      "libresprite_command": "libresprite --batch --layer \"Layer 1\" --frame-tag Idle --list-tags source.ase --trim --border-padding 1 --inner-padding 1 --format json-array --sheet sheet.png --data sheet.json",
+      "compare": ["decoded_pixels_rgba", "normalized_export_json", "linked_frame_dedup"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "HANDOFF.md records prior Linux LibreSprite 1.3 match on tagged RGBA fixture; offline Rust CLI verified at 665a62da4."
+    },
+    {
+      "id": "sheet-indexed-shared-palette",
+      "task": "A06",
+      "source": "data/splash.ase (and HANDOFF.md indexed baseline)",
+      "libresprite_command": "libresprite --batch data/splash.ase --list-layers --list-tags --sheet splash_sheet.png --data splash_sheet.json",
+      "compare": ["decoded_pixels_rgba", "indexed_indices", "normalized_export_json"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "HANDOFF.md records prior Linux LibreSprite 1.3 match on tested indexed fixture; splash.ase sheet verified offline for I8 format and 54-layer metadata."
+    },
+    {
+      "id": "sheet-numbered-sequence",
+      "task": "A05",
+      "source": "HANDOFF.md numbered export baseline / batch::save_copies sequence",
+      "libresprite_command": "libresprite --batch source.ase --save-as frame.png",
+      "compare": ["output_filenames", "decoded_pixels_rgba"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "Multi-frame raster save numbering ({frame} / {frame001} defaults). Offline Rust CLI sequence verified."
+    },
+    {
+      "id": "sheet-layouts-and-padding",
+      "task": "A04",
+      "source": "docs/migration/parity.md#cli-options",
+      "libresprite_command": "libresprite --batch source.ase --sheet-type <horizontal|vertical|rows|columns|packed> --sheet-width 32 --sheet-height 32 --border-padding 1 --shape-padding 2 --inner-padding 1 --ignore-empty --format json-hash --sheet sheet.png --data sheet.json",
+      "compare": ["decoded_pixels_rgba", "normalized_export_json"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "Covers all 5 sheet layouts, fixed dimensions, shape/border/inner padding, ignore-empty, and json-hash. Offline Rust verified."
+    },
+    {
+      "id": "sheet-layer-split-and-filter",
+      "task": "A04",
+      "source": "docs/migration/parity.md#cli-options",
+      "libresprite_command": "libresprite --batch --all-layers --split-layers --list-layers --frame-range 0,1 --filename-format \"{title}_{layer}_{frame}.{extension}\" source.ase --sheet sheet.png --data sheet.json",
+      "compare": ["decoded_pixels_rgba", "normalized_export_json"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "Covers --all-layers, --split-layers, --frame-range, --list-layers, and --filename-format placeholders. Offline Rust verified."
+    },
+    {
+      "id": "batch-crop-shrink",
+      "task": "A05",
+      "source": "docs/migration/parity.md#cli-options",
+      "libresprite_command": "libresprite --batch source.ase --crop 1,1,4,4 --shrink-to 2,2 --save-as out.png",
+      "compare": ["decoded_pixels_rgba", "sprite_dimensions"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "Covers --crop and --shrink-to interaction with --save-as. Offline Rust verified."
+    },
+    {
+      "id": "batch-script-storage-transaction",
+      "task": "F12",
+      "source": "batch::scripts_receive_storage_and_edit_native_sprite_pixels",
+      "libresprite_command": "libresprite -b source.ase --set red=217 --script paint.js --save-as painted.ase",
+      "compare": ["decoded_pixels_rgba", "rollback_on_throw"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "Covers --set storage injection, app.transaction rollback, and pixel output. Offline Rust (--features scripting) verified."
+    }
+  ]
+}
