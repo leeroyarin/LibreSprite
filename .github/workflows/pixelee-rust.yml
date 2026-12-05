@@ -31,10 +31,61 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
-      - run: cargo fmt --all --check
-      - run: cargo test --locked --workspace --features scripting,extensions
-      - run: cargo check --locked --workspace --all-features
-      - run: cargo run --locked -p pixelee-studio --example document_smoke
+      - name: Report dependency licenses
+        shell: pwsh
+        run: |
+          $target = (rustc -vV | Select-String '^host: (.+)$').Matches[0].Groups[1].Value
+          $profiles = [ordered]@{
+            'Default' = ''
+            'Desktop' = 'desktop'
+            'Scripting' = 'scripting'
+            'Extensions' = 'extensions'
+            'Desktop with scripting and extensions' = 'desktop,scripting,extensions'
+            'Extensions with 7z' = 'extensions-7z'
+            'Desktop with scripting and 7z' = 'desktop,scripting,extensions-7z'
+          }
+          "## Dependency licenses for $target" >> $env:GITHUB_STEP_SUMMARY
+          'Normal and build dependencies. Full license declarations are in the job log.' >> $env:GITHUB_STEP_SUMMARY
+          foreach ($profile in $profiles.GetEnumerator()) {
+            $features = @()
+            if ($profile.Value) {
+              $features = @('--features', $profile.Value)
+            }
+
+            $tree = cargo tree --locked -p pixelee-studio --target $target --edges 'normal,build' --prefix none --format '{p}|{l}' @features
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not resolve dependencies for $($profile.Key)"
+            }
+
+            $packages = @($tree -replace ' \(\*\)$', '' | Sort-Object -Unique)
+            $apacheOnly = @($packages | Where-Object { $_ -match '\|\s*Apache-2\.0\s*$' })
+            $undeclared = @($packages | Where-Object { $_ -match '\|\s*$' })
+
+            Write-Output "::group::$($profile.Key)"
+            Write-Output $packages
+            Write-Output '::endgroup::'
+
+            '' >> $env:GITHUB_STEP_SUMMARY
+            "### $($profile.Key) ($($packages.Count) packages)" >> $env:GITHUB_STEP_SUMMARY
+            if ($apacheOnly) {
+              '- Apache-2.0-only declarations:' >> $env:GITHUB_STEP_SUMMARY
+              $apacheOnly | ForEach-Object { "  - $($_ -replace '\|.*$', '')" } >> $env:GITHUB_STEP_SUMMARY
+            }
+            if ($undeclared) {
+              '- No SPDX license declaration:' >> $env:GITHUB_STEP_SUMMARY
+              $undeclared | ForEach-Object { "  - $($_ -replace '\|.*$', '')" } >> $env:GITHUB_STEP_SUMMARY
+            }
+          }
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Headless tests with scripting and extensions
+        run: cargo test --locked --workspace --features scripting,extensions
+      - name: Clippy with all features and targets
+        run: cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
+      - name: Tests with desktop and all other features
+        run: cargo test --locked --workspace --all-features
+      - name: Native document smoke
+        run: cargo run --locked -p pixelee-studio --example document_smoke
       - if: runner.os == 'Linux'
         uses: actions/setup-node@v4
         with:
