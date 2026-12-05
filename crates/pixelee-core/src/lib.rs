@@ -3,11 +3,13 @@
 #![forbid(unsafe_code)]
 
 mod blend;
+pub mod brush;
 mod image;
 mod model;
 mod render;
 mod tile;
 
+pub use brush::{Brush, BrushType, Freehand, FreehandAlgorithm};
 pub use image::{Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Rect, Rgba};
 pub use model::{
     BlendMode, Cel, CelData, Frame, Layer, LayerFlag, LayerFlags, LayerId, PaletteEntry, Tag,
