@@ -1,6 +1,6 @@
 # Pixelee Studio Rust migration handoff
 
-This handoff records the Rust migration on the `work` branch through the F09 regional rendering changes. The Rust CLI and desktop development build are usable today. The overall migration is **partial**. The C++ application remains the compatibility reference, and the shipping browser and Android builds still use the legacy pipeline.
+This handoff records the Rust migration on the `work` branch through the F09 regional rendering and F07 release profile changes. The Rust CLI and desktop development build are usable today. The overall migration is **partial**. The C++ application remains the compatibility reference, and the shipping browser and Android builds still use the legacy pipeline.
 
 All Rust work follows [RULES.md](RULES.md). The [architecture review](#architecture-review) lists where the current code breaks those rules and the order in which to fix it.
 
@@ -19,7 +19,7 @@ The [C++ parity inventory](docs/migration/parity.md) maps the registered command
 | Native desktop | Provide a Rust editor using egui, eframe, and wgpu | Canvas, pencil, eraser, picker, selection, palette, clipboard, layers, timeline, playback, onion skin, undo/redo, and supported profile import | **Partial.** Linux editing was smoke-tested. Full tools and legacy workflow parity, installer cutover, and native Windows/macOS runtime verification remain open. |
 | Scripting and extensions | Replace the legacy script engine and archive tooling | Optional Boa host for pixel, layer, and cel edits, synchronous transactions, and batch storage. Optional ZIP, TAR, and RAR extraction, with 7z behind a separate feature. | **Partial.** Dialogs, network and filesystem APIs, custom codec registration, and the full LibreSprite command API remain unported. |
 | Browser and Android | Reuse the editing workflow in both applications | Portable studio session accepts bytes, tracks saved state and history, and writes ASE through a writer. The native desktop uses this session. The open → edit → save → reopen example ran on Linux and WASI. | **Partial.** Studio library checks pass for browser WebAssembly. The example checks on Android. Browser and Android UI entry points, host file access, and on-device checks remain to be implemented. |
-| Packaging and cutover | Replace the CMake application and ship compatible Rust packages | The Rust CI workflow covers workspace tests, Clippy, target checks, and native dependency license reporting. Linux metadata is present. The legacy app remains available for fixture comparisons. | **Partial.** Resolve Apache-2.0-only dependencies in the desktop and 7z feature graphs before distributing those builds under GPL-2.0-only. Verify installers, platform workflows, and parity before retiring CMake. |
+| Packaging and cutover | Replace the CMake application and ship compatible Rust packages | The Rust CI workflow tests development profiles and audits the headless CLI release build. Linux desktop metadata is present. The legacy app remains available for fixture comparisons. | **Partial.** F07 limits the Rust release profile to the headless CLI. Additional features need a compatible, verified distribution graph before release. U14 covers installers, platform workflows, parity, and the CMake fallback. |
 
 ## Scope of the architecture fixes
 
@@ -38,7 +38,6 @@ A review on 2026-12-05 compared the code at `b5377966c` with the goal of a share
 | --- | --- | --- | --- |
 | 4 | The core model mirrors the ASE file layout. | `Layer::flags` and `Layer::blend` are raw `u16` values, and `Tag::direction` is a `u8`. Cels are keyed by layer position, so inserting, deleting, or reordering a layer would renumber every frame and linked cel. All `Sprite` fields are public. | Enums and flag types, stable layer IDs, private fields with validating methods, and the ASE mapping kept in the codec (rule 3). |
 | 5 | File formats are dispatched by extension in several places. | `Project::open`, `Project::from_bytes`, `Project::save`, `save_frame`, and the desktop file picker each keep their own format list. Pixly opens only from a path, so browser and Android cannot use it. | A format registry with byte-based read and write (rule 5). |
-| 7 | Desktop and 7z graphs include Apache-2.0-only declarations. | The Windows x86_64 normal and build dependency report flags `codespan-reporting`, `gl_generator`, `glutin_wgl_sys`, `khronos_api`, `spirv`, `unicode-general-category`, and `winit` on desktop, plus `lzma-rust2` when 7z is enabled. | In F07, check the actual distribution graph on each release target and replace incompatible dependencies or exclude the affected features before distribution (rule 7). |
 
 ### Work order
 
@@ -48,9 +47,9 @@ A review on 2026-12-05 compared the code at `b5377966c` with the goal of a share
 4. Stable layer IDs and typed model fields, then the format registry.
 5. Pixly recovery after process termination, then browser and Android frontends on the shared editor library.
 
-Resolve finding 7 during steps 1 to 3, because it may force a change of desktop dependencies.
+F07 addressed the distribution policy for finding 7 through an audited headless profile. The desktop graph still needs compatible replacements before the desktop cutover.
 
-The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest of the migration into claimable tasks. F12 closed finding 1, F03 closed finding 2, and F09 closed finding 3. Findings 4, 5, and 7 remain assigned to F04, F05, and F07.
+The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest of the migration into claimable tasks. F12 closed finding 1, F03 closed finding 2, F09 closed finding 3, and F07 resolved the current distribution scope for finding 7. Findings 4 and 5 remain assigned to F04 and F05.
 
 ## Where to start
 
@@ -66,6 +65,8 @@ The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest o
 | Existing compatibility checks | [Codec fixtures](crates/pixelee-codecs/tests/compatibility.rs), [batch integration tests](crates/pixelee-studio/tests/batch.rs), and [legacy build instructions](INSTALL.md) |
 
 ## Verification and continuation
+
+F07 restricts the Rust release build to the headless CLI profile. The [release build script](packaging/pixelee/build-cli.ps1) checks the exact Cargo selection before compiling. It audits runtime and build-only packages separately and retains the dependency report in the build log. The [F07 target matrix](docs/migration/tasks/F07.md#resolved-release-profile) records development graph exclusions and the Windows native CLI smoke results. The hosted Linux and macOS builds, installer validation, and a compatible desktop distribution remain open.
 
 F09 composites and uploads the changed rectangle after localized desktop edits. The current and onion frames retain their rendered pixels and texture handles. Edits to a single frame leave the other cache intact, and linked edits use the conservative region reported by F03. Eyedropper reads use the current rendered frame. Saved state uses history revisions, so undo/redo can return to a saved state and a new branch after undo remains dirty.
 

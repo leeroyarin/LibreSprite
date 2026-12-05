@@ -8,6 +8,7 @@ on:
       - "crates/**"
       - "data/splash.ase"
       - ".github/workflows/pixelee-rust.yml"
+      - "packaging/pixelee/build-cli.ps1"
   pull_request:
     paths:
       - "Cargo.*"
@@ -15,6 +16,7 @@ on:
       - "crates/**"
       - "data/splash.ase"
       - ".github/workflows/pixelee-rust.yml"
+      - "packaging/pixelee/build-cli.ps1"
   workflow_dispatch:
 
 permissions:
@@ -58,7 +60,7 @@ jobs:
             }
 
             $packages = @($tree -replace ' \(\*\)$', '' | Sort-Object -Unique)
-            $apacheOnly = @($packages | Where-Object { $_ -match '\|\s*Apache-2\.0\s*$' })
+            $apacheOnly = @($packages | Where-Object { $_ -match '\|\s*Apache-2\.0(?: WITH [A-Za-z0-9.-]+)?\s*$' })
             $undeclared = @($packages | Where-Object { $_ -match '\|\s*$' })
 
             Write-Output "::group::$($profile.Key)"
@@ -68,7 +70,7 @@ jobs:
             '' >> $env:GITHUB_STEP_SUMMARY
             "### $($profile.Key) ($($packages.Count) packages)" >> $env:GITHUB_STEP_SUMMARY
             if ($apacheOnly) {
-              '- Apache-2.0-only declarations:' >> $env:GITHUB_STEP_SUMMARY
+              '- Apache-2.0 declarations without an alternative:' >> $env:GITHUB_STEP_SUMMARY
               $apacheOnly | ForEach-Object { "  - $($_ -replace '\|.*$', '')" } >> $env:GITHUB_STEP_SUMMARY
             }
             if ($undeclared) {
@@ -76,6 +78,9 @@ jobs:
               $undeclared | ForEach-Object { "  - $($_ -replace '\|.*$', '')" } >> $env:GITHUB_STEP_SUMMARY
             }
           }
+      - name: Audit and build the headless Rust release profile
+        shell: pwsh
+        run: ./packaging/pixelee/build-cli.ps1
       - name: Format
         run: cargo fmt --all --check
       - name: Headless tests with scripting and extensions
