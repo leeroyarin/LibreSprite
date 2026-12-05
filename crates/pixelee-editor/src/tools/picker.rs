@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use crate::{Command, Point, Tool, ToolContext};
-use pixelee_core::{CelData, Rgba, Sprite};
-use std::collections::BTreeMap;
+use pixelee_core::{Rect, Rgba, Sprite};
 
 /// Picks the composited color under the pointer.
 pub struct Picker;
@@ -25,10 +24,13 @@ impl Tool for Picker {
     }
 
     fn press(&mut self, context: &ToolContext, at: Point) -> Vec<Command> {
-        sample(context.sprite, context.frame, at)
-            .map(Command::Pick)
-            .into_iter()
-            .collect()
+        let color = match context.rendered {
+            Some(image) => image
+                .pixel(at.0, at.1)
+                .and_then(|pixel| pixel.try_into().ok()),
+            None => sample(context.sprite, context.frame, at),
+        };
+        color.map(Command::Pick).into_iter().collect()
     }
 
     fn drag(&mut self, context: &ToolContext, at: Point) -> Vec<Command> {
@@ -36,48 +38,22 @@ impl Tool for Picker {
     }
 }
 
-/// The color that `Sprite::render` shows at one pixel. It composites a 1 × 1
-/// copy of the cels under the pixel, so its cost does not grow with the canvas.
+/// Composites one pixel when there is no cached frame to sample.
 pub fn sample(sprite: &Sprite, frame: u16, (x, y): Point) -> Option<Rgba> {
-    if x >= sprite.width || y >= sprite.height {
-        return None;
-    }
-    let source = sprite.frames.get(usize::from(frame))?;
-    let mut probe = Sprite::blank(1, 1, sprite.depth).ok()?;
-    probe.transparent = sprite.transparent;
-    probe.layer_opacity_valid = sprite.layer_opacity_valid;
-    probe.layers.clone_from(&sprite.layers);
-    probe.palettes = BTreeMap::from([(0, sprite.palette(frame).to_vec())]);
-    probe.frames[0].duration = source.duration;
-    let visible = sprite.visible_layers(None, false);
-    for (&index, cel) in &source.cels {
-        let layer = sprite.layers.get(usize::from(index))?;
-        if layer.group || !visible[usize::from(index)] {
-            continue;
-        }
-        let image = sprite.image(frame, index)?;
-        let dx = i32::from(x) - i32::from(cel.x);
-        let dy = i32::from(y) - i32::from(cel.y);
-        if !(0..i32::from(image.width())).contains(&dx)
-            || !(0..i32::from(image.height())).contains(&dy)
-        {
-            continue;
-        }
-        let mut cel = cel.clone();
-        // Image sides are at most 16,384 pixels, so the offsets fit.
-        cel.x = -dx as i16;
-        cel.y = -dy as i16;
-        cel.data = CelData::Pixels(image.clone());
-        probe.frames[0].cels.insert(index, cel);
-    }
-    let pixel = probe.render(0, None, false).ok()?;
+    let area = Rect {
+        x: x.into(),
+        y: y.into(),
+        w: 1,
+        h: 1,
+    };
+    let pixel = sprite.render_region(frame, None, false, area).ok()?;
     pixel.pixel(0, 0)?.try_into().ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pixelee_core::{Cel, Depth, Frame, Image, Layer, PaletteEntry};
+    use pixelee_core::{Cel, CelData, Depth, Frame, Image, Layer, PaletteEntry};
 
     fn assert_matches_render(sprite: &Sprite, frame: u16) {
         let render = sprite.render(frame, None, false).unwrap();

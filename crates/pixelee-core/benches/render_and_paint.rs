@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use pixelee_core::{Cel, Depth, Image, PaletteEntry, Rgba, Sprite};
+use pixelee_core::{Cel, Depth, Image, PaletteEntry, Rect, Rgba, Sprite};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -291,6 +291,22 @@ fn run_benchmarks(smoke: bool) {
         |_| rgba_sprite.render(0, None, false).unwrap(),
     );
     s4.report();
+
+    let region = Rect {
+        x: i32::from(dim) / 2 - 24,
+        y: i32::from(dim) / 2 - 16,
+        w: 64,
+        h: 64,
+    };
+    let mut s_region = measure_batched(
+        "composite_rgba_4layers_region_64x64",
+        1,
+        if smoke { 3 } else { 64 },
+        if smoke { 4 } else { 8 },
+        64 * 64 * 4,
+        |_| rgba_sprite.render_region(0, None, false, region).unwrap(),
+    );
+    s_region.report();
 
     let idx_sprite = multilayer_indexed_sprite(dim, 4);
     let idx_bytes = usize::from(dim) * usize::from(dim);

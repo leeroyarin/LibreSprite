@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+mod canvas;
+
 use crate::{APP_ID, NAME, Result};
+use canvas::Canvas;
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind,
-    TextureHandle, TextureOptions, Vec2,
+    self, Align2, Color32, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 use pixelee_codecs::{Project, extension};
 use pixelee_core::{Depth, Image, Rgba, Sprite};
@@ -123,9 +125,7 @@ struct Editor {
     tool: usize,
     color: Rgba,
     zoom: f32,
-    texture: Option<TextureHandle>,
-    onion_texture: Option<TextureHandle>,
-    repaint_canvas: bool,
+    canvas_cache: Canvas,
     onion: bool,
     playback: Option<Instant>,
     status: String,
@@ -154,9 +154,7 @@ impl Editor {
             tool: 0,
             color: COLORS[4],
             zoom,
-            texture: None,
-            onion_texture: None,
-            repaint_canvas: true,
+            canvas_cache: Canvas::default(),
             onion,
             playback: None,
             status: profile_error,
@@ -185,7 +183,7 @@ impl Editor {
         self.finish_gesture();
         self.active = index;
         self.playback = None;
-        self.repaint_canvas = true;
+        self.canvas_cache = Canvas::default();
     }
 
     fn new_document(&mut self) {
@@ -305,7 +303,9 @@ impl Editor {
         );
         match result {
             Ok(edit) => {
-                self.repaint_canvas |= edit.is_some();
+                if let Some(edit) = edit {
+                    self.canvas_cache.record(edit);
+                }
                 self.status = format!(
                     "Ran {}",
                     path.file_name().unwrap_or_default().to_string_lossy()
@@ -345,14 +345,16 @@ impl Editor {
         } else {
             doc.editor.undo()
         };
-        self.repaint_canvas |= edit.is_some();
+        if let Some(edit) = edit {
+            self.canvas_cache.record(edit);
+        }
     }
 
     fn add_layer(&mut self) {
         self.finish_gesture();
         let doc = self.doc_mut();
         match doc.editor.add_layer() {
-            Ok(_) => self.repaint_canvas = true,
+            Ok(edit) => self.canvas_cache.record(edit),
             Err(error) => self.status = error.to_string(),
         }
     }
@@ -361,7 +363,7 @@ impl Editor {
         self.finish_gesture();
         let doc = self.doc_mut();
         match doc.editor.add_frame() {
-            Ok(_) => self.repaint_canvas = true,
+            Ok(edit) => self.canvas_cache.record(edit),
             Err(error) => self.status = error.to_string(),
         }
     }
@@ -397,7 +399,7 @@ impl Editor {
         }
         let Some(image) = image else { return };
         match self.doc_mut().editor.paste(image) {
-            Ok(_) => self.repaint_canvas = true,
+            Ok(edit) => self.canvas_cache.record(edit),
             Err(error) => self.status = error.to_string(),
         }
     }
@@ -516,7 +518,6 @@ impl Editor {
                 let editor = &mut self.doc_mut().editor;
                 let next = (usize::from(editor.frame()) + 1) % editor.sprite().frames.len();
                 editor.set_frame(next as u16);
-                self.repaint_canvas = true;
                 self.playback = Some(now + frame_delay(self.doc()));
             }
             if let Some(next) = self.playback {
@@ -626,8 +627,8 @@ impl Editor {
                 self.add_layer();
             }
         });
-        let doc = self.doc_mut();
-        let mut changed = false;
+        let doc = &mut self.documents[self.active];
+        let canvas = &mut self.canvas_cache;
         let mut status = None;
         egui::ScrollArea::vertical()
             .id_salt("layers")
@@ -653,13 +654,13 @@ impl Editor {
                     });
                     if visible != was_visible {
                         match doc.editor.set_layer_visible(index as u16, visible) {
-                            Ok(edit) => changed |= edit.is_some(),
+                            Ok(Some(edit)) => canvas.record(edit),
+                            Ok(None) => {}
                             Err(error) => status = Some(error.to_string()),
                         }
                     }
                 }
             });
-        self.repaint_canvas |= changed;
         if let Some(status) = status {
             self.status = status;
         }
@@ -679,9 +680,7 @@ impl Editor {
             if ui.button("+ Frame").clicked() {
                 self.add_frame();
             }
-            if ui.checkbox(&mut self.onion, "Onion skin").changed() {
-                self.repaint_canvas = true;
-            }
+            ui.checkbox(&mut self.onion, "Onion skin");
             ui.separator();
             let editor = &self.doc().editor;
             let mut ms = editor.sprite().frames[usize::from(editor.frame())].duration;
@@ -696,15 +695,17 @@ impl Editor {
                 editor.begin_control();
             }
             let result = if response.changed() {
-                editor.set_frame_duration(ms).map(drop)
+                editor.set_frame_duration(ms)
             } else {
-                Ok(())
+                Ok(None)
             };
             if !response.dragged() {
                 editor.end_control();
             }
-            if let Err(error) = result {
-                self.status = error.to_string();
+            match result {
+                Ok(Some(edit)) => self.canvas_cache.record(edit),
+                Ok(None) => {}
+                Err(error) => self.status = error.to_string(),
             }
         });
         let mut clicked = None;
@@ -730,44 +731,19 @@ impl Editor {
             self.finish_gesture();
             self.doc_mut().editor.set_frame(frame);
             self.playback = None;
-            self.repaint_canvas = true;
         }
     }
 
     fn refresh_canvas(&mut self, ctx: &egui::Context) {
-        if !std::mem::take(&mut self.repaint_canvas) {
-            return;
-        }
-        let editor = &self.doc().editor;
-        let (sprite, frame) = (editor.sprite(), editor.frame());
-        let size = [sprite.width.into(), sprite.height.into()];
-        let current = sprite.render(frame, None, false);
-        let previous = if self.onion && frame > 0 {
-            sprite.render(frame - 1, None, false).ok()
-        } else {
-            None
-        };
-        self.onion_texture = previous.map(|image| {
-            ctx.load_texture(
-                "onion",
-                ColorImage::from_rgba_unmultiplied(size, &image.to_bytes()),
-                TextureOptions::NEAREST,
-            )
-        });
-        match current {
-            Ok(image) => {
-                let pixels = ColorImage::from_rgba_unmultiplied(size, &image.to_bytes());
-                if let Some(texture) = &mut self.texture {
-                    texture.set(pixels, TextureOptions::NEAREST);
-                } else {
-                    self.texture =
-                        Some(ctx.load_texture("sprite", pixels, TextureOptions::NEAREST));
-                }
-            }
-            Err(error) => {
-                self.texture = None;
-                self.status = error.to_string();
-            }
+        let editor = &self.documents[self.active].editor;
+        if let Err(error) = self.canvas_cache.refresh(
+            ctx,
+            editor.sprite(),
+            editor.frame(),
+            editor.session().revision(),
+            self.onion,
+        ) {
+            self.status = error.to_string();
         }
     }
 
@@ -797,8 +773,7 @@ impl Editor {
         });
         let sprite = self.doc().editor.sprite();
         let size = Vec2::new(f32::from(sprite.width), f32::from(sprite.height)) * self.zoom;
-        let texture = self.texture.as_ref().map(TextureHandle::id);
-        let previous = self.onion_texture.as_ref().map(TextureHandle::id);
+        let (texture, previous) = self.canvas_cache.textures();
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -871,7 +846,10 @@ impl Editor {
                     );
                 }
             });
-        if self.repaint_canvas {
+        if self
+            .canvas_cache
+            .needs_repaint(self.doc().editor.session().revision())
+        {
             ui.ctx().request_repaint();
         }
     }
@@ -880,7 +858,11 @@ impl Editor {
         self.playback = None;
         let color = self.color;
         let tool = self.tools[self.tool].as_mut();
-        let result = self.documents[self.active].editor.drag(tool, pixel, color);
+        let editor = &mut self.documents[self.active].editor;
+        let rendered = self
+            .canvas_cache
+            .rendered(editor.frame(), editor.session().revision());
+        let result = editor.drag_with_render(tool, pixel, color, rendered);
         self.show(result);
     }
 
@@ -897,7 +879,9 @@ impl Editor {
     fn show(&mut self, result: pixelee_codecs::Result<Feedback>) {
         match result {
             Ok(feedback) => {
-                self.repaint_canvas |= !feedback.edits.is_empty();
+                for edit in feedback.edits {
+                    self.canvas_cache.record(edit);
+                }
                 if let Some(color) = feedback.picked {
                     self.color = color;
                 }

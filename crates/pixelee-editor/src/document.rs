@@ -83,22 +83,43 @@ impl Document {
     }
 
     pub fn press(&mut self, tool: &mut dyn Tool, at: Point, color: Rgba) -> Result<Feedback> {
+        self.press_with_render(tool, at, color, None)
+    }
+
+    fn press_with_render(
+        &mut self,
+        tool: &mut dyn Tool,
+        at: Point,
+        color: Rgba,
+        rendered: Option<&Image>,
+    ) -> Result<Feedback> {
         self.finish();
         if tool.edits() {
             self.session.begin_gesture();
         }
         self.gesture = Some(Gesture::Tool { last: at });
-        let commands = tool.press(&self.context(color), at);
+        let commands = tool.press(&self.context(color, rendered), at);
         self.run(commands)
     }
 
     /// Continues the tool gesture, or starts one if none is open.
     pub fn drag(&mut self, tool: &mut dyn Tool, at: Point, color: Rgba) -> Result<Feedback> {
+        self.drag_with_render(tool, at, color, None)
+    }
+
+    /// Continues a pointer gesture with an optional up-to-date render of the current frame.
+    pub fn drag_with_render(
+        &mut self,
+        tool: &mut dyn Tool,
+        at: Point,
+        color: Rgba,
+        rendered: Option<&Image>,
+    ) -> Result<Feedback> {
         let Some(Gesture::Tool { last }) = &mut self.gesture else {
-            return self.press(tool, at, color);
+            return self.press_with_render(tool, at, color, rendered);
         };
         *last = at;
-        let commands = tool.drag(&self.context(color), at);
+        let commands = tool.drag(&self.context(color, rendered), at);
         self.run(commands)
     }
 
@@ -107,7 +128,7 @@ impl Document {
         let Some(Gesture::Tool { last }) = self.gesture else {
             return Ok(Feedback::default());
         };
-        let commands = tool.release(&self.context(color), last);
+        let commands = tool.release(&self.context(color, None), last);
         let result = self.run(commands);
         self.finish();
         result
@@ -213,12 +234,13 @@ impl Document {
         Ok(edit)
     }
 
-    fn context(&self, color: Rgba) -> ToolContext<'_> {
+    fn context<'a>(&'a self, color: Rgba, rendered: Option<&'a Image>) -> ToolContext<'a> {
         ToolContext {
             sprite: self.session.sprite(),
             frame: self.frame,
             layer: self.layer,
             color,
+            rendered,
         }
     }
 

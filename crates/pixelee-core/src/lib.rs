@@ -4,6 +4,7 @@
 
 mod blend;
 mod image;
+mod render;
 mod tile;
 
 pub use image::{Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Rect, Rgba};
@@ -215,61 +216,6 @@ impl Sprite {
         visible
     }
 
-    pub fn render(&self, frame: u16, layer: Option<u16>, show_all: bool) -> Result<Image> {
-        let mut output = Image::blank(self.width, self.height, Depth::Rgba, 0)?;
-        self.composite(frame, layer, show_all, &mut output)?;
-        Ok(output)
-    }
-
-    fn composite(
-        &self,
-        frame: u16,
-        layer: Option<u16>,
-        show_all: bool,
-        output: &mut Image,
-    ) -> Result<()> {
-        let cels = &self
-            .frames
-            .get(usize::from(frame))
-            .ok_or(Error::Invalid("missing frame"))?
-            .cels;
-        let visible = self.visible_layers(layer, show_all);
-        let mut draw_order: Vec<_> = cels.iter().collect();
-        draw_order.sort_by_key(|(index, cel)| (i32::from(**index) + i32::from(cel.z), cel.z));
-        for (&index, cel) in draw_order {
-            let layer = self
-                .layers
-                .get(usize::from(index))
-                .ok_or(Error::Invalid("missing layer"))?;
-            if layer.group || !visible[usize::from(index)] {
-                continue;
-            }
-            let image = self
-                .image(frame, index)
-                .ok_or(Error::Invalid("missing linked cel"))?;
-            let palette = self.palette(frame);
-            let opacity = blend::multiply(
-                cel.opacity.into(),
-                self.effective_layer_opacity(layer).into(),
-            ) as u8;
-            let mode = if layer.background() { 0 } else { layer.blend };
-            output.composite(image, cel.x.into(), cel.y.into(), |dst, source| {
-                let color = match image.depth() {
-                    Depth::Rgba => [source[0], source[1], source[2], source[3]],
-                    Depth::Grayscale => [source[0], source[0], source[0], source[1]],
-                    Depth::Indexed if source[0] == self.transparent && !layer.background() => {
-                        return dst;
-                    }
-                    Depth::Indexed => palette
-                        .get(usize::from(source[0]))
-                        .map_or([source[0], source[0], source[0], 255], |entry| entry.color),
-                };
-                blend::rgba(dst, color, opacity, mode)
-            });
-        }
-        Ok(())
-    }
-
     pub fn render_indexed(&self, frame: u16, layer: Option<u16>, show_all: bool) -> Result<Image> {
         if self.depth != Depth::Indexed {
             return Err(Error::Invalid("expected an indexed sprite"));
@@ -385,9 +331,9 @@ impl<R> History<R> {
         }
     }
 
-    pub fn record(&mut self, before: Sprite, region: R) {
+    pub fn record(&mut self, before: Sprite, region: R) -> bool {
         if before == self.sprite {
-            return;
+            return false;
         }
         const LIMIT: usize = 64;
         if self.undo.len() == LIMIT {
@@ -395,6 +341,7 @@ impl<R> History<R> {
         }
         self.undo.push((before, region));
         self.redo.clear();
+        true
     }
 
     pub fn undo(&mut self) -> Option<&R> {

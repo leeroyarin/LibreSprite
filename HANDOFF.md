@@ -1,6 +1,6 @@
 # Pixelee Studio Rust migration handoff
 
-This handoff records the Rust migration on the `work` branch through the F03 tiled storage and undo changes. The Rust CLI and desktop development build are usable today. The overall migration is **partial**. The C++ application remains the compatibility reference, and the shipping browser and Android builds still use the legacy pipeline.
+This handoff records the Rust migration on the `work` branch through the F09 regional rendering changes. The Rust CLI and desktop development build are usable today. The overall migration is **partial**. The C++ application remains the compatibility reference, and the shipping browser and Android builds still use the legacy pipeline.
 
 All Rust work follows [RULES.md](RULES.md). The [architecture review](#architecture-review) lists where the current code breaks those rules and the order in which to fix it.
 
@@ -36,7 +36,6 @@ A review on 2026-12-05 compared the code at `b5377966c` with the goal of a share
 
 | # | Finding | Evidence | Required change |
 | --- | --- | --- | --- |
-| 3 | Every canvas change redraws and re-uploads the whole canvas. | `Editor::refresh_canvas` composites every layer (about 55 ms at 2048 × 2048, measured earlier), converts the full image, and replaces the texture. Onion skin re-renders the previous frame and creates a new texture each time. F02 changed the eyedropper to composite a single pixel. Cached eyedropper reads are still part of F09. `Session::dirty` compares whole sprites for every tab on every UI frame. | Redraw only the changed region and update only that part of the texture. Cache the onion-skin frame, read eyedropper colors from the cached render, and track saved state with a revision counter (rule 4). |
 | 4 | The core model mirrors the ASE file layout. | `Layer::flags` and `Layer::blend` are raw `u16` values, and `Tag::direction` is a `u8`. Cels are keyed by layer position, so inserting, deleting, or reordering a layer would renumber every frame and linked cel. All `Sprite` fields are public. | Enums and flag types, stable layer IDs, private fields with validating methods, and the ASE mapping kept in the codec (rule 3). |
 | 5 | File formats are dispatched by extension in several places. | `Project::open`, `Project::from_bytes`, `Project::save`, `save_frame`, and the desktop file picker each keep their own format list. Pixly opens only from a path, so browser and Android cannot use it. | A format registry with byte-based read and write (rule 5). |
 | 7 | Desktop and 7z graphs include Apache-2.0-only declarations. | The Windows x86_64 normal and build dependency report flags `codespan-reporting`, `gl_generator`, `glutin_wgl_sys`, `khronos_api`, `spirv`, `unicode-general-category`, and `winit` on desktop, plus `lzma-rust2` when 7z is enabled. | In F07, check the actual distribution graph on each release target and replace incompatible dependencies or exclude the affected features before distribution (rule 7). |
@@ -51,7 +50,7 @@ A review on 2026-12-05 compared the code at `b5377966c` with the goal of a share
 
 Resolve finding 7 during steps 1 to 3, because it may force a change of desktop dependencies.
 
-The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest of the migration into claimable tasks. F12 closed finding 1 and F03 closed finding 2. Finding 3 continues in F09 (the revision counter is part of F01), finding 4 to F04, finding 5 to F05, and finding 7 to F07.
+The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest of the migration into claimable tasks. F12 closed finding 1, F03 closed finding 2, and F09 closed finding 3. Findings 4, 5, and 7 remain assigned to F04, F05, and F07.
 
 ## Where to start
 
@@ -68,9 +67,17 @@ The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest o
 
 ## Verification and continuation
 
+F09 composites and uploads the changed rectangle after localized desktop edits. The current and onion frames retain their rendered pixels and texture handles. Edits to a single frame leave the other cache intact, and linked edits use the conservative region reported by F03. Eyedropper reads use the current rendered frame. Saved state uses history revisions, so undo/redo can return to a saved state and a new branch after undo remains dirty.
+
+On Windows x86_64 with Rust 1.95.0, scoped formatting, all-feature Clippy, 53 tracked workspace tests plus 20 in-progress T02 blend tests, browser WASM checks for core, editor and studio, and the native document smoke run passed. Region renders matched full-render crops across all three depths. The egui tests checked actual texture deltas and cached pixels for strokes, linked undo/redo, and onion toggles. Both offline fixture suites passed. The live LibreSprite 1.3 runs matched the prior pixels and sheet outputs and reproduced the five known ASE metadata differences. Interactive desktop and browser UI checks remain open.
+
+The release rerun on a Ryzen 5 4500U measured medians of 139.5 ns for one pixel on a writable tile and 1.50 µs for the first pixel after a snapshot. On a 2048 × 2048 four-layer RGBA fixture, CPU compositing took 233.63 ms for the full image and 0.201 ms for a 64 × 64 rectangle. Radeon Vulkan upload and synchronization took 4.66 ms for the full image and 0.355 ms for the rectangle. The separate core and texture benches isolate these steps. Both smoke commands passed locally. Hosted runs remain open.
+
+A1 confirmed that growing a linked source cel up or left can shift the contents of frames linked to that source. Verify placement as part of the [E08 cel and frame commands](docs/migration/tasks/E08.md). Recheck F03’s large ASE decode slowdown during [A01’s ASE codec work](docs/migration/tasks/A01.md).
+
 F03 stores cel pixels in 32 × 32 copy-on-write tiles. A 2048 × 2048 RGBA regression test found 4,096 bytes of separate pixel payload for a one-pixel undo step, compared with the 16,777,216-byte contiguous buffer. Branch metadata and sprite metadata are separate from that measurement. Cel growth keeps untouched tile addresses stable. The session reports the union of each stroke's affected area on undo and redo, including shifted linked cels. All 46 tracked workspace tests and 20 in-progress T02 blend tests passed on Windows x86_64. Scoped formatting, all-feature Clippy, native document smoke, and browser WASM checks for core, editor, and studio passed. Both offline fixture matrices passed, and the LibreSprite 1.3 comparison matched the prior pixel and sheet outputs and reproduced the same five ASE metadata differences.
 
-Sequential optimized core benchmarks on Windows x86_64 with Rust 1.95.0 and a Ryzen 5 4500U measured a median 1.50 µs for the first pixel after a snapshot, down from 3.61 ms on the F08 executable. Four growth events on a dense 2048 × 2048 cel took a median 1.10 µs combined. The four-layer RGBA composite measured 249.79 ms versus 262.23 ms, and the indexed composite measured 21.26 ms versus 9.72 ms. Full compositing remains on the F09 render path. The 55.03 MiB ASE decode measured 344.88 ms on the same host, with a prior F08 run of 255.84 ms. All three benchmark smoke commands passed, including desktop GPU uploads on Vulkan. Hosted benchmark and browser UI runtime checks remain open.
+Sequential optimized core benchmarks on Windows x86_64 with Rust 1.95.0 and a Ryzen 5 4500U measured a median 1.50 µs for the first pixel after a snapshot, down from 3.61 ms on the F08 executable. Four growth events on a dense 2048 × 2048 cel took a median 1.10 µs combined. The four-layer RGBA composite measured 249.79 ms versus 262.23 ms, and the indexed composite measured 21.26 ms versus 9.72 ms. F09 uses regional compositing for localized desktop updates. The 55.03 MiB ASE decode measured 344.88 ms on the same host, with a prior F08 run of 255.84 ms. All three benchmark smoke commands passed, including desktop GPU uploads on Vulkan. Hosted benchmark and browser UI runtime checks remain open.
 
 F12 moved batch, atlas, and the scripting adapter into the studio library. Batch visibility, scaling, and crop edits use the shared document. Save-as preserves unchanged ASE source bytes and keeps the open sprite intact. The scripting adapter publishes one undo step on success while a failed script leaves the session intact. Scoped formatting, all-feature Clippy, 41 all-feature tests, 4 default CLI tests, a native document smoke run, and browser WASM checks passed on Windows x86_64. Both offline fixture harnesses passed. The live LibreSprite 1.3 runs reproduced the same five ASE metadata differences and the same matching render and sheet outputs as A06. Desktop scripting was verified through the shared adapter test and desktop builds.
 

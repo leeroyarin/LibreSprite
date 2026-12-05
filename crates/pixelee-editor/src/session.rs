@@ -12,6 +12,8 @@ pub enum Region {
     Frame { frame: u16, area: Rect },
     /// Canvas pixels inside `area` of a cel that linked frames share.
     AllFrames { area: Rect },
+    /// Document data that has no effect on rendered pixels.
+    Metadata,
     /// Structure or settings that can affect any frame.
     Document,
 }
@@ -19,6 +21,7 @@ pub enum Region {
 impl Region {
     fn merge(self, other: Self) -> Self {
         match (self, other) {
+            (Self::Metadata, region) | (region, Self::Metadata) => region,
             (
                 Self::Frame { frame, area },
                 Self::Frame {
@@ -57,26 +60,35 @@ pub struct Edit {
 /// one undo step. Failed and no-op edits leave the document and history alone.
 pub struct Session {
     project: Project,
-    history: History<Region>,
-    saved: Sprite,
+    history: History<HistoryStep>,
     revision: u64,
+    state_revision: u64,
+    saved_revision: u64,
     gesture: Option<Gesture>,
 }
 
 struct Gesture {
     before: Sprite,
+    state_revision: u64,
     region: Option<Region>,
+}
+
+#[derive(Clone, Copy)]
+struct HistoryStep {
+    region: Region,
+    before: u64,
+    after: u64,
 }
 
 impl Session {
     pub fn new(project: Project) -> Self {
-        let saved = project.sprite.clone();
-        let history = History::new(saved.clone());
+        let history = History::new(project.sprite.clone());
         Self {
             project,
             history,
-            saved,
             revision: 0,
+            state_revision: 0,
+            saved_revision: 0,
             gesture: None,
         }
     }
@@ -95,7 +107,7 @@ impl Session {
     }
 
     pub fn dirty(&self) -> bool {
-        self.history.sprite != self.saved
+        self.state_revision != self.saved_revision
     }
 
     pub fn write_ase(&self, writer: &mut (impl Write + Seek)) -> Result<()> {
@@ -103,7 +115,8 @@ impl Session {
     }
 
     pub fn mark_saved(&mut self) {
-        self.saved.clone_from(&self.history.sprite);
+        self.end_gesture();
+        self.saved_revision = self.state_revision;
     }
 
     pub fn save_ase(&mut self, path: &Path) -> Result<()> {
@@ -122,6 +135,7 @@ impl Session {
         if self.gesture.is_none() {
             self.gesture = Some(Gesture {
                 before: self.history.sprite.clone(),
+                state_revision: self.state_revision,
                 region: None,
             });
         }
@@ -132,20 +146,22 @@ impl Session {
         if let Some(gesture) = self.gesture.take()
             && let Some(region) = gesture.region
         {
-            self.history.record(gesture.before, region);
+            self.record(gesture.before, gesture.state_revision, region);
         }
     }
 
     pub fn undo(&mut self) -> Option<Edit> {
         self.end_gesture();
-        let region = *self.history.undo()?;
-        Some(self.advance(region))
+        let step = *self.history.undo()?;
+        self.state_revision = step.before;
+        Some(self.advance(step.region))
     }
 
     pub fn redo(&mut self) -> Option<Edit> {
         self.end_gesture();
-        let region = *self.history.redo()?;
-        Some(self.advance(region))
+        let step = *self.history.redo()?;
+        self.state_revision = step.after;
+        Some(self.advance(step.region))
     }
 
     pub fn paint(
@@ -231,7 +247,7 @@ impl Session {
                 return Ok(None);
             }
             frame.duration = duration;
-            Ok(Some(Region::Document))
+            Ok(Some(Region::Metadata))
         })
     }
 
@@ -287,8 +303,11 @@ impl Session {
                 return Err(error);
             }
         };
+        let prior_state = self.state_revision;
+        let change = self.advance(region);
+        self.state_revision = change.revision;
         match (before, &mut self.gesture) {
-            (Some(before), _) => self.history.record(before, region),
+            (Some(before), _) => self.record(before, prior_state, region),
             (None, Some(gesture)) => {
                 gesture.region = Some(
                     gesture
@@ -298,7 +317,18 @@ impl Session {
             }
             (None, None) => unreachable!("an edit without a snapshot runs inside a gesture"),
         }
-        Ok(Some(self.advance(region)))
+        Ok(Some(change))
+    }
+
+    fn record(&mut self, before: Sprite, previous_revision: u64, region: Region) {
+        let step = HistoryStep {
+            region,
+            before: previous_revision,
+            after: self.state_revision,
+        };
+        if !self.history.record(before, step) {
+            self.state_revision = previous_revision;
+        }
     }
 
     fn advance(&mut self, region: Region) -> Edit {
@@ -550,6 +580,62 @@ mod tests {
         assert_eq!(pixel(&session, 2, 6, 7), [0; 4]);
         assert_eq!(session.redo().unwrap().region, region);
         assert_eq!(pixel(&session, 2, 6, 7), RED);
+    }
+
+    #[test]
+    fn saved_revision_follows_undo_redo_and_discarded_history() {
+        let mut session = session(1);
+        assert!(!session.dirty());
+        session.paint(0, 0, &[(1, 1)], RED).unwrap();
+        assert!(session.dirty());
+        session.mark_saved();
+        assert!(!session.dirty());
+
+        session.paint(0, 0, &[(2, 2)], RED).unwrap();
+        assert!(session.dirty());
+        let undo = session.undo().unwrap();
+        assert!(!session.dirty());
+        let redo = session.redo().unwrap();
+        assert!(redo.revision > undo.revision);
+        assert!(session.dirty());
+
+        session.undo().unwrap();
+        assert!(!session.dirty());
+        session.undo().unwrap();
+        assert!(session.dirty());
+        session.redo().unwrap();
+        assert!(!session.dirty());
+
+        session.undo().unwrap();
+        session.paint(0, 0, &[(1, 1)], RED).unwrap();
+        assert!(session.dirty());
+        assert!(session.redo().is_none());
+    }
+
+    #[test]
+    fn no_op_gestures_and_saving_mid_gesture_preserve_the_saved_state() {
+        let mut session = session(1);
+        session.begin_gesture();
+        session.set_frame_duration(200, 1).unwrap_err();
+        assert_eq!(
+            session.set_frame_duration(0, 150).unwrap().unwrap().region,
+            Region::Metadata
+        );
+        assert!(session.dirty());
+        session.set_frame_duration(0, 100).unwrap();
+        session.end_gesture();
+        assert!(!session.dirty());
+        assert!(session.undo().is_none());
+
+        session.begin_gesture();
+        session.paint(0, 0, &[(1, 1)], RED).unwrap();
+        session.mark_saved();
+        assert!(!session.dirty());
+        session.begin_gesture();
+        session.paint(0, 0, &[(2, 2)], RED).unwrap();
+        assert!(session.dirty());
+        session.undo().unwrap();
+        assert!(!session.dirty());
     }
 
     #[test]
