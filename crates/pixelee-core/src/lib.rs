@@ -8,6 +8,7 @@ mod render;
 mod tile;
 
 pub use image::{Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Rect, Rgba};
+pub use render::{PreviewPass, PreviewScope, RenderPreviews};
 
 use std::collections::BTreeMap;
 use thiserror::Error;

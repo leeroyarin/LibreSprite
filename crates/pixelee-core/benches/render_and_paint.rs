@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use pixelee_core::{Cel, Depth, Image, PaletteEntry, Rect, Rgba, Sprite};
+use pixelee_core::{
+    Cel, Depth, Image, PaletteEntry, PreviewPass, PreviewScope, Rect, RenderPreviews, Rgba, Sprite,
+};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -307,6 +309,32 @@ fn run_benchmarks(smoke: bool) {
         |_| rgba_sprite.render_region(0, None, false, region).unwrap(),
     );
     s_region.report();
+
+    let mut previews = RenderPreviews::new(&rgba_sprite);
+    for index in 1..=2 {
+        previews
+            .set(
+                &rgba_sprite.layers[index],
+                0,
+                filled_image(64, 64, Depth::Rgba, index as u8),
+                (region.x, region.y),
+                PreviewScope::Frame,
+            )
+            .unwrap();
+    }
+    let mut s_preview = measure_batched(
+        "composite_rgba_4layers_2_previews_64x64",
+        1,
+        if smoke { 3 } else { 64 },
+        if smoke { 4 } else { 8 },
+        64 * 64 * 4,
+        |_| {
+            previews
+                .render_region(0, None, false, region, PreviewPass::Canvas)
+                .unwrap()
+        },
+    );
+    s_preview.report();
 
     let idx_sprite = multilayer_indexed_sprite(dim, 4);
     let idx_bytes = usize::from(dim) * usize::from(dim);

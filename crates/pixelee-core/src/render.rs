@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+mod overlay;
+
+pub use overlay::{PreviewPass, PreviewScope, RenderPreviews};
+
 use crate::{Depth, Error, Image, Rect, Result, Sprite, blend};
 
 impl Sprite {
     pub fn render(&self, frame: u16, layer: Option<u16>, show_all: bool) -> Result<Image> {
-        self.render_region(
-            frame,
-            layer,
-            show_all,
-            Rect {
-                x: 0,
-                y: 0,
-                w: self.width,
-                h: self.height,
-            },
-        )
+        self.render_region(frame, layer, show_all, self.canvas_bounds())
+    }
+
+    fn canvas_bounds(&self) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            w: self.width,
+            h: self.height,
+        }
     }
 
     /// Renders a rectangle inside the canvas using the same compositing as a full render.
@@ -24,6 +27,17 @@ impl Sprite {
         layer: Option<u16>,
         show_all: bool,
         area: Rect,
+    ) -> Result<Image> {
+        self.composite_region(frame, layer, show_all, area, None)
+    }
+
+    fn composite_region(
+        &self,
+        frame: u16,
+        layer: Option<u16>,
+        show_all: bool,
+        area: Rect,
+        previews: Option<(&RenderPreviews<'_>, PreviewPass)>,
     ) -> Result<Image> {
         if area.x < 0
             || area.y < 0
@@ -49,9 +63,12 @@ impl Sprite {
             if layer.group || !visible[usize::from(index)] {
                 continue;
             }
-            let image = self
+            let source = self
                 .image(frame, index)
                 .ok_or(Error::Invalid("missing linked cel"))?;
+            let (image, (x, y)) = previews
+                .and_then(|(previews, pass)| previews.cel(layer, frame, source, pass))
+                .unwrap_or((source, (i32::from(cel.x), i32::from(cel.y))));
             let palette = self.palette(frame);
             let opacity = blend::multiply(
                 cel.opacity.into(),
@@ -60,8 +77,8 @@ impl Sprite {
             let mode = if layer.background() { 0 } else { layer.blend };
             output.composite(
                 image,
-                i32::from(cel.x) - area.x,
-                i32::from(cel.y) - area.y,
+                x.saturating_sub(area.x),
+                y.saturating_sub(area.y),
                 |dst, source| {
                     let color = match image.depth() {
                         Depth::Rgba => [source[0], source[1], source[2], source[3]],

@@ -66,6 +66,12 @@ The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest o
 
 ## Verification and continuation
 
+C05 adds transient cel previews to the shared renderer. Layer and frame previews retain the existing draw order, blend, opacity, and visibility rules. Frame-specific Smart Object previews stay on the selected frame and out of onion skin. Raster previews use shared linked-cel data. C04, C06, and O11 own the gesture and handle integration.
+
+On Windows x86_64 with Rust 1.95.0, all seven C05 cases passed and the [acceptance matrix](docs/migration/coverage/import-objects.md#c05--render-preview-and-onion-isolation) records them as Covered. All-feature workspace tests passed (60 tracked tests and 20 in-progress T02 blend tests), as did Clippy on all targets, native document smoke, and browser WASM checks for core, editor, and studio. C05 files passed rustfmt. Workspace rustfmt reported formatting differences in the in-progress T02 blend test file. Offline LibreSprite fixture suites passed. The live comparison matched the prior rendered pixels and sheet output and reproduced the five known ASE metadata differences.
+
+The optimized core benchmark on a Ryzen 5 4500U measured a 198.81 µs median to composite a 64 × 64 rectangle with two prepared previews on a 2048 × 2048 four-layer RGBA sprite. The ordinary regional composite measured 242.21 µs in the same run with different layer images. These are separate compositor cases. The release and benchmark smoke commands passed locally.
+
 T08 maps the Smart Object and multi-cel inventory to [165 planned Rust acceptance cases across 23 tasks](docs/migration/coverage/import-objects.md). Each row names its owning task and begins in the awaiting status. C05 can now use its renderer cases for implementation and verification.
 
 F07 restricts the Rust release build to the headless CLI profile. The [release build script](packaging/pixelee/build-cli.ps1) checks the exact Cargo selection before compiling. It audits runtime and build-only packages separately and retains the dependency report in the build log. The [F07 target matrix](docs/migration/tasks/F07.md#resolved-release-profile) records development graph exclusions and the Windows native CLI smoke results. The hosted Linux and macOS builds, installer validation, and a compatible desktop distribution remain open.
