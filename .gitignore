@@ -27,3 +27,6 @@ build
 
 # Cargo output
 /target/
+
+# Generated local code graph
+/graphify-out/

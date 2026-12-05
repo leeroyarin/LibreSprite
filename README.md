@@ -26,6 +26,10 @@ The desktop development build supports drawing, erasing, picking colors, rectang
 
 The Rust and CMake builds coexist during the migration. The desktop and `extensions-7z` builds are development targets because their dependency graphs include Apache-2.0-only crates that need a licensing resolution before GPL-2.0-only distribution. The `extensions` build handles ZIP, TAR, and RAR archives. Android and browser builds still use the legacy pipeline. For the CMake reference build, use [INSTALL.md](INSTALL.md).
 
+## Code discovery
+
+Graphify's Codex skill is included in `.codex/skills/graphify`. Install the CLI with `uv tool install graphifyy`, then run `graphify extract . --code-only` and `graphify cluster-only .` to build the local code map. Use `graphify query "<question>"` for code discovery and `graphify update .` after code changes. Generated files in `graphify-out/` are ignored by Git; this code-only setup needs no API key.
+
 ## History
 LibreSprite originated as a fork of [Aseprite](https://www.aseprite.org), developed by [David Capello](https://github.com/dacap). Aseprite used to be distributed under the GNU General Public License version 2, but was moved to a proprietary license on [August 26th, 2016](https://github.com/aseprite/aseprite/commit/5ecc356a41c8e29977f8608d8826489d24f5fa6c).
 
