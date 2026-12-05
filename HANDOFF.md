@@ -41,7 +41,6 @@ A review on 2026-12-05 compared the code at `b5377966c` with the goal of a share
 | 3 | Every canvas change redraws and re-uploads the whole canvas. | `Editor::refresh_canvas` composites every layer (about 55 ms at 2048 × 2048, measured earlier), converts the full image, and replaces the texture. Onion skin re-renders the previous frame and creates a new texture each time. F02 changed the eyedropper to composite a single pixel. Cached eyedropper reads are still part of F09. `Session::dirty` compares whole sprites for every tab on every UI frame. | Redraw only the changed region and update only that part of the texture. Cache the onion-skin frame, read eyedropper colors from the cached render, and track saved state with a revision counter (rule 4). |
 | 4 | The core model mirrors the ASE file layout. | `Layer::flags` and `Layer::blend` are raw `u16` values, and `Tag::direction` is a `u8`. Cels are keyed by layer position, so inserting, deleting, or reordering a layer would renumber every frame and linked cel. All `Sprite` fields are public. | Enums and flag types, stable layer IDs, private fields with validating methods, and the ASE mapping kept in the codec (rule 3). |
 | 5 | File formats are dispatched by extension in several places. | `Project::open`, `Project::from_bytes`, `Project::save`, `save_frame`, and the desktop file picker each keep their own format list. Pixly opens only from a path, so browser and Android cannot use it. | A format registry with byte-based read and write (rule 5). |
-| 6 | Performance checks are missing from CI. | F06 configures Clippy and all-feature tests, including `desktop`, on the Linux, Windows, and macOS matrix. Benchmarks are pending. | Add benchmarks for painting, compositing, and texture upload in F08 (rules 4 and 6). |
 | 7 | Desktop and 7z graphs include Apache-2.0-only declarations. | The Windows x86_64 normal and build dependency report flags `codespan-reporting`, `gl_generator`, `glutin_wgl_sys`, `khronos_api`, `spirv`, `unicode-general-category`, and `winit` on desktop, plus `lzma-rust2` when 7z is enabled. | In F07, check the actual distribution graph on each release target and replace incompatible dependencies or exclude the affected features before distribution (rule 7). |
 
 ### Work order
@@ -54,7 +53,7 @@ A review on 2026-12-05 compared the code at `b5377966c` with the goal of a share
 
 Resolve finding 7 during steps 1 to 3, because it may force a change of desktop dependencies.
 
-The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest of the migration into claimable tasks. Finding 1 continues in F12 after F01 and F02, finding 2 to F03, finding 3 to F09 (the revision counter is part of F01), finding 4 to F04, finding 5 to F05, finding 6 to F08 following the CI additions in F06, and finding 7 to F07.
+The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest of the migration into claimable tasks. Finding 1 continues in F12 after F01 and F02, finding 2 to F03, finding 3 to F09 (the revision counter is part of F01), finding 4 to F04, finding 5 to F05, and finding 7 to F07.
 
 ## Where to start
 
@@ -70,6 +69,8 @@ The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest o
 | Existing compatibility checks | [Codec fixtures](crates/pixelee-codecs/tests/compatibility.rs), [batch integration tests](crates/pixelee-studio/tests/batch.rs), and [legacy build instructions](INSTALL.md) |
 
 ## Verification and continuation
+
+F08 added release benchmarks for painting, compositing, ASE decoding and texture upload and an Ubuntu smoke job. On Windows x86_64 with Rust 1.95.0 and a Ryzen 5 4500U, the release rerun measured median 126 ns for one pixel on a writable cel, 4.28 ms for the first edit after a 2048 × 2048 snapshot, 232.38 ms for four-layer RGBA compositing at that size, and 255.84 ms to decode the generated 55.03 MiB ASE. Full and 64 × 64 Vulkan uploads with device synchronization measured 5.50 ms and 0.20 ms. All three exact CI commands passed locally. Hosted benchmark execution remains unverified. See the [F08 record](docs/migration/tasks/F08.md) for the full baseline and method.
 
 F02 was verified on Windows x86_64 with Rust 1.95.0 in the debug profile. Formatting and Clippy passed for the editor and studio crates. The workspace unit and existing integration suites passed 39 tests, including gesture undo, paste redo, duration grouping, and picker parity. `document_smoke` ran natively and under WASI. The editor and studio libraries compiled for browser WASM, and the smoke example compiled for Android. The desktop UI was not exercised. In a Windows debug probe on a Ryzen 5 4500U before the hidden-link correction, 500 picker drag samples and five full renders returned the same pixel for an opaque single-layer sprite. At 2048 × 2048, they averaged 0.081 ms per sample and 1161 ms per full render under concurrent builds. The probe measures CPU work only.
 

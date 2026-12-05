@@ -121,3 +121,14 @@ jobs:
           name: rust-coverage
           path: rust-coverage.lcov
           if-no-files-found: error
+  bench:
+    name: Benchmarks (smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - name: Run core, codec, and texture upload smoke benchmarks
+        run: |
+          cargo bench --locked -p pixelee-core --bench render_and_paint -- --smoke
+          cargo bench --locked -p pixelee-codecs --bench ase_decode -- --smoke
+          cargo bench --locked -p pixelee-studio --features desktop --bench texture_upload -- --smoke

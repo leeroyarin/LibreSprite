@@ -25,3 +25,8 @@ extensions = ["dep:cap-std", "dep:libarchive_oxide", "dep:rar-rs"]
 extensions-7z = ["extensions", "libarchive_oxide/sevenz"]
 scripting = ["dep:pixelee-scripting"]
 desktop = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:quick-xml"]
+
+[[bench]]
+name = "texture_upload"
+harness = false
+required-features = ["desktop"]

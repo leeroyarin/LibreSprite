@@ -7,3 +7,7 @@ license.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+
+[[bench]]
+name = "render_and_paint"
+harness = false
