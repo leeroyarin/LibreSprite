@@ -13,7 +13,7 @@ use boa_engine::{
     property::Attribute,
     vm::RuntimeLimits,
 };
-use pixelee_core::{Cel, CelData, Depth, Image, Layer, Rect, Sprite};
+use pixelee_core::{Cel, CelData, Depth, Image, Rect, Sprite};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
@@ -561,10 +561,7 @@ fn create_cel(context: &Context, (frame, layer): Site) -> JsResult<()> {
 fn new_layer(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let mut state = host(context)?.borrow_mut();
     let sprite = state.sprite.as_mut().ok_or_else(no_sprite)?;
-    let layer = u16::try_from(sprite.layers.len()).map_err(|_| script_error("too many layers"))?;
-    sprite
-        .layers
-        .push(Layer::image(format!("Layer {}", usize::from(layer) + 1)));
+    let layer = sprite.add_image_layer().map_err(core_error)?;
     state.layer = layer;
     Ok(JsValue::undefined())
 }

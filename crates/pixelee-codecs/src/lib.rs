@@ -75,28 +75,38 @@ impl Project {
 
     pub fn save(&self, path: &Path) -> Result<()> {
         match extension(path).as_str() {
-            "ase" | "aseprite" => {
-                if let Some(source) = &self.source {
-                    if source.original == self.sprite {
-                        return atomic_write(path, |file| Ok(file.write_all(&source.bytes)?));
-                    }
-                    if !source.unhandled.is_empty() {
-                        let chunks = source
-                            .unhandled
-                            .iter()
-                            .map(|kind| format!("{kind:#06x}"))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        return Err(Error::Unsupported(format!(
-                            "edited ASE cannot be saved because it contains unsupported chunks ({chunks})"
-                        )));
-                    }
-                }
-                atomic_write(path, |file| ase::encode(&self.sprite, file))
-            }
+            "ase" | "aseprite" => self.save_ase(&self.sprite, path),
             "anim" => pixly::save(&self.sprite, path),
             _ => save_frame(&self.sprite, 0, path),
         }
+    }
+
+    pub fn write_ase(
+        &self,
+        sprite: &Sprite,
+        writer: &mut (impl Write + std::io::Seek),
+    ) -> Result<()> {
+        if let Some(source) = &self.source {
+            if &source.original == sprite {
+                return Ok(writer.write_all(&source.bytes)?);
+            }
+            if !source.unhandled.is_empty() {
+                let chunks = source
+                    .unhandled
+                    .iter()
+                    .map(|kind| format!("{kind:#06x}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(Error::Unsupported(format!(
+                    "edited ASE cannot be saved because it contains unsupported chunks ({chunks})"
+                )));
+            }
+        }
+        ase::encode(sprite, writer)
+    }
+
+    pub fn save_ase(&self, sprite: &Sprite, path: &Path) -> Result<()> {
+        atomic_write(path, |file| self.write_ase(sprite, file))
     }
 
     pub fn set_sprite(&mut self, sprite: Sprite) {
@@ -128,6 +138,16 @@ pub fn save_frame(sprite: &Sprite, frame: u16, path: &Path) -> Result<()> {
 }
 
 pub fn atomic_write(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
+    stage_write(path, write)?
+        .persist(path)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn stage_write(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<tempfile::NamedTempFile> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -135,8 +155,7 @@ pub fn atomic_write(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) ->
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     write(temporary.as_file_mut())?;
     temporary.as_file().sync_all()?;
-    temporary.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    Ok(temporary)
 }
 
 pub fn extension(path: &Path) -> String {

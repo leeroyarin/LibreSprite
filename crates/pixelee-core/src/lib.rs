@@ -416,6 +416,14 @@ impl History {
 }
 
 impl Sprite {
+    pub fn add_image_layer(&mut self) -> Result<u16> {
+        let index =
+            u16::try_from(self.layers.len()).map_err(|_| Error::Invalid("too many layers"))?;
+        self.layers
+            .push(Layer::image(format!("Layer {}", usize::from(index) + 1)));
+        Ok(index)
+    }
+
     pub fn paint(
         &mut self,
         frame: u16,
@@ -504,28 +512,42 @@ impl Sprite {
         }
         let w = u16::try_from(right - left).map_err(|_| Error::ImageTooLarge)?;
         let h = u16::try_from(bottom - top).map_err(|_| Error::ImageTooLarge)?;
-        let mut image = match previous {
-            Some(image) if (left, top, w, h) == (old_x, old_y, image.width(), image.height()) => {
-                image.clone()
-            }
-            previous => {
-                let mut image = Image::blank(w, h, self.depth, fill)?;
-                if let Some(previous) = previous {
-                    image.blit(previous, old_x - left, old_y - top)?;
+        let paint = |image: &mut Image| {
+            let mut changed = false;
+            for &(x, y) in points {
+                if x < self.width && y < self.height {
+                    changed |= image.set_pixel(
+                        (i32::from(x) - left) as u16,
+                        (i32::from(y) - top) as u16,
+                        &native,
+                    );
                 }
-                image
             }
+            changed
         };
-        let mut changed = false;
-        for &(x, y) in points {
-            if x < self.width && y < self.height {
-                changed |= image.set_pixel(
-                    (i32::from(x) - left) as u16,
-                    (i32::from(y) - top) as u16,
-                    &native,
-                );
-            }
+        let same_bounds = previous.is_some_and(|image| {
+            (left, top, w, h) == (old_x, old_y, image.width(), image.height())
+        });
+        if same_bounds && origin.is_some_and(|cel| matches!(cel.data, CelData::Pixels(_))) {
+            let Some(Cel {
+                data: CelData::Pixels(image),
+                ..
+            }) = self.frames[usize::from(frame)].cels.get_mut(&layer)
+            else {
+                unreachable!("an existing pixel cel was just checked");
+            };
+            return Ok(paint(image));
         }
+        let mut image = if same_bounds {
+            previous.unwrap().clone()
+        } else {
+            let mut image = Image::blank(w, h, self.depth, fill)?;
+            if let Some(previous) = previous {
+                image.blit(previous, old_x - left, old_y - top)?;
+            }
+            image
+        };
+        let changed = paint(&mut image);
         if changed {
             let mut cel = Cel::image(image);
             cel.x = i16::try_from(left).map_err(|_| Error::ImageTooLarge)?;
@@ -538,5 +560,33 @@ impl Sprite {
             self.frames[usize::from(frame)].cels.insert(layer, cel);
         }
         Ok(changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn successive_stroke_updates_reuse_pixels_and_preserve_undo() {
+        let image = Image::blank(16, 16, Depth::Rgba, 0).unwrap();
+        let mut history = History::new(Sprite::from_image(image).unwrap());
+        let before = history.sprite.clone();
+        let color = [5, 10, 20, 255];
+        assert!(history.sprite.paint(0, 0, &[(1, 1)], color).unwrap());
+        let buffer = history.sprite.image(0, 0).unwrap().bytes().as_ptr();
+        assert!(history.sprite.paint(0, 0, &[(2, 2)], color).unwrap());
+        assert_eq!(history.sprite.image(0, 0).unwrap().bytes().as_ptr(), buffer);
+        history.record(before);
+        assert!(history.undo());
+        assert_eq!(
+            history.sprite.image(0, 0).unwrap().pixel(1, 1),
+            Some([0; 4].as_slice())
+        );
+        assert!(history.redo());
+        assert_eq!(
+            history.sprite.image(0, 0).unwrap().pixel(2, 2),
+            Some(color.as_slice())
+        );
     }
 }

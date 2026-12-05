@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use crate::{Error, Project, Result, atomic_write, png_codec, read_file};
+use crate::{Error, Project, Result, png_codec, read_file, stage_write};
 use pixelee_core::{Cel, CelData, Depth, Frame, Image, Layer, Rect, Sprite};
 use serde::Deserialize;
 use std::collections::HashSet;
-use std::io::Write;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::Path;
 
 #[derive(Deserialize)]
@@ -185,10 +186,59 @@ pub fn save(sprite: &Sprite, path: &Path) -> Result<()> {
         return Err(Error::Invalid("Pixly output path is a directory"));
     }
     let xml = save_metadata(sprite, width, height, side, count, &mut sheet)?;
-    let mut encoded = Vec::new();
-    png_codec::encode(&sheet, &[], None, &mut encoded)?;
-    atomic_write(&png_path, |file| Ok(file.write_all(&encoded)?))?;
-    atomic_write(path, |file| Ok(file.write_all(&xml)?))
+    let metadata = stage_write(path, |file| Ok(file.write_all(&xml)?))?;
+    let sheet = stage_write(&png_path, |file| png_codec::encode(&sheet, &[], None, file))?;
+    replace_pair(&png_path, sheet, || {
+        metadata.persist(path).map_err(|error| error.error)?;
+        Ok(())
+    })
+}
+
+fn replace_pair(
+    png_path: &Path,
+    sheet: tempfile::NamedTempFile,
+    commit_metadata: impl FnOnce() -> io::Result<()>,
+) -> Result<()> {
+    let backup = match fs::symlink_metadata(png_path) {
+        Ok(info) if info.is_file() => Some(stage_write(png_path, |backup| {
+            io::copy(&mut File::open(png_path)?, backup)?;
+            backup.set_permissions(info.permissions())?;
+            Ok(())
+        })?),
+        Ok(_) => {
+            return Err(Error::Invalid(
+                "Pixly sheet destination must be a regular file",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    sheet.persist(png_path).map_err(|error| error.error)?;
+    if let Err(error) = commit_metadata() {
+        match backup {
+            Some(backup) => {
+                if let Err(restore) = backup.persist(png_path) {
+                    let path = restore.file.into_temp_path();
+                    let location = path.to_path_buf();
+                    path.keep().map_err(|keep| keep.error)?;
+                    return Err(Error::Codec(format!(
+                        "Pixly metadata save failed ({error}) and the sheet could not be restored ({}). The previous sheet is at {}",
+                        restore.error,
+                        location.display()
+                    )));
+                }
+            }
+            None => {
+                if let Err(restore) = fs::remove_file(png_path) {
+                    return Err(Error::Codec(format!(
+                        "Pixly metadata save failed ({error}) and the new sheet could not be removed ({restore})"
+                    )));
+                }
+            }
+        }
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 fn save_metadata(
@@ -242,4 +292,27 @@ fn save_metadata(
     }
     writeln!(&mut xml, "  </Frames>\n</PixlyAnimation>")?;
     Ok(xml)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_failure_restores_the_previous_sheet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sprite.anim");
+        let png = path.with_extension("png");
+        let sprite = Sprite::blank(3, 2, Depth::Rgba).unwrap();
+        save(&sprite, &path).unwrap();
+        let previous = fs::read(&png).unwrap();
+        let replacement = stage_write(&png, |file| Ok(file.write_all(b"new sheet")?)).unwrap();
+        let result = replace_pair(&png, replacement, || {
+            assert_eq!(fs::read(&png)?, b"new sheet");
+            Err(io::Error::other("injected metadata write failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&png).unwrap(), previous);
+        assert_eq!(open(&path).unwrap().sprite.width, 3);
+    }
 }

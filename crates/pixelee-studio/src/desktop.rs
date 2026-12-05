@@ -6,7 +6,8 @@ use eframe::egui::{
     TextureHandle, TextureOptions, Vec2,
 };
 use pixelee_codecs::{Project, extension};
-use pixelee_core::{Depth, Frame, History, Image, Layer, Rgba, Sprite};
+use pixelee_core::{Depth, Frame, Image, Rgba, Sprite};
+use pixelee_studio::Session;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -104,9 +105,7 @@ enum Tool {
 
 struct Document {
     path: Option<PathBuf>,
-    project: Project,
-    history: History,
-    saved: Sprite,
+    session: Session,
     frame: u16,
     layer: u16,
     selection: Option<(Pixel, Pixel)>,
@@ -114,14 +113,11 @@ struct Document {
 
 impl Document {
     fn new(project: Project, path: Option<PathBuf>) -> Self {
-        let saved = project.sprite.clone();
-        let history = History::new(saved.clone());
-        let layer = first_layer(&saved);
+        let layer = first_layer(&project.sprite);
+        let session = Session::new(project);
         Self {
-            project,
             path,
-            history,
-            saved,
+            session,
             frame: 0,
             layer,
             selection: None,
@@ -129,7 +125,7 @@ impl Document {
     }
 
     fn dirty(&self) -> bool {
-        self.history.sprite != self.saved
+        self.session.dirty()
     }
 
     fn name(&self) -> String {
@@ -143,9 +139,9 @@ impl Document {
     fn clamp_cursor(&mut self) {
         self.frame = self
             .frame
-            .min(self.history.sprite.frames.len().saturating_sub(1) as u16);
-        if usize::from(self.layer) >= self.history.sprite.layers.len() {
-            self.layer = first_layer(&self.history.sprite);
+            .min(self.session.history.sprite.frames.len().saturating_sub(1) as u16);
+        if usize::from(self.layer) >= self.session.history.sprite.layers.len() {
+            self.layer = first_layer(&self.session.history.sprite);
         }
         self.selection = None;
     }
@@ -328,10 +324,8 @@ impl Editor {
             return;
         }
         let doc = self.doc_mut();
-        doc.project.set_sprite(doc.history.sprite.clone());
-        match doc.project.save(&path) {
+        match doc.session.save_ase(&path) {
             Ok(()) => {
-                doc.saved.clone_from(&doc.history.sprite);
                 doc.path = Some(path);
                 self.status = format!("Saved {}", self.doc().name());
             }
@@ -350,7 +344,7 @@ impl Editor {
             return;
         };
         let doc = self.doc_mut();
-        let before = doc.history.sprite.clone();
+        let before = doc.session.history.sprite.clone();
         match crate::scripting::run(
             &path,
             doc.path.as_deref(),
@@ -361,8 +355,8 @@ impl Editor {
             Default::default(),
         ) {
             Ok(Some(sprite)) => {
-                doc.history.sprite = sprite;
-                doc.history.record(before);
+                doc.session.history.sprite = sprite;
+                doc.session.history.record(before);
                 self.repaint_canvas = true;
                 self.status = format!(
                     "Ran {}",
@@ -390,7 +384,7 @@ impl Editor {
         };
         let path = path.with_extension("png");
         let doc = self.doc();
-        match pixelee_codecs::save_frame(&doc.history.sprite, doc.frame, &path) {
+        match pixelee_codecs::save_frame(&doc.session.history.sprite, doc.frame, &path) {
             Ok(()) => self.status = format!("Exported {}", path.display()),
             Err(error) => self.status = format!("Could not export PNG. {error}"),
         }
@@ -400,9 +394,9 @@ impl Editor {
         self.finish_gesture();
         let doc = self.doc_mut();
         let changed = if redo {
-            doc.history.redo()
+            doc.session.history.redo()
         } else {
-            doc.history.undo()
+            doc.session.history.undo()
         };
         if changed {
             doc.clamp_cursor();
@@ -413,28 +407,26 @@ impl Editor {
     fn add_layer(&mut self) {
         self.finish_gesture();
         let doc = self.doc_mut();
-        let sprites = &mut doc.history;
-        let index = sprites.sprite.layers.len();
-        if let Ok(layer) = u16::try_from(index) {
-            let before = sprites.sprite.clone();
-            sprites
-                .sprite
-                .layers
-                .push(Layer::image(format!("Layer {}", index + 1)));
-            sprites.record(before);
-            doc.layer = layer;
-            self.repaint_canvas = true;
+        let sprites = &mut doc.session.history;
+        let before = sprites.sprite.clone();
+        match sprites.sprite.add_image_layer() {
+            Ok(layer) => {
+                sprites.record(before);
+                doc.layer = layer;
+                self.repaint_canvas = true;
+            }
+            Err(error) => self.status = error.to_string(),
         }
     }
 
     fn add_frame(&mut self) {
         self.finish_gesture();
         let doc = self.doc_mut();
-        let index = doc.history.sprite.frames.len();
+        let index = doc.session.history.sprite.frames.len();
         if index < usize::from(u16::MAX) {
-            let before = doc.history.sprite.clone();
-            doc.history.sprite.frames.push(Frame::default());
-            doc.history.record(before);
+            let before = doc.session.history.sprite.clone();
+            doc.session.history.sprite.frames.push(Frame::default());
+            doc.session.history.record(before);
             doc.frame = index as u16;
             self.repaint_canvas = true;
         }
@@ -442,7 +434,7 @@ impl Editor {
 
     fn copy_selection(&mut self) {
         let doc = self.doc();
-        let sprite = &doc.history.sprite;
+        let sprite = &doc.session.history.sprite;
         let image = sprite.render(doc.frame, None, false).and_then(|image| {
             if let Some((from, to)) = doc.selection {
                 image.crop(core_rect(from, to), 0)
@@ -479,7 +471,7 @@ impl Editor {
             image = Some(converted);
         }
         let Some(image) = image else { return };
-        if self.doc().history.sprite.depth != Depth::Rgba {
+        if self.doc().session.history.sprite.depth != Depth::Rgba {
             self.status = "Pasting RGBA images is available in RGBA documents.".into();
             return;
         }
@@ -491,7 +483,9 @@ impl Editor {
             cel.x = from.0.min(to.0) as i16;
             cel.y = from.1.min(to.1) as i16;
         }
-        doc.history.sprite.frames[frame].cels.insert(doc.layer, cel);
+        doc.session.history.sprite.frames[frame]
+            .cels
+            .insert(doc.layer, cel);
         self.repaint_canvas = true;
     }
 
@@ -619,7 +613,8 @@ impl Editor {
             let now = Instant::now();
             if now >= next {
                 let doc = self.doc_mut();
-                doc.frame = ((usize::from(doc.frame) + 1) % doc.history.sprite.frames.len()) as u16;
+                doc.frame =
+                    ((usize::from(doc.frame) + 1) % doc.session.history.sprite.frames.len()) as u16;
                 self.repaint_canvas = true;
                 self.playback = Some(now + frame_delay(self.doc()));
             }
@@ -691,7 +686,7 @@ impl Editor {
             ui.color_edit_button_srgba_unmultiplied(&mut self.color);
         });
         let doc = self.doc();
-        let source = doc.history.sprite.palette(doc.frame);
+        let source = doc.session.history.sprite.palette(doc.frame);
         let colors: Vec<Rgba> = if source.is_empty() {
             COLORS.to_vec()
         } else {
@@ -735,8 +730,8 @@ impl Editor {
         egui::ScrollArea::vertical()
             .id_salt("layers")
             .show(ui, |ui| {
-                for index in (0..doc.history.sprite.layers.len()).rev() {
-                    let item = &doc.history.sprite.layers[index];
+                for index in (0..doc.session.history.sprite.layers.len()).rev() {
+                    let item = &doc.session.history.sprite.layers[index];
                     let mut visible = item.visible();
                     let was_visible = visible;
                     let label = item.name.clone();
@@ -755,9 +750,9 @@ impl Editor {
                         }
                     });
                     if visible != was_visible {
-                        let before = doc.history.sprite.clone();
-                        doc.history.sprite.layers[index].set_visible(visible);
-                        doc.history.record(before);
+                        let before = doc.session.history.sprite.clone();
+                        doc.session.history.sprite.layers[index].set_visible(visible);
+                        doc.session.history.record(before);
                         changed = true;
                     }
                 }
@@ -784,7 +779,7 @@ impl Editor {
             }
             ui.separator();
             let doc = self.doc();
-            let mut ms = doc.history.sprite.frames[usize::from(doc.frame)].duration;
+            let mut ms = doc.session.history.sprite.frames[usize::from(doc.frame)].duration;
             if ui
                 .add(
                     egui::DragValue::new(&mut ms)
@@ -794,9 +789,9 @@ impl Editor {
                 .changed()
             {
                 let doc = self.doc_mut();
-                let before = doc.history.sprite.clone();
-                doc.history.sprite.frames[usize::from(doc.frame)].duration = ms;
-                doc.history.record(before);
+                let before = doc.session.history.sprite.clone();
+                doc.session.history.sprite.frames[usize::from(doc.frame)].duration = ms;
+                doc.session.history.record(before);
             }
         });
         let mut clicked = None;
@@ -805,7 +800,7 @@ impl Editor {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let doc = self.doc();
-                    for frame in 0..doc.history.sprite.frames.len() {
+                    for frame in 0..doc.session.history.sprite.frames.len() {
                         if ui
                             .selectable_label(
                                 usize::from(doc.frame) == frame,
@@ -831,7 +826,7 @@ impl Editor {
             return;
         }
         let doc = self.doc();
-        let sprite = &doc.history.sprite;
+        let sprite = &doc.session.history.sprite;
         let size = [sprite.width.into(), sprite.height.into()];
         let current = sprite.render(doc.frame, None, false);
         let previous = if self.onion && doc.frame > 0 {
@@ -867,7 +862,7 @@ impl Editor {
         self.refresh_canvas(ui.ctx());
         let viewport_size = ui.available_size();
         ui.horizontal(|ui| {
-            let sprite = &self.doc().history.sprite;
+            let sprite = &self.doc().session.history.sprite;
             ui.label(
                 egui::RichText::new(format!("{} × {} px", sprite.width, sprite.height))
                     .color(MUTED),
@@ -878,7 +873,7 @@ impl Editor {
                     .suffix("×"),
             );
             if ui.button("Fit").clicked() {
-                let sprite = &self.doc().history.sprite;
+                let sprite = &self.doc().session.history.sprite;
                 self.zoom = ((viewport_size.x - 32.0) / f32::from(sprite.width))
                     .min((viewport_size.y - 62.0) / f32::from(sprite.height))
                     .clamp(0.25, 32.0);
@@ -887,7 +882,7 @@ impl Editor {
                 ui.label(&self.status);
             }
         });
-        let sprite = &self.doc().history.sprite;
+        let sprite = &self.doc().session.history.sprite;
         let size = Vec2::new(f32::from(sprite.width), f32::from(sprite.height)) * self.zoom;
         let texture = self.texture.as_ref().map(TextureHandle::id);
         let previous = self.onion_texture.as_ref().map(TextureHandle::id);
@@ -921,7 +916,7 @@ impl Editor {
                     .filter(|&position| rect.contains(position));
                 let pixel = pointer.map(|position| {
                     let offset = (position - rect.min) / self.zoom;
-                    let sprite = &self.doc().history.sprite;
+                    let sprite = &self.doc().session.history.sprite;
                     (
                         (offset.x as u16).min(sprite.width - 1),
                         (offset.y as u16).min(sprite.height - 1),
@@ -973,7 +968,7 @@ impl Editor {
         self.playback = None;
         if self.tool == Tool::Picker {
             let doc = self.doc();
-            if let Ok(image) = doc.history.sprite.render(doc.frame, None, false)
+            if let Ok(image) = doc.session.history.sprite.render(doc.frame, None, false)
                 && let Some(color) = image.pixel(pixel.0, pixel.1)
             {
                 self.color.copy_from_slice(color);
@@ -982,7 +977,7 @@ impl Editor {
         }
         if self.gesture.is_none() {
             self.gesture = Some(Gesture {
-                before: self.doc().history.sprite.clone(),
+                before: self.doc().session.history.sprite.clone(),
                 start: pixel,
                 last: pixel,
             });
@@ -1011,6 +1006,7 @@ impl Editor {
             });
         }
         match doc
+            .session
             .history
             .sprite
             .paint(doc.frame, doc.layer, &points, color)
@@ -1022,7 +1018,7 @@ impl Editor {
 
     fn finish_gesture(&mut self) {
         if let Some(gesture) = self.gesture.take() {
-            self.doc_mut().history.record(gesture.before);
+            self.doc_mut().session.history.record(gesture.before);
         }
     }
 }
@@ -1086,7 +1082,7 @@ impl eframe::App for Editor {
 
 fn frame_delay(doc: &Document) -> Duration {
     Duration::from_millis(u64::from(
-        doc.history.sprite.frames[usize::from(doc.frame)]
+        doc.session.history.sprite.frames[usize::from(doc.frame)]
             .duration
             .max(1),
     ))
