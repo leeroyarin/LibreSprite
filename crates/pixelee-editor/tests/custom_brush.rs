@@ -14,11 +14,11 @@ use pixelee_core::{
     Brush as Shape, BrushType, Depth, Image, InkPaint, InkType, LayerFlag, LayerId, Mask,
     PaletteEntry, Rect, Rgba, Sprite, TiledMode,
 };
+use pixelee_editor::Document;
 use pixelee_editor::commands::brush::{
     BrushChange, BrushSlots, brush_from_mask, change_brush, discard_brush, selects_pencil,
 };
 use pixelee_editor::tools::{Brush, InkOptions, Marquee};
-use pixelee_editor::Document;
 
 const CLEAR: Rgba = [0, 0, 0, 0];
 const BLACK: Rgba = [0, 0, 0, 255];

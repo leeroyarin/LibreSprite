@@ -6,8 +6,8 @@
 #![forbid(unsafe_code)]
 
 pub mod commands;
-pub mod filters;
 mod document;
+pub mod filters;
 mod geometry;
 mod session;
 mod tool;
