@@ -7,4 +7,5 @@ pub mod frame;
 pub mod layer;
 pub mod palette;
 pub mod select;
+pub mod sprite;
 pub mod transform;

@@ -13,6 +13,7 @@ pub mod mask;
 mod model;
 pub mod quantize;
 mod render;
+pub mod resize;
 pub mod rotate;
 mod tile;
 
