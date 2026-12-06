@@ -262,7 +262,7 @@ fn cli_color_mode_and_dithering_flags() {
         ),
         (
             vec!["-b", "--dithering-matrix", "bayer3x3", "source.ase"],
-            "unknown dithering matrix \"bayer3x3\"",
+            "unknown dithering matrix \"bayer3x3\"; --dithering-matrix requires bayer8x8, bayer4x4, or bayer2x2",
         ),
         (
             vec!["-b", "--dithering-matrix"],

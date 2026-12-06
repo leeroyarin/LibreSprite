@@ -262,7 +262,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Invocation> {
                 let name = string()?;
                 Action::DitheringMatrix(DitheringMatrix::named(&name).ok_or_else(|| {
                     format!(
-                        "unknown dithering matrix {name:?}; --dithering-matrix requires                          bayer8x8, bayer4x4, or bayer2x2"
+                        "unknown dithering matrix {name:?}; --dithering-matrix requires bayer8x8, bayer4x4, or bayer2x2"
                     )
                 })?)
             }
