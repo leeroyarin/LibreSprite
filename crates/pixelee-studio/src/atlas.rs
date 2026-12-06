@@ -78,6 +78,14 @@ impl Sample {
 }
 
 pub fn export(inputs: &[Input<'_>], options: &Options) -> Result<()> {
+    export_with_metadata(inputs, options, None)
+}
+
+pub(crate) fn export_with_metadata(
+    inputs: &[Input<'_>],
+    options: &Options,
+    metadata_output: Option<&mut dyn Write>,
+) -> Result<()> {
     if inputs.is_empty() {
         return Err("no sprites to export".into());
     }
@@ -119,7 +127,7 @@ pub fn export(inputs: &[Input<'_>], options: &Options) -> Result<()> {
             }
         }
     }
-    let data = if options.data.is_some() {
+    let data = if options.data.is_some() || metadata_output.is_some() {
         Some(metadata(inputs, &samples, &positions, &sheet, options)?)
     } else {
         None
@@ -134,8 +142,12 @@ pub fn export(inputs: &[Input<'_>], options: &Options) -> Result<()> {
             )
         })?;
     }
-    if let (Some(path), Some(bytes)) = (&options.data, data) {
-        atomic_write(path, |file| Ok(file.write_all(&bytes)?))?;
+    if let Some(bytes) = data {
+        if let Some(path) = &options.data {
+            atomic_write(path, |file| Ok(file.write_all(&bytes)?))?;
+        } else if let Some(output) = metadata_output {
+            output.write_all(&bytes)?;
+        }
     }
     Ok(())
 }

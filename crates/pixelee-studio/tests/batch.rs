@@ -62,6 +62,146 @@ fn batch_operations_follow_command_line_order() {
 }
 
 #[test]
+fn grouped_flags_and_sheet_only_metadata_work_together() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fixture(&dir.join("source.ase"));
+    let output = studio()
+        .current_dir(dir)
+        .args(["-bv", "source.ase", "--sheet", "sheet.png"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Opening source.ase"));
+    let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(data["meta"]["size"], serde_json::json!({"w": 16, "h": 6}));
+    assert!(dir.join("sheet.png").is_file());
+}
+
+#[test]
+fn each_save_crop_affects_later_actions_and_the_sprite_sheet() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fixture(&dir.join("source.ase"));
+    let output = studio()
+        .current_dir(dir)
+        .args([
+            "-b",
+            "source.ase",
+            "--crop",
+            "1,1,4,4",
+            "--save-as",
+            "first.png",
+            "--save-as",
+            "second.png",
+            "--sheet",
+            "sheet.png",
+            "--data",
+            "sheet.json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let read = |path| {
+        Project::open(&dir.join(path))
+            .unwrap()
+            .sprite
+            .render(0, None, false)
+            .unwrap()
+    };
+    let first = read("first1.png");
+    let second = read("second1.png");
+    assert_eq!((first.width(), first.height()), (4, 4));
+    assert_eq!(first.pixel(1, 2).unwrap(), &[220, 60, 20, 255]);
+    assert_eq!(second.pixel(0, 1).unwrap(), &[220, 60, 20, 255]);
+    assert_eq!(second.pixel(1, 2).unwrap(), &[0, 0, 0, 0]);
+    let sheet = read("sheet.png");
+    assert_eq!((sheet.width(), sheet.height()), (8, 4));
+    assert_eq!(sheet.pixel(0, 1).unwrap(), second.pixel(0, 1).unwrap());
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn sequence_filenames_follow_legacy_bases_padding_and_tag_frames() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fixture(&dir.join("source.ase"));
+    for (args, expected) in [
+        (
+            vec!["-b", "source.ase", "--save-as", "frame007.png"],
+            ["frame007.png", "frame008.png"],
+        ),
+        (
+            vec![
+                "-b",
+                "--filename-format",
+                "{title}-{frame00}.{extension}",
+                "source.ase",
+                "--save-as",
+                "named.png",
+            ],
+            ["named-00.png", "named-01.png"],
+        ),
+        (
+            vec![
+                "-b",
+                "--filename-format",
+                "{tag}-{tagframe00}.{extension}",
+                "source.ase",
+                "--save-as",
+                "tagged.png",
+            ],
+            ["Idle-00.png", "Idle-01.png"],
+        ),
+        (
+            vec![
+                "-b",
+                "--split-layers",
+                "source.ase",
+                "--save-as",
+                "split.png",
+            ],
+            ["split (Layer 1) 0.png", "split (Layer 1) 1.png"],
+        ),
+    ] {
+        let status = studio().current_dir(dir).args(args).status().unwrap();
+        assert!(status.success());
+        for filename in expected {
+            assert!(dir.join(filename).is_file(), "{filename}");
+        }
+    }
+    for name in ["frame0071.png", "named-02.png", "split (Layer 1)1.png"] {
+        assert!(!dir.join(name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn unsupported_legacy_startup_modes_report_their_flag() {
+    for (args, diagnostic) in [
+        (
+            vec!["--palette", "colors.gpl"],
+            "--palette startup defaults are unavailable",
+        ),
+        (
+            vec!["--shell"],
+            "--shell is unavailable; use --batch --script FILE",
+        ),
+    ] {
+        let output = studio().args(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(diagnostic));
+    }
+}
+
+#[test]
 fn sheets_include_trim_padding_tag_and_link_metadata() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

@@ -12,7 +12,7 @@ pub const HELP: &str = "Pixelee Studio | Sprite editor and batch exporter
 
 Usage: pixelee-studio [OPTIONS] [FILES]...
 
-  -b, --batch                 Run without a window
+  -b, --batch                 Run without a window (can combine with -v as -bv)
   -?, --help                  Show this help
       --version               Print the version
       --extract-extension ARCHIVE DIR
@@ -23,9 +23,9 @@ Usage: pixelee-studio [OPTIONS] [FILES]...
       --set KEY=VALUE        Seed storage for later script runs
       --scale FACTOR          Resize previously opened sprites
       --shrink-to W,H         Shrink previously opened sprites to fit
-      --crop X,Y,W,H          Crop the sprite for subsequent saves
+      --crop X,Y,W,H          Apply a crop on each subsequent save
       --sheet PNG             Export a sprite sheet image
-      --data JSON             Export sprite sheet metadata
+      --data JSON             Write sheet metadata to a file instead of stdout
       --format FORMAT         json-hash (default) or json-array
       --sheet-type TYPE       horizontal, vertical, rows, columns, packed
       --sheet-pack            Pack sprites into a compact sheet
@@ -44,7 +44,7 @@ Usage: pixelee-studio [OPTIONS] [FILES]...
       --filename-format FMT   Name output frames using placeholders
       --list-layers           List layers and add them to sheet metadata
       --list-tags             List tags and add them to sheet metadata
-  -v, --verbose               Report progress
+  -v, --verbose, --debug      Report batch progress
 ";
 
 pub enum Invocation {
@@ -119,6 +119,22 @@ pub fn parse(args: Vec<OsString>) -> Result<Invocation> {
         let (option, inline) = option
             .split_once('=')
             .map_or((option, None), |(key, value)| (key, Some(value)));
+        if let Some(flags) = option.strip_prefix('-').filter(|flags| {
+            inline.is_none()
+                && flags.len() > 1
+                && flags
+                    .bytes()
+                    .all(|flag| matches!(flag, b'b' | b'v' | b'?' | b'h'))
+        }) {
+            if flags.contains(['?', 'h']) {
+                return Ok(Invocation::Help);
+            }
+            batch |= flags.contains('b');
+            if flags.contains('v') {
+                actions.push(Action::Verbose);
+            }
+            continue;
+        }
         let mut value = || -> Result<OsString> {
             inline
                 .map(OsString::from)
@@ -142,6 +158,12 @@ pub fn parse(args: Vec<OsString>) -> Result<Invocation> {
                 continue;
             }
             "-v" | "--verbose" | "--debug" => Action::Verbose,
+            "--palette" => {
+                return Err("--palette startup defaults are unavailable in Pixelee Studio".into());
+            }
+            "--shell" => {
+                return Err("--shell is unavailable; use --batch --script FILE".into());
+            }
             "--save-as" => Action::Save(value()?.into()),
             "--script" => Action::Script(value()?.into()),
             "--set" => {
@@ -344,10 +366,18 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                 });
             }
             Action::Save(path) => {
-                let doc = documents.last().ok_or("open a sprite before --save-as")?;
+                let doc = documents
+                    .last_mut()
+                    .ok_or("open a sprite before --save-as")?;
+                if verbose {
+                    eprintln!("Saving {}", path.display());
+                }
                 save(doc, &path, crop, options.trim, &options.filename)?;
             }
             Action::Script(path) => {
+                if verbose {
+                    eprintln!("Running script {}", path.display());
+                }
                 run_script(&path, documents.last_mut(), &storage)?;
             }
             Action::Set(key, value) => {
@@ -441,23 +471,29 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
         if verbose {
             eprintln!("Exporting sprite sheet");
         }
-        atlas::export(&inputs, &options)?;
+        atlas::export_with_metadata(&inputs, &options, Some(&mut std::io::stdout().lock()))?;
     }
     Ok(())
 }
 
 fn save(
-    doc: &OpenDocument,
+    doc: &mut OpenDocument,
     path: &Path,
     crop: Option<Rect>,
     trim: bool,
     template: &str,
 ) -> Result<()> {
-    let original = doc.editor.sprite();
     let sequence = format_for_path(path)
         .is_some_and(|format| format.capabilities().contains(Capabilities::SEQUENCES))
-        && original.frames().len() > 1;
-    for &layer in &doc.layers {
+        && doc.editor.sprite().frames().len() > 1;
+    for index in 0..doc.layers.len() {
+        let layer = doc.layers[index];
+        if let Some(bounds) = crop {
+            let mut sprite = doc.editor.sprite().clone();
+            sprite.crop(bounds)?;
+            doc.editor.session_mut().replace_sprite(sprite)?;
+        }
+        let original = doc.editor.sprite();
         let mut copy = original.clone();
         if let Some(layer) = layer {
             let mut visible = copy.visible_layers(Some(layer), false);
@@ -478,19 +514,16 @@ fn save(
                 copy.set_layer_visible(id, visible)?;
             }
         }
-        if let Some(crop) = crop {
-            copy.crop(crop)?;
-        }
         if trim {
             trim_sprite(&mut copy)?;
         }
         let name = layer
             .and_then(|id| original.layer(id))
             .map_or("", |layer| layer.name());
-        let default = if doc.split {
-            "{path}/{title} ({layer}).{extension}"
-        } else {
-            "{fullname}"
+        let default = match (doc.split, sequence) {
+            (true, true) => "{path}/{title} ({layer}) {frame}.{extension}",
+            (true, false) => "{path}/{title} ({layer}).{extension}",
+            (false, _) => "{fullname}",
         };
         let pattern = if template.is_empty() {
             default
@@ -498,21 +531,34 @@ fn save(
             template
         };
         if sequence {
-            let generated;
-            let pattern = if pattern.contains("{frame") {
-                pattern
-            } else {
-                let formatted = atlas::filename(pattern, path, name, "", "", None, None);
-                generated = formatted.rsplit_once('.').map_or_else(
-                    || format!("{formatted}{{frame}}"),
-                    |(base, ext)| format!("{base}{{frame}}.{ext}"),
-                );
-                &generated
-            };
+            let explicit = doc.split || !template.is_empty();
             for frame in 0..copy.frames().len() as u16 {
-                let destination =
-                    atlas::filename(pattern, path, name, "", "", Some(frame + 1), None);
-                pixelee_codecs::save_frame(&copy, frame, Path::new(&destination))?;
+                let destination = if explicit {
+                    let tags = copy
+                        .tags()
+                        .iter()
+                        .filter(|tag| (tag.from()..=tag.to()).contains(&frame));
+                    let inner = tags.clone().min_by_key(|tag| tag.to() - tag.from());
+                    let outer = tags.max_by_key(|tag| tag.to() - tag.from());
+                    let name = atlas::filename(
+                        pattern,
+                        path,
+                        name,
+                        inner.map_or("", |tag| tag.name()),
+                        outer.map_or("", |tag| tag.name()),
+                        Some(frame),
+                        Some(inner.map_or(frame, |tag| frame - tag.from())),
+                    );
+                    let name = PathBuf::from(name);
+                    if pattern.contains("{frame") || pattern.contains("{tagframe") {
+                        name
+                    } else {
+                        numbered_path(&name, frame, false)?
+                    }
+                } else {
+                    numbered_path(path, frame, true)?
+                };
+                pixelee_codecs::save_frame(&copy, frame, &destination)?;
             }
         } else {
             let destination = atlas::filename(pattern, path, name, "", "", None, None);
@@ -523,6 +569,33 @@ fn save(
         }
     }
     Ok(())
+}
+
+fn numbered_path(path: &Path, frame: u16, use_suffix: bool) -> Result<PathBuf> {
+    let title = path
+        .file_stem()
+        .ok_or("missing sequence filename")?
+        .to_string_lossy();
+    let extension = path
+        .extension()
+        .ok_or("missing sequence extension")?
+        .to_string_lossy();
+    let stem = if use_suffix {
+        title.trim_end_matches(|ch: char| ch.is_ascii_digit())
+    } else {
+        &title
+    };
+    let suffix = &title[stem.len()..];
+    let start = if suffix.is_empty() {
+        u64::from(use_suffix)
+    } else {
+        suffix.parse::<u64>()?
+    };
+    let number = start
+        .checked_add(u64::from(frame))
+        .ok_or("sequence frame number overflow")?;
+    let width = suffix.len();
+    Ok(path.with_file_name(format!("{stem}{number:0width$}.{extension}")))
 }
 
 fn trim_sprite(sprite: &mut Sprite) -> Result<()> {

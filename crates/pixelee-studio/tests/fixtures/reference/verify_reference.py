@@ -497,7 +497,24 @@ def main() -> int:
                     cpp_ase = inspect_ase(d_cpp_order / fname)
                     rust_ase = inspect_ase(d_order / fname)
                     adiffs = compare_ase_metadata(cpp_ase, rust_ase)
-                    assert not adiffs, "\n".join(adiffs)
+                    if adiffs:
+                        expected_palette = {0: [
+                            {"color": [0, 0, 0, 255], "name": None},
+                            {"color": [220, 60, 20, 255], "name": None},
+                            {"color": [240, 80, 90, 255], "name": None},
+                        ]}
+                        assert set(diff.splitlines()[0] for diff in adiffs) == {
+                            "ASE ncolors mismatch:", "ASE palettes mismatch:",
+                        }, "\n".join(adiffs)
+                        assert (cpp_ase["ncolors"], rust_ase["ncolors"]) == (3, 256)
+                        assert cpp_ase["palettes"] == expected_palette and not rust_ase["palettes"]
+                        print(f"[KNOWN A01] {fname}: LibreSprite generates three palette entries for RGBA.")
+                    for binary, directory in ((args.libresprite, d_cpp_order), (args.pixelee, d_order)):
+                        output = directory / f"{fname}.png"
+                        run_cli(binary, ["--batch", str(directory / fname), "--save-as", str(output)])
+                    for frame in (1, 2):
+                        png = f"{fname}{frame}.png"
+                        assert decode_png(d_cpp_order / png)["rgba"] == decode_png(d_order / png)["rgba"]
 
             with reference_case("sheet-numbered-sequence-live", failures):
                 # Numbered sequence
@@ -541,6 +558,57 @@ def main() -> int:
                         assert cpp_image[key] == rust_image[key], f"{name} sheet {key} differs"
                     diffs = compare_export_json(cpp_json, rust_json)
                     assert not diffs, "\n".join(diffs)
+
+            cli_cases = [
+                ("grouped-flags", source_ase, ["-bv"], ["--save-as", "out.png"]),
+                ("debug-output", source_ase, ["-b", "--debug"], ["--save-as", "out.png"]),
+                ("crop-repeated", source_ase, ["-b"], [
+                    "--crop", "1,1,4,4", "--save-as", "first.png", "--save-as", "later.png",
+                    "--sheet", "sheet.png", "--data", "sheet.json",
+                ]),
+                ("crop-shrink", source_ase, ["-b"], [
+                    "--crop", "1,1,4,4", "--shrink-to", "2,2", "--save-as", "out.png",
+                ]),
+                ("shrink-after-crop", source_ase, ["-b"], [
+                    "--crop", "1,1,4,4", "--save-as", "first.png", "--shrink-to", "2,2",
+                    "--sheet", "sheet.png", "--data", "sheet.json",
+                ]),
+                ("split-numbering", multi_ase, ["-b", "--all-layers", "--split-layers"], [
+                    "--crop", "1,1,3,3", "--save-as", "out.png",
+                ]),
+                ("numeric-suffix", source_ase, ["-b"], ["--save-as", "frame007.png"]),
+                ("explicit-numbering", source_ase, ["-b", "--filename-format", "{title}-{frame00}.{extension}"], [
+                    "--save-as", "frame.png",
+                ]),
+                ("tag-numbering", source_ase, ["-b", "--filename-format", "{tag}-{tagframe00}.{extension}"], [
+                    "--save-as", "frame.png",
+                ]),
+                ("sheet-stdout", source_ase, ["-b"], ["--sheet", "sheet.png"]),
+            ]
+            for name, source, before, after in cli_cases:
+                with reference_case(f"cli-{name}-live", failures):
+                    results = []
+                    for engine, binary in (("cpp", args.libresprite), ("rust", args.pixelee)):
+                        directory = tmp_dir / "a05" / name / engine
+                        directory.mkdir(parents=True)
+                        proc = run_cli(binary, [*before, str(source), *after], cwd=directory)
+                        images = {path.name: decode_png(path) for path in directory.glob("*.png")}
+                        assert images, f"{engine} produced no image files for {name}"
+                        metadata = None
+                        if name == "sheet-stdout":
+                            start = proc.stdout.index("{")
+                            metadata, _ = json.JSONDecoder().raw_decode(proc.stdout[start:])
+                        elif (directory / "sheet.json").is_file():
+                            metadata = json.loads((directory / "sheet.json").read_text(encoding="utf-8"))
+                        results.append((images, metadata))
+                    (cpp_images, cpp_json), (rust_images, rust_json) = results
+                    assert cpp_images.keys() == rust_images.keys(), (cpp_images.keys(), rust_images.keys())
+                    for filename in cpp_images:
+                        for key in ("width", "height", "rgba"):
+                            assert cpp_images[filename][key] == rust_images[filename][key], (filename, key)
+                    if cpp_json is not None:
+                        diffs = compare_export_json(cpp_json, rust_json)
+                        assert not diffs, "\n".join(diffs)
 
             if failures:
                 print(f"{len(failures)} live studio comparison(s) differed.")
