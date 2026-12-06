@@ -50,6 +50,6 @@ Current violations and the agreed order for removing them are tracked in the [ar
 
 ## 7. Licensing
 
-- The project is GPL-2.0-only. Every new dependency, including transitive ones, needs a compatible license: MIT, BSD, ISC, Zlib, or a dual license that offers one of these. Crates licensed only under Apache-2.0 are not compatible.
+- The project is GPL-2.0-only. Every new dependency, including transitive ones, needs a compatible license: MIT, BSD, ISC, Zlib, Unicode-3.0, BSL-1.0, GPL-2.0-only, or a boolean combination (`OR` / `AND`) where every required component offers one of these. Crates licensed only under Apache-2.0 or `Ubuntu-font-1.0` are not compatible, and OFL-1.1 assets (`data/fonts/font.ttf` alongside `data/fonts/OFL.txt`) are loaded from disk rather than compiled into the executable.
 - Check the dependency graph of every feature combination a change touches before adding a crate.
 - Keep the upstream LibreSprite and Aseprite credits and license notices.

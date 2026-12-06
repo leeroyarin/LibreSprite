@@ -1,0 +1,10 @@
+[package]
+name = "unicode-general-category-compare-upstream"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dev-dependencies]
+unicode-general-category = "=1.1.0"

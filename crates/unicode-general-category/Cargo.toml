@@ -1,0 +1,11 @@
+[package]
+name = "unicode-general-category"
+version = "1.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "(MIT OR GPL-2.0-only) AND Unicode-3.0"
+description = "GPL-compatible Unicode 16.0.0 General Category lookup table generated from UCD data"
+
+[lib]
+name = "unicode_general_category"
+path = "src/lib.rs"

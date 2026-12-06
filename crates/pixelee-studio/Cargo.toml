@@ -9,8 +9,12 @@ license.workspace = true
 pixelee-core.workspace = true
 pixelee-codecs.workspace = true
 pixelee-editor.workspace = true
+pixelee-platform = { workspace = true, optional = true }
 serde_json = "1"
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"], optional = true }
+egui = { workspace = true, optional = true }
+egui_glow = { workspace = true, optional = true }
+glow = { workspace = true, optional = true }
+sdl3 = { workspace = true, optional = true }
 rfd = { version = "0.18", optional = true }
 pixelee-scripting = { path = "../pixelee-scripting", optional = true }
 cap-std = { version = "4", optional = true }
@@ -18,13 +22,12 @@ libarchive_oxide = { version = "0.2", default-features = false, features = ["gzi
 rar-rs = { version = "0.19", optional = true }
 tempfile = "3"
 quick-xml = { version = "0.42", optional = true }
-arboard = { version = "3.7", optional = true }
 
 [features]
 extensions = ["dep:cap-std", "dep:libarchive_oxide", "dep:rar-rs"]
 extensions-7z = ["extensions", "libarchive_oxide/sevenz"]
 scripting = ["dep:pixelee-scripting"]
-desktop = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:quick-xml"]
+desktop = ["dep:pixelee-platform", "dep:egui", "dep:egui_glow", "dep:glow", "dep:sdl3", "dep:rfd", "dep:quick-xml"]
 
 [[bench]]
 name = "texture_upload"

@@ -1,39 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use eframe::egui::{self, ColorImage, ImageData, TextureOptions, epaint::ImageDelta};
-use eframe::{egui_wgpu, wgpu};
+#![forbid(unsafe_code)]
+
+use egui::{ColorImage, ImageData, TextureOptions, epaint::ImageDelta};
 use pixelee_core::{Depth, Image};
-use std::future::Future;
+use sdl3::video::GLProfile;
 use std::hint::black_box;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
-use std::thread::{self, Thread};
 use std::time::Instant;
-
-struct ThreadWaker(Thread);
-
-impl Wake for ThreadWaker {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.0.unpark();
-    }
-}
-
-fn block_on<F: Future>(future: F) -> F::Output {
-    let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
-    let mut cx = Context::from_waker(&waker);
-    let mut pinned: Pin<Box<F>> = Box::pin(future);
-    loop {
-        match pinned.as_mut().poll(&mut cx) {
-            Poll::Ready(val) => return val,
-            Poll::Pending => thread::park(),
-        }
-    }
-}
 
 fn format_ns(ns: f64) -> String {
     if ns < 1_000.0 {
@@ -82,23 +56,60 @@ fn make_rgba_image(width: u16, height: u16, seed: u8) -> Image {
     Image::from_bytes(width, height, Depth::Rgba, bytes).unwrap()
 }
 
-fn request_wgpu_adapter(instance: &wgpu::Instance) -> Option<wgpu::Adapter> {
-    let primary = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        ..Default::default()
-    }));
-    if let Ok(adapter) = primary {
-        return Some(adapter);
-    }
-    block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
-        compatible_surface: None,
-        force_fallback_adapter: true,
-        ..Default::default()
-    }))
-    .ok()
+struct GlBenchContext {
+    _sdl: sdl3::Sdl,
+    _video: sdl3::VideoSubsystem,
+    _window: sdl3::video::Window,
+    _gl_ctx: sdl3::video::GLContext,
+    gl: Arc<glow::Context>,
+}
+
+fn create_gl_bench_context() -> Result<GlBenchContext, String> {
+    let sdl = sdl3::init().map_err(|error| error.to_string())?;
+    let video = sdl.video().map_err(|error| error.to_string())?;
+    video
+        .gl_load_library_default()
+        .map_err(|error| error.to_string())?;
+
+    let build = |core: bool| -> Result<(sdl3::video::Window, sdl3::video::GLContext), String> {
+        let attr = video.gl_attr();
+        attr.reset();
+        attr.set_double_buffer(true);
+        attr.set_depth_size(0);
+        attr.set_stencil_size(0);
+        if core {
+            attr.set_context_profile(GLProfile::Core);
+            attr.set_context_version(3, 2);
+            #[cfg(target_os = "macos")]
+            attr.set_context_flags().forward_compatible().set();
+        }
+        let window = video
+            .window("pixelee-bench", 64, 64)
+            .opengl()
+            .hidden()
+            .build()
+            .map_err(|error| error.to_string())?;
+        let ctx = window
+            .gl_create_context()
+            .map_err(|error| error.to_string())?;
+        window
+            .gl_make_current(&ctx)
+            .map_err(|error| error.to_string())?;
+        Ok((window, ctx))
+    };
+
+    let (window, gl_ctx) = match build(true) {
+        Ok(pair) => pair,
+        Err(_) => build(false)?,
+    };
+    let gl = pixelee_platform::create_glow_context(&video)?;
+    Ok(GlBenchContext {
+        _sdl: sdl,
+        _video: video,
+        _window: window,
+        _gl_ctx: gl_ctx,
+        gl,
+    })
 }
 
 fn run_benchmarks(smoke: bool) {
@@ -168,36 +179,29 @@ fn run_benchmarks(smoke: bool) {
         patch_bytes,
     );
 
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let Some(adapter) = request_wgpu_adapter(&instance) else {
-        println!("wgpu_texture_upload: SKIPPED (no wgpu adapter available on this host)");
-        return;
+    let bench_gl = match create_gl_bench_context() {
+        Ok(ctx) => ctx,
+        Err(reason) => {
+            println!("opengl_texture_upload: SKIPPED ({reason})");
+            return;
+        }
     };
-    let info = adapter.get_info();
-    println!(
-        "wgpu_adapter: name={:?}, backend={:?}, device_type={:?}",
-        info.name, info.backend, info.device_type
-    );
-    let Ok((device, queue)) = block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-    else {
-        println!("wgpu_texture_upload: SKIPPED (request_device failed)");
-        return;
+    let (vendor, renderer_name, version) = pixelee_platform::gl_info(&bench_gl.gl);
+    println!("opengl_adapter: vendor={vendor:?}, renderer={renderer_name:?}, version={version:?}");
+    let mut painter = match egui_glow::Painter::new(Arc::clone(&bench_gl.gl), "", None, true) {
+        Ok(painter) => painter,
+        Err(error) => {
+            println!("opengl_texture_upload: SKIPPED (egui_glow painter error: {error})");
+            return;
+        }
     };
-
-    let mut renderer = egui_wgpu::Renderer::new(
-        &device,
-        wgpu::TextureFormat::Rgba8UnormSrgb,
-        egui_wgpu::RendererOptions::default(),
-    );
 
     let init_delta = ImageDelta::full(
         ImageData::Color(ColorImage::from_rgba_unmultiplied(size, &image_a).into()),
         TextureOptions::NEAREST,
     );
-    renderer.update_texture(&device, &queue, tex_id, &init_delta);
-    queue.submit([]);
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    painter.set_texture(tex_id, &init_delta);
+    pixelee_platform::gl_finish(&bench_gl.gl);
 
     let full_delta_a = ImageDelta::full(
         ImageData::Color(ColorImage::from_rgba_unmultiplied(size, &image_a).into()),
@@ -207,7 +211,7 @@ fn run_benchmarks(smoke: bool) {
         ImageData::Color(ColorImage::from_rgba_unmultiplied(size, &image_b).into()),
         TextureOptions::NEAREST,
     );
-    let mut wgpu_full_samples = Vec::with_capacity(iters);
+    let mut gl_full_samples = Vec::with_capacity(iters);
     for i in 0..iters {
         let delta = if i % 2 == 0 {
             &full_delta_b
@@ -215,14 +219,13 @@ fn run_benchmarks(smoke: bool) {
             &full_delta_a
         };
         let start = Instant::now();
-        renderer.update_texture(&device, &queue, tex_id, delta);
-        queue.submit([]);
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        wgpu_full_samples.push(start.elapsed().as_nanos());
+        painter.set_texture(tex_id, delta);
+        pixelee_platform::gl_finish(&bench_gl.gl);
+        gl_full_samples.push(start.elapsed().as_nanos());
     }
     report(
-        "wgpu_update_texture_full_and_sync",
-        wgpu_full_samples,
+        "gl_update_texture_full_and_sync",
+        gl_full_samples,
         full_bytes,
     );
 
@@ -233,19 +236,20 @@ fn run_benchmarks(smoke: bool) {
         ),
         TextureOptions::NEAREST,
     );
-    let mut wgpu_partial_samples = Vec::with_capacity(iters);
+    let mut gl_partial_samples = Vec::with_capacity(iters);
     for _ in 0..iters {
         let start = Instant::now();
-        renderer.update_texture(&device, &queue, tex_id, &partial_delta);
-        queue.submit([]);
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        wgpu_partial_samples.push(start.elapsed().as_nanos());
+        painter.set_texture(tex_id, &partial_delta);
+        pixelee_platform::gl_finish(&bench_gl.gl);
+        gl_partial_samples.push(start.elapsed().as_nanos());
     }
     report(
-        "wgpu_update_texture_partial_64x64_and_sync",
-        wgpu_partial_samples,
+        "gl_update_texture_partial_64x64_and_sync",
+        gl_partial_samples,
         patch_bytes,
     );
+
+    painter.destroy();
 }
 
 fn main() {

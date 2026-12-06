@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use crate::Result;
-use eframe::egui::{Key, Modifiers};
+use egui::{Key, Modifiers};
 use serde_json::{Value, json};
 use std::env;
 use std::ffi::OsStr;

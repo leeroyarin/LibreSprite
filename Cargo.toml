@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/pixelee-core", "crates/pixelee-codecs", "crates/pixelee-scripting", "crates/pixelee-editor", "crates/pixelee-studio"]
+members = ["crates/pixelee-core", "crates/pixelee-codecs", "crates/pixelee-scripting", "crates/pixelee-editor", "crates/pixelee-platform", "crates/pixelee-studio", "crates/unicode-general-category"]
 default-members = ["crates/pixelee-studio"]
 resolver = "3"
 
@@ -13,4 +13,12 @@ license = "GPL-2.0-only"
 pixelee-core = { path = "crates/pixelee-core" }
 pixelee-codecs = { path = "crates/pixelee-codecs" }
 pixelee-editor = { path = "crates/pixelee-editor" }
+pixelee-platform = { path = "crates/pixelee-platform" }
+egui = { version = "0.38", default-features = false }
+egui_glow = { version = "0.38", default-features = false }
+glow = "0.17"
+sdl3 = { version = "0.23", features = ["build-from-source-static", "raw-window-handle"] }
 thiserror = "2"
+
+[patch.crates-io]
+unicode-general-category = { path = "crates/unicode-general-category" }

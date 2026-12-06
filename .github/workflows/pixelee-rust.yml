@@ -8,7 +8,7 @@ on:
       - "crates/**"
       - "data/splash.ase"
       - ".github/workflows/pixelee-rust.yml"
-      - "packaging/pixelee/build-cli.ps1"
+      - "packaging/pixelee/**"
   pull_request:
     paths:
       - "Cargo.*"
@@ -16,7 +16,7 @@ on:
       - "crates/**"
       - "data/splash.ase"
       - ".github/workflows/pixelee-rust.yml"
-      - "packaging/pixelee/build-cli.ps1"
+      - "packaging/pixelee/**"
   workflow_dispatch:
 
 permissions:
@@ -33,6 +33,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
+      - name: Install Linux SDL3 build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libdrm-dev libgbm-dev libdbus-1-dev libudev-dev
       - name: Report dependency licenses
         shell: pwsh
         run: |
@@ -81,6 +91,9 @@ jobs:
       - name: Audit and build the headless Rust release profile
         shell: pwsh
         run: ./packaging/pixelee/build-cli.ps1
+      - name: Audit the desktop Rust release profile
+        shell: pwsh
+        run: ./packaging/pixelee/build-desktop.ps1 -AuditOnly
       - name: Format
         run: cargo fmt --all --check
       - name: Headless tests with scripting and extensions
@@ -112,6 +125,15 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v4
+      - name: Install Linux SDL3 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libdrm-dev libgbm-dev libdbus-1-dev libudev-dev
       - name: Install coverage tools
         run: |
           rustup component add llvm-tools-preview
@@ -132,6 +154,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
+      - name: Install Linux SDL3 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libdrm-dev libgbm-dev libdbus-1-dev libudev-dev
       - name: Run core, codec, and texture upload smoke benchmarks
         run: |
           cargo bench --locked -p pixelee-core --bench render_and_paint -- --smoke

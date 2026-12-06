@@ -150,6 +150,7 @@ Prefer ready tasks in your lane. When none are ready, answer requests, plan a te
 | [F10](docs/migration/tasks/F10.md) | C++ parity inventory | A3 | — |
 | [F11](docs/migration/tasks/F11.md) | Pixly recovery after process termination | A2 | F05 |
 | [F12](docs/migration/tasks/F12.md) | Route batch and scripting writes through the shared editor | A2 | F02, A06 |
+| [F13](docs/migration/tasks/F13.md) | License-compatible desktop window and rendering stack | A3 | F07, F09 |
 | [E01](docs/migration/tasks/E01.md) | Brush engine | A1 | F02, F03, F11 |
 | [E02](docs/migration/tasks/E02.md) | Inks | A1 | E01 |
 | [E03](docs/migration/tasks/E03.md) | Line, shape, fill, and spray tools | A1 | E01 |
@@ -175,7 +176,7 @@ Prefer ready tasks in your lane. When none are ready, answer requests, plan a te
 | [A08](docs/migration/tasks/A08.md) | Script dialogs, script tools, script formats, extensions | A2 | A07, U01, F05 |
 | [A09](docs/migration/tasks/A09.md) | Resolve scripting host API parity | A2 | A07 |
 | [A10](docs/migration/tasks/A10.md) | Resolve content-based image import | A2 | F05, F11 |
-| [U01](docs/migration/tasks/U01.md) | `pixelee-ui` crate, desktop module split, command dispatch | A3 | F02, F11 |
+| [U01](docs/migration/tasks/U01.md) | `pixelee-ui` crate, desktop module split, command dispatch | A3 | F02, F11, F13 |
 | [U02](docs/migration/tasks/U02.md) | Toolbox and context bar | A3 | U01, E01 |
 | [U03](docs/migration/tasks/U03.md) | Timeline panel | A3 | U01, E08 |
 | [U04](docs/migration/tasks/U04.md) | Layers panel | A3 | U01, E07 |
@@ -190,7 +191,7 @@ Prefer ready tasks in your lane. When none are ready, answer requests, plan a te
 | [U13](docs/migration/tasks/U13.md) | Packaging and product identity | A3 | F07, F11 |
 | [U15](docs/migration/tasks/U15.md) | Resolve application and host command parity | A3 | U01, U09, E05, E08, U10, U11 |
 | [U16](docs/migration/tasks/U16.md) | Resolve layout and overlay command parity | A3 | U02, U03, U07 |
-| [U14](docs/migration/tasks/U14.md) | Verify Rust cutover and preserve the C++ fallback | A3 | All other tasks |
+| [U14](docs/migration/tasks/U14.md) | Verify Rust cutover and preserve the C++ fallback | A3 | All other tasks, including F13 |
 
 The tables below add the test lane and the imported features. The implementing lanes take import tasks after their prerequisites are `Done`, in the same order as the gates below. Most import tasks need the shared edit path, stable layer IDs and the new UI crate first.
 Testing:

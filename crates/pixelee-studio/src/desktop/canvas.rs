@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use eframe::egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions};
+use egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions};
 use pixelee_core::{Image, Rect, Result, Sprite};
 use pixelee_editor::{Edit, Region};
 
@@ -192,7 +192,7 @@ fn enclosing_rect(first: Rect, second: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::epaint::ImageDelta;
+    use egui::epaint::ImageDelta;
     use pixelee_codecs::Project;
     use pixelee_core::{Cel, CelData, Depth};
     use pixelee_editor::{Document, tools::Picker};
