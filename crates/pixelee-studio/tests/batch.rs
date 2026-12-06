@@ -538,3 +538,48 @@ fn cli_save_as_uses_registry_sequence_capabilities_and_rejects_unsupported_alpha
     assert!(!dir.join("alpha1.jpg").exists());
     assert!(!dir.join("alpha.jpg").exists());
 }
+
+#[test]
+fn cli_content_import_keeps_known_extensions_strict() {
+    let temp = tempfile::tempdir().unwrap();
+    let png = include_bytes!("../../../data/splash.png");
+    let expected = Project::from_bytes("png", png.to_vec())
+        .unwrap()
+        .sprite
+        .render(0, None, false)
+        .unwrap();
+    for (name, bytes, accepted) in [
+        ("sprite", png.as_slice(), true),
+        ("sprite.other", png.as_slice(), true),
+        ("sprite.ase", png.as_slice(), false),
+        ("bad", b"not a sprite".as_slice(), false),
+    ] {
+        let input = temp.path().join(name);
+        let output = temp.path().join(format!("{name}-out.png"));
+        std::fs::write(&input, bytes).unwrap();
+        let result = studio()
+            .args(["--batch"])
+            .arg(&input)
+            .arg("--save-as")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.success(),
+            accepted,
+            "{}: {}",
+            name,
+            String::from_utf8_lossy(&result.stderr)
+        );
+        if accepted {
+            let actual = Project::open(&output)
+                .unwrap()
+                .sprite
+                .render(0, None, false)
+                .unwrap();
+            assert_eq!(actual, expected);
+        } else {
+            assert!(!output.exists());
+        }
+    }
+}

@@ -496,3 +496,88 @@ fn failed_saves_leave_existing_files_intact() {
     assert!(save_frame(&transparent, 0, &jpg_path).is_err());
     assert_eq!(std::fs::read(&jpg_path).unwrap(), original);
 }
+
+#[test]
+fn content_fallback_uses_the_same_registered_decoder_as_the_extension() {
+    let directory = tempfile::tempdir().unwrap();
+    let rgba = opaque_rgba_sprite();
+    let indexed = indexed_sprite();
+    for format in formats() {
+        let id = format.id();
+        let source = if id == FormatId::Flic {
+            &indexed
+        } else {
+            &rgba
+        };
+        let bytes = format.write_sprite(source).unwrap();
+        if id == FormatId::Pixly {
+            let (_, sidecar) = bytes.sidecar.unwrap();
+            assert!(
+                Project::from_bytes_with_sidecar("unrecognized", bytes.primary, Some(&sidecar))
+                    .is_err()
+            );
+            continue;
+        }
+        let expected = Project::from_bytes(format.primary_extension(), bytes.primary.clone())
+            .unwrap()
+            .sprite;
+        for extension in ["", "unrecognized"] {
+            let success = !extension.is_empty()
+                || !matches!(id, FormatId::Ase | FormatId::Flic | FormatId::Tga);
+            let input = if extension.is_empty() {
+                directory.path().join("sprite")
+            } else {
+                directory.path().join("sprite.unrecognized")
+            };
+            std::fs::write(&input, &bytes.primary).unwrap();
+            let by_path = Project::open(&input);
+            let by_bytes = Project::from_bytes(extension, bytes.primary.clone());
+            if success {
+                assert_eq!(
+                    by_path.unwrap().sprite,
+                    expected,
+                    "{} path fallback",
+                    format.name()
+                );
+                assert_eq!(
+                    by_bytes.unwrap().sprite,
+                    expected,
+                    "{} byte fallback",
+                    format.name()
+                );
+            } else {
+                assert!(
+                    by_path.is_err() && by_bytes.is_err(),
+                    "{} requires a suffix",
+                    format.name()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn registered_extensions_stay_authoritative_for_bad_or_mismatched_data() {
+    let sprite = Project::new(opaque_rgba_sprite());
+    let png = sprite.to_bytes("png").unwrap().primary;
+    let ase = sprite.to_bytes("ase").unwrap().primary;
+    let tmp = tempfile::tempdir().unwrap();
+    let invalid = b"plain text is not a sprite";
+    for (name, extension, bytes) in [
+        ("png.ase", "ase", png.as_slice()),
+        ("ase.png", "png", ase.as_slice()),
+        ("bad.png", "png", invalid.as_slice()),
+        ("bad.other", "other", invalid.as_slice()),
+        ("bad", "", invalid.as_slice()),
+    ] {
+        let file = tmp.path().join(name);
+        std::fs::write(&file, bytes).unwrap();
+        assert!(Project::open(&file).is_err(), "{name}");
+        assert!(
+            Project::from_bytes(extension, bytes.to_vec()).is_err(),
+            "{name}"
+        );
+    }
+    assert!(sprite.to_bytes("new-extension").is_err());
+    assert!(sprite.save(&tmp.path().join("new.unknown")).is_err());
+}

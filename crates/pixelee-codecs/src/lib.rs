@@ -61,7 +61,10 @@ impl Project {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        let format = format_for_path(path).ok_or_else(|| unsupported_format(path))?;
+        let Some(format) = format_for_path(path) else {
+            let bytes = read_file(path, MAX_FILE_BYTES)?;
+            return Self::from_bytes(&extension(path), bytes);
+        };
         if !format.capabilities().can_read() {
             return Err(unsupported_format(path));
         }
@@ -86,8 +89,14 @@ impl Project {
         bytes: Vec<u8>,
         sidecar: Option<&[u8]>,
     ) -> Result<Self> {
-        let format = format_by_extension(extension)
-            .ok_or_else(|| Error::Unsupported(format!("unsupported file format: {extension}")))?;
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(Error::Invalid("input file is too large"));
+        }
+        let format = registry::read_format(extension, &bytes).ok_or_else(|| {
+            Error::Unsupported(format!(
+                "unrecognized image data for extension {extension:?}; use a registered image or project format"
+            ))
+        })?;
         format.read(bytes, sidecar)
     }
 

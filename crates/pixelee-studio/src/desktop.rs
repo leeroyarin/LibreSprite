@@ -1909,6 +1909,37 @@ mod tests {
     }
 
     #[test]
+    fn paths_returned_from_the_picker_use_the_registry_content_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let png = include_bytes!("../../../data/splash.png");
+        let expected = Project::from_bytes("png", png.to_vec()).unwrap().sprite;
+        let mut editor = Editor::new(Vec::new(), None, None);
+        for (name, bytes, accepted) in [
+            ("sprite", png.as_slice(), true),
+            ("sprite.other", png.as_slice(), true),
+            ("sprite.ase", png.as_slice(), false),
+            ("bad", b"not a sprite".as_slice(), false),
+        ] {
+            let path = temp.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let before = editor.documents.len();
+            editor.open(path.clone());
+            if accepted {
+                assert_eq!(editor.documents.len(), before + 1);
+                assert_eq!(editor.doc().path.as_ref(), Some(&path));
+                assert_eq!(editor.doc().editor.sprite(), &expected);
+            } else {
+                assert_eq!(editor.documents.len(), before);
+                assert!(
+                    editor.status.contains("Could not open"),
+                    "{}",
+                    editor.status
+                );
+            }
+        }
+    }
+
+    #[test]
     fn clipboard_image_round_trips_via_png_and_bmp() {
         let mut image = Image::blank(4, 3, Depth::Rgba, 0).unwrap();
         assert!(image.set_pixel(0, 0, &[255, 10, 20, 255]));

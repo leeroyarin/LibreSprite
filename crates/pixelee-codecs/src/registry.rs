@@ -419,6 +419,111 @@ pub fn format_for_path(path: &Path) -> Option<&'static Format> {
     format_by_extension(&crate::extension(path))
 }
 
+/// Resolves an open operation by extension first, then by supported content.
+pub(crate) fn read_format(extension: &str, bytes: &[u8]) -> Option<&'static Format> {
+    if let Some(format) = format_by_extension(extension) {
+        return Some(format);
+    }
+    let unknown_extension = !normalize_extension(extension).is_empty();
+    if let Some(id) = native_animation_id(bytes) {
+        return unknown_extension.then(|| format_by_id(id));
+    }
+    let id = match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => FormatId::Png,
+        Ok(image::ImageFormat::Jpeg) => FormatId::Jpeg,
+        Ok(image::ImageFormat::Gif) => FormatId::Gif,
+        Ok(image::ImageFormat::WebP) => FormatId::Webp,
+        Ok(image::ImageFormat::Bmp) => FormatId::Bmp,
+        Ok(image::ImageFormat::Ico) => FormatId::Ico,
+        Ok(image::ImageFormat::Qoi) => FormatId::Qoi,
+        Err(_) if is_pcx(bytes) => FormatId::Pcx,
+        Err(_) if unknown_extension && is_tga(bytes) => FormatId::Tga,
+        _ => return None,
+    };
+    Some(format_by_id(id))
+}
+
+fn native_animation_id(bytes: &[u8]) -> Option<FormatId> {
+    let header = bytes.get(..128)?;
+    let size = u32::from_le_bytes(header[..4].try_into().ok()?) as usize;
+    if word(header, 6) == 0 || size < 128 || size > bytes.len() {
+        return None;
+    }
+    match word(header, 4) {
+        0xa5e0 if size == bytes.len() && matches!(word(header, 12), 8 | 16 | 32) => {
+            Some(FormatId::Ase)
+        }
+        0xaf11 | 0xaf12 if matches!(word(header, 12), 0 | 8) => Some(FormatId::Flic),
+        _ => None,
+    }
+}
+
+fn word(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+}
+
+fn is_pcx(bytes: &[u8]) -> bool {
+    let Some(header) = bytes.get(..128) else {
+        return false;
+    };
+    if !matches!(header[..4], [10, 0 | 2 | 3 | 4 | 5, 0 | 1, 8])
+        || header[64] != 0
+        || !matches!(header[65], 1 | 3)
+    {
+        return false;
+    }
+    let width = i32::from(word(header, 8)) - i32::from(word(header, 4)) + 1;
+    let height = i32::from(word(header, 10)) - i32::from(word(header, 6)) + 1;
+    let max = i32::from(pixelee_core::MAX_IMAGE_DIMENSION);
+    (1..=max).contains(&width)
+        && (1..=max).contains(&height)
+        && (width..=max + 1).contains(&i32::from(word(header, 66)))
+}
+
+fn is_tga(bytes: &[u8]) -> bool {
+    let Some((header, pixels)) = bytes.split_at_checked(18) else {
+        return false;
+    };
+    if bytes.ends_with(b"TRUEVISION-XFILE.\0") {
+        return true;
+    }
+    // TGA v1 has no signature. Require an exact unpaletted pixel stream.
+    let channels = match (header[2], header[16]) {
+        (2 | 10, 24 | 32) if header[1] == 0 => usize::from(header[16] / 8),
+        (3 | 11, 8) if header[1] == 0 => 1,
+        _ => return false,
+    };
+    let width = word(header, 12);
+    let height = word(header, 14);
+    let limit = 1..=pixelee_core::MAX_IMAGE_DIMENSION;
+    if !limit.contains(&width) || !limit.contains(&height) || header[17] & 0xc0 != 0 {
+        return false;
+    }
+    let Some(mut pixels) = pixels.get(usize::from(header[0])..) else {
+        return false;
+    };
+    let mut count = usize::from(width) * usize::from(height);
+    if count * channels > pixelee_core::MAX_IMAGE_BYTES {
+        return false;
+    }
+    if matches!(header[2], 2 | 3) {
+        return pixels.len() == count * channels;
+    }
+    while let Some((&packet, rest)) = pixels.split_first() {
+        let length = usize::from(packet & 0x7f) + 1;
+        let stored = if packet & 0x80 == 0 { length } else { 1 };
+        let Some(next_count) = count.checked_sub(length) else {
+            return false;
+        };
+        let Some(next_bytes) = rest.get(stored * channels..) else {
+            return false;
+        };
+        count = next_count;
+        pixels = next_bytes;
+    }
+    count == 0
+}
+
 pub fn read_extensions() -> Vec<&'static str> {
     collect_extensions(|capabilities| capabilities.can_read())
 }
