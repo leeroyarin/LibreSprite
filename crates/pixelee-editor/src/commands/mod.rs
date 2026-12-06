@@ -8,4 +8,5 @@ pub mod layer;
 pub mod palette;
 pub mod select;
 pub mod sprite;
+pub mod text;
 pub mod transform;
