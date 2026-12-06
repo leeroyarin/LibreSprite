@@ -16,22 +16,45 @@ pub enum Command {
     Playback,
     AddLayer,
     AddFrame,
+    ZoomIn,
+    ZoomOut,
+    Zoom100,
+    ZoomFit,
+    ScrollCenter,
+    Home,
+    ShowGrid,
+    ShowPixelGrid,
+    SnapToGrid,
+    GridSettings,
+    SelectionAsGrid,
+    TiledNone,
+    TiledBoth,
+    TiledX,
+    TiledY,
+    TogglePreview,
+    FullscreenPreview,
+    DuplicateView,
+    NextTab,
+    PrevTab,
+    CloseTab,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Group {
     File,
     Edit,
+    View,
     Animation,
 }
 
 impl Group {
-    pub const ALL: [Self; 3] = [Self::File, Self::Edit, Self::Animation];
+    pub const ALL: [Self; 4] = [Self::File, Self::Edit, Self::View, Self::Animation];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::File => "File",
             Self::Edit => "Edit",
+            Self::View => "View",
             Self::Animation => "Animation",
         }
     }
@@ -42,6 +65,8 @@ pub enum Modifiers {
     None,
     Primary,
     PrimaryShift,
+    Shift,
+    AltShift,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -207,6 +232,219 @@ pub const COMMANDS: &[CommandSpec] = &[
         group: Group::Animation,
         toolbar: false,
         shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::ZoomIn,
+        legacy_id: "ZoomIn",
+        label: "Zoom in",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[
+            Shortcut {
+                modifiers: Modifiers::Primary,
+                key: "=",
+            },
+            Shortcut {
+                modifiers: Modifiers::Primary,
+                key: "+",
+            },
+        ],
+    },
+    CommandSpec {
+        command: Command::ZoomOut,
+        legacy_id: "ZoomOut",
+        label: "Zoom out",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::Primary,
+            key: "-",
+        }],
+    },
+    CommandSpec {
+        command: Command::Zoom100,
+        legacy_id: "Zoom100",
+        label: "Zoom 100%",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::None,
+            key: "1",
+        }],
+    },
+    CommandSpec {
+        command: Command::ZoomFit,
+        legacy_id: "ZoomFit",
+        label: "Fit canvas",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::ScrollCenter,
+        legacy_id: "ScrollCenter",
+        label: "Center canvas",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::Shift,
+            key: "C",
+        }],
+    },
+    CommandSpec {
+        command: Command::Home,
+        legacy_id: "Home",
+        label: "Home",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::ShowGrid,
+        legacy_id: "ShowGrid",
+        label: "Show grid",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::Shift,
+            key: "G",
+        }],
+    },
+    CommandSpec {
+        command: Command::ShowPixelGrid,
+        legacy_id: "ShowPixelGrid",
+        label: "Show pixel grid",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::AltShift,
+            key: "G",
+        }],
+    },
+    CommandSpec {
+        command: Command::SnapToGrid,
+        legacy_id: "SnapToGrid",
+        label: "Snap to grid",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::Shift,
+            key: "S",
+        }],
+    },
+    CommandSpec {
+        command: Command::GridSettings,
+        legacy_id: "GridSettings",
+        label: "Grid settings…",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::SelectionAsGrid,
+        legacy_id: "SelectionAsGrid",
+        label: "Selection as grid",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::TiledNone,
+        legacy_id: "TiledModeNone",
+        label: "Tiled: None",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::TiledBoth,
+        legacy_id: "TiledMode",
+        label: "Tiled: Both axes",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::Shift,
+            key: "T",
+        }],
+    },
+    CommandSpec {
+        command: Command::TiledX,
+        legacy_id: "TiledModeX",
+        label: "Tiled: X axis",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::TiledY,
+        legacy_id: "TiledModeY",
+        label: "Tiled: Y axis",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::TogglePreview,
+        legacy_id: "TogglePreview",
+        label: "Preview window",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::None,
+            key: "F7",
+        }],
+    },
+    CommandSpec {
+        command: Command::FullscreenPreview,
+        legacy_id: "FullscreenPreview",
+        label: "Fullscreen preview",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::None,
+            key: "F8",
+        }],
+    },
+    CommandSpec {
+        command: Command::DuplicateView,
+        legacy_id: "DuplicateView",
+        label: "Duplicate view",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::NextTab,
+        legacy_id: "GotoNextTab",
+        label: "Next tab",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::Primary,
+            key: "Tab",
+        }],
+    },
+    CommandSpec {
+        command: Command::PrevTab,
+        legacy_id: "GotoPreviousTab",
+        label: "Previous tab",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::PrimaryShift,
+            key: "Tab",
+        }],
+    },
+    CommandSpec {
+        command: Command::CloseTab,
+        legacy_id: "CloseFile",
+        label: "Close tab",
+        group: Group::File,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::Primary,
+            key: "W",
+        }],
     },
 ];
 

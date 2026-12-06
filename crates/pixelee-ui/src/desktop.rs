@@ -3,6 +3,10 @@
 mod canvas;
 
 use crate::command::{COMMANDS, Command, Group, Modifiers as ShortcutModifiers};
+use crate::view::{
+    FullscreenPreviewState, GridSettings, MAX_ZOOM, MIN_ZOOM, PIXEL_GRID_MIN_ZOOM, PreviewState,
+    TiledAxis, ViewState, grid_line_coords, visible_tile_ranges,
+};
 use crate::{APP_ID, NAME, Result};
 use canvas::Canvas;
 use egui::{
@@ -12,7 +16,7 @@ use egui::{
 use pixelee_codecs::{
     Format, FormatId, Project, encode_frame_bytes, extension, format_by_id, read_extensions,
 };
-use pixelee_core::{Depth, Image, Rgba, Sprite};
+use pixelee_core::{Depth, Image, Rgba, Sprite, TiledMode};
 use pixelee_editor::{Feedback, Point, Tool};
 use sdl3::VideoSubsystem;
 use sdl3::event::{Event, WindowEvent};
@@ -992,17 +996,35 @@ impl Document {
     }
 }
 
+struct DocumentEntry {
+    id: usize,
+    doc: Document,
+}
+
+struct ViewTab {
+    doc_id: usize,
+    view: ViewState,
+    canvas_cache: Canvas,
+}
+
 struct Editor {
-    documents: Vec<Document>,
+    documents: Vec<DocumentEntry>,
+    next_doc_id: usize,
+    views: Vec<ViewTab>,
     profile: Option<crate::profile::Profile>,
-    active: usize,
+    active_view: usize,
+    home_open: bool,
     tools: Vec<Box<dyn Tool>>,
     tool: usize,
     color: Rgba,
-    zoom: f32,
-    canvas_cache: Canvas,
     onion: bool,
     playback: Option<Instant>,
+    preview: PreviewState,
+    preview_playback: Option<Instant>,
+    fullscreen_preview: FullscreenPreviewState,
+    grid_dialog: Option<GridSettings>,
+    pending_close_view: Option<usize>,
+    last_viewport_size: Vec2,
     status: String,
     confirm_close: bool,
     close_approved: bool,
@@ -1030,15 +1052,22 @@ impl Editor {
         let onion = profile.as_ref().is_some_and(|profile| profile.onion);
         let mut app = Self {
             documents: Vec::new(),
+            next_doc_id: 1,
+            views: Vec::new(),
             profile,
-            active: 0,
+            active_view: 0,
+            home_open: false,
             tools: pixelee_editor::tools::all(),
             tool: 0,
             color: COLORS[4],
-            zoom,
-            canvas_cache: Canvas::default(),
             onion,
             playback: None,
+            preview: PreviewState::default(),
+            preview_playback: None,
+            fullscreen_preview: FullscreenPreviewState::default(),
+            grid_dialog: None,
+            pending_close_view: None,
+            last_viewport_size: Vec2::new(640.0, 480.0),
             status: profile_error,
             confirm_close: false,
             close_approved: false,
@@ -1054,7 +1083,12 @@ impl Editor {
         if app.documents.is_empty() {
             app.new_document();
         }
+        let _ = zoom;
         app
+    }
+
+    fn default_zoom(&self) -> f32 {
+        self.profile.as_ref().map_or(8.0, |profile| profile.zoom)
     }
 
     fn append_status(&mut self, note: &str) {
@@ -1066,19 +1100,76 @@ impl Editor {
         }
     }
 
+    fn doc_index(&self, doc_id: usize) -> usize {
+        self.documents
+            .iter()
+            .position(|entry| entry.id == doc_id)
+            .expect("view references existing document")
+    }
+
     fn doc(&self) -> &Document {
-        &self.documents[self.active]
+        let doc_id = self.views[self.active_view].doc_id;
+        &self.documents[self.doc_index(doc_id)].doc
     }
 
     fn doc_mut(&mut self) -> &mut Document {
-        &mut self.documents[self.active]
+        let doc_id = self.views[self.active_view].doc_id;
+        let index = self.doc_index(doc_id);
+        &mut self.documents[index].doc
     }
 
-    fn activate(&mut self, index: usize) {
-        self.finish_gesture();
-        self.active = index;
+    fn view(&self) -> &ViewTab {
+        &self.views[self.active_view]
+    }
+
+    fn view_mut(&mut self) -> &mut ViewTab {
+        &mut self.views[self.active_view]
+    }
+
+    fn canvas_cache_mut(&mut self) -> &mut Canvas {
+        &mut self.views[self.active_view].canvas_cache
+    }
+
+    fn view_count_for_doc(&self, doc_id: usize) -> usize {
+        self.views
+            .iter()
+            .filter(|view| view.doc_id == doc_id)
+            .count()
+    }
+
+    fn activate(&mut self, view_index: usize) {
+        if !self.views.is_empty() {
+            self.finish_gesture();
+        }
+        self.active_view = view_index;
+        self.home_open = false;
         self.playback = None;
-        self.canvas_cache = Canvas::default();
+        self.preview_playback = None;
+        self.sync_doc_tiled_mode();
+    }
+
+    fn sync_doc_tiled_mode(&mut self) {
+        if self.views.is_empty() {
+            return;
+        }
+        let tiled = self.views[self.active_view].view.tiled;
+        self.doc_mut().editor.set_tiled_mode(TiledMode {
+            x: tiled.has_x(),
+            y: tiled.has_y(),
+        });
+    }
+
+    fn push_document(&mut self, doc: Document) {
+        let doc_id = self.next_doc_id;
+        self.next_doc_id += 1;
+        let zoom = self.default_zoom();
+        self.documents.push(DocumentEntry { id: doc_id, doc });
+        self.views.push(ViewTab {
+            doc_id,
+            view: ViewState::with_zoom(zoom),
+            canvas_cache: Canvas::default(),
+        });
+        self.activate(self.views.len() - 1);
     }
 
     fn new_document(&mut self) {
@@ -1096,28 +1187,82 @@ impl Editor {
                 .palettes
                 .insert(0, project.sprite.palette(0).to_vec());
         }
-        self.documents
-            .push(Document::new(Project::new(sprite), None));
-        self.activate(self.documents.len() - 1);
+        self.push_document(Document::new(Project::new(sprite), None));
     }
 
     fn open(&mut self, path: PathBuf) {
-        if let Some(index) = self
+        if let Some(doc_id) = self
             .documents
             .iter()
-            .position(|doc| doc.path.as_ref() == Some(&path))
+            .find(|entry| entry.doc.path.as_ref() == Some(&path))
+            .map(|entry| entry.id)
+            && let Some(view_index) = self.views.iter().position(|view| view.doc_id == doc_id)
         {
-            self.activate(index);
+            self.activate(view_index);
             return;
         }
         match Project::open(&path) {
             Ok(project) => {
-                self.documents.push(Document::new(project, Some(path)));
                 self.status.clear();
-                self.activate(self.documents.len() - 1);
+                self.push_document(Document::new(project, Some(path)));
             }
             Err(error) => self.status = format!("Could not open {}. {error}", path.display()),
         }
+    }
+
+    fn duplicate_active_view(&mut self) {
+        if self.views.is_empty() {
+            return;
+        }
+        self.finish_gesture();
+        let active = &self.views[self.active_view];
+        let duplicate = ViewTab {
+            doc_id: active.doc_id,
+            view: active.view.clone(),
+            canvas_cache: Canvas::default(),
+        };
+        let insert_at = self.active_view + 1;
+        self.views.insert(insert_at, duplicate);
+        self.activate(insert_at);
+    }
+
+    fn close_view(&mut self, view_index: usize) {
+        if view_index >= self.views.len() {
+            return;
+        }
+        let doc_id = self.views[view_index].doc_id;
+        let is_last_view_for_doc = self.view_count_for_doc(doc_id) == 1;
+        if is_last_view_for_doc && self.documents[self.doc_index(doc_id)].doc.dirty() {
+            self.pending_close_view = Some(view_index);
+            return;
+        }
+        self.force_close_view(view_index);
+    }
+
+    fn force_close_view(&mut self, view_index: usize) {
+        if view_index >= self.views.len() {
+            return;
+        }
+        if view_index == self.active_view {
+            self.finish_gesture();
+        }
+        let removed = self.views.remove(view_index);
+        if self.view_count_for_doc(removed.doc_id) == 0 {
+            let doc_idx = self.doc_index(removed.doc_id);
+            self.documents.remove(doc_idx);
+        }
+        if self.views.is_empty() {
+            self.new_document();
+            self.home_open = true;
+            return;
+        }
+        let next_active = if view_index < self.active_view {
+            self.active_view - 1
+        } else {
+            self.active_view.min(self.views.len() - 1)
+        };
+        self.active_view = next_active;
+        self.sync_doc_tiled_mode();
     }
 
     fn open_dialog(&mut self, window: Option<&Window>) {
@@ -1193,12 +1338,16 @@ impl Editor {
         let Some(path) = dialog.pick_file() else {
             return;
         };
-        let doc = self.doc_mut();
-        let result = run(&path, doc.path.as_deref(), &mut doc.editor);
+        let doc_id = self.views[self.active_view].doc_id;
+        let doc_idx = self.doc_index(doc_id);
+        let result = {
+            let doc = &mut self.documents[doc_idx].doc;
+            run(&path, doc.path.as_deref(), &mut doc.editor)
+        };
         match result {
             Ok(edit) => {
                 if let Some(edit) = edit {
-                    self.canvas_cache.record(edit);
+                    self.canvas_cache_mut().record(edit);
                 }
                 self.status = format!(
                     "Ran {}",
@@ -1237,31 +1386,33 @@ impl Editor {
 
     fn undo(&mut self, redo: bool) {
         self.finish_gesture();
-        let doc = self.doc_mut();
-        let edit = if redo {
-            doc.editor.redo()
-        } else {
-            doc.editor.undo()
+        let edit = {
+            let doc = self.doc_mut();
+            if redo {
+                doc.editor.redo()
+            } else {
+                doc.editor.undo()
+            }
         };
         if let Some(edit) = edit {
-            self.canvas_cache.record(edit);
+            self.canvas_cache_mut().record(edit);
         }
     }
 
     fn add_layer(&mut self) {
         self.finish_gesture();
-        let doc = self.doc_mut();
-        match doc.editor.add_layer() {
-            Ok(edit) => self.canvas_cache.record(edit),
+        let result = self.doc_mut().editor.add_layer();
+        match result {
+            Ok(edit) => self.canvas_cache_mut().record(edit),
             Err(error) => self.status = error.to_string(),
         }
     }
 
     fn add_frame(&mut self) {
         self.finish_gesture();
-        let doc = self.doc_mut();
-        match doc.editor.add_frame() {
-            Ok(edit) => self.canvas_cache.record(edit),
+        let result = self.doc_mut().editor.add_frame();
+        match result {
+            Ok(edit) => self.canvas_cache_mut().record(edit),
             Err(error) => self.status = error.to_string(),
         }
     }
@@ -1296,14 +1447,36 @@ impl Editor {
             }
         }
         let Some(image) = image else { return };
-        match self.doc_mut().editor.paste(image) {
-            Ok(edit) => self.canvas_cache.record(edit),
+        let result = self.doc_mut().editor.paste(image);
+        match result {
+            Ok(edit) => self.canvas_cache_mut().record(edit),
             Err(error) => self.status = error.to_string(),
         }
     }
 
     fn command_available(&self, command: Command) -> bool {
-        command != Command::Script || self.script_runner.is_some()
+        match command {
+            Command::Script => self.script_runner.is_some(),
+            Command::SelectionAsGrid => self.doc().editor.selection().is_some(),
+            _ => true,
+        }
+    }
+
+    fn command_checked(&self, command: Command) -> bool {
+        let view = &self.view().view;
+        match command {
+            Command::Home => self.home_open,
+            Command::ShowGrid => view.show_grid,
+            Command::ShowPixelGrid => view.show_pixel_grid,
+            Command::SnapToGrid => view.snap_to_grid,
+            Command::TiledNone => view.tiled == TiledAxis::None,
+            Command::TiledBoth => view.tiled == TiledAxis::Both,
+            Command::TiledX => view.tiled == TiledAxis::X,
+            Command::TiledY => view.tiled == TiledAxis::Y,
+            Command::TogglePreview => self.preview.open,
+            Command::FullscreenPreview => self.fullscreen_preview.active,
+            _ => false,
+        }
     }
 
     fn dispatch(&mut self, command: Command, window: Option<&Window>) {
@@ -1322,6 +1495,95 @@ impl Editor {
             Command::Playback => self.toggle_play(),
             Command::AddLayer => self.add_layer(),
             Command::AddFrame => self.add_frame(),
+            Command::ZoomIn => self.view_mut().view.zoom_in(),
+            Command::ZoomOut => self.view_mut().view.zoom_out(),
+            Command::Zoom100 => self.view_mut().view.set_zoom(1.0),
+            Command::ZoomFit => {
+                let sprite = self.doc().editor.sprite();
+                let (w, h) = (sprite.width, sprite.height);
+                let vp = self.last_viewport_size;
+                self.view_mut().view.fit_to_viewport(
+                    w,
+                    h,
+                    (vp.x - 32.0).max(1.0),
+                    (vp.y - 62.0).max(1.0),
+                );
+            }
+            Command::ScrollCenter => self.view_mut().view.scroll_center(),
+            Command::Home => self.home_open = !self.home_open,
+            Command::ShowGrid => {
+                let view = &mut self.view_mut().view;
+                view.show_grid = !view.show_grid;
+            }
+            Command::ShowPixelGrid => {
+                let view = &mut self.view_mut().view;
+                view.show_pixel_grid = !view.show_pixel_grid;
+            }
+            Command::SnapToGrid => {
+                let view = &mut self.view_mut().view;
+                view.snap_to_grid = !view.snap_to_grid;
+            }
+            Command::GridSettings => {
+                self.grid_dialog = Some(self.view().view.grid);
+            }
+            Command::SelectionAsGrid => {
+                if let Some(bounds) = self.doc().editor.selection() {
+                    self.view_mut()
+                        .view
+                        .set_grid_from_selection(bounds.x, bounds.y, bounds.w, bounds.h);
+                } else {
+                    self.status = "Select an area first to use it as the grid.".into();
+                }
+            }
+            Command::TiledNone => {
+                self.view_mut().view.tiled = TiledAxis::None;
+                self.sync_doc_tiled_mode();
+            }
+            Command::TiledBoth => {
+                self.view_mut().view.toggle_tiled(TiledAxis::Both);
+                self.sync_doc_tiled_mode();
+            }
+            Command::TiledX => {
+                self.view_mut().view.toggle_tiled(TiledAxis::X);
+                self.sync_doc_tiled_mode();
+            }
+            Command::TiledY => {
+                self.view_mut().view.toggle_tiled(TiledAxis::Y);
+                self.sync_doc_tiled_mode();
+            }
+            Command::TogglePreview => {
+                self.preview.toggle();
+                if !self.preview.open {
+                    self.preview.playing = false;
+                    self.preview_playback = None;
+                }
+            }
+            Command::FullscreenPreview => {
+                if self.fullscreen_preview.active {
+                    self.fullscreen_preview.close();
+                } else {
+                    let view = &self.view().view;
+                    self.fullscreen_preview.open(view.zoom, view.scroll);
+                }
+            }
+            Command::DuplicateView => self.duplicate_active_view(),
+            Command::NextTab => {
+                if self.views.len() > 1 {
+                    let next = (self.active_view + 1) % self.views.len();
+                    self.activate(next);
+                }
+            }
+            Command::PrevTab => {
+                if self.views.len() > 1 {
+                    let prev = if self.active_view == 0 {
+                        self.views.len() - 1
+                    } else {
+                        self.active_view - 1
+                    };
+                    self.activate(prev);
+                }
+            }
+            Command::CloseTab => self.close_view(self.active_view),
         }
     }
 
@@ -1364,6 +1626,8 @@ impl Editor {
                     ShortcutModifiers::None => Modifiers::NONE,
                     ShortcutModifiers::Primary => Modifiers::COMMAND,
                     ShortcutModifiers::PrimaryShift => Modifiers::COMMAND.plus(Modifiers::SHIFT),
+                    ShortcutModifiers::Shift => Modifiers::SHIFT,
+                    ShortcutModifiers::AltShift => Modifiers::ALT.plus(Modifiers::SHIFT),
                 };
                 Key::from_name(shortcut.key).map(|key| (modifiers, key))
             });
@@ -1414,10 +1678,16 @@ impl Editor {
             for group in Group::ALL {
                 ui.menu_button(group.label(), |ui| {
                     for spec in COMMANDS.iter().filter(|spec| spec.group == group) {
+                        let checked = self.command_checked(spec.command);
+                        let label = if checked {
+                            format!("✓ {}", spec.label)
+                        } else {
+                            spec.label.to_owned()
+                        };
                         if ui
                             .add_enabled(
                                 self.command_available(spec.command),
-                                egui::Button::new(spec.label),
+                                egui::Button::new(label),
                             )
                             .clicked()
                         {
@@ -1439,16 +1709,49 @@ impl Editor {
             .id_salt("documents")
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for index in 0..self.documents.len() {
-                        let doc = &self.documents[index];
-                        let label = if doc.dirty() {
-                            format!("{} •", doc.name())
-                        } else {
-                            doc.name()
-                        };
-                        if ui.selectable_label(self.active == index, label).clicked() {
-                            self.activate(index);
+                    if ui.selectable_label(self.home_open, "Home").clicked() {
+                        self.home_open = !self.home_open;
+                    }
+                    ui.separator();
+                    let mut counts: HashMap<usize, usize> = HashMap::new();
+                    for view in &self.views {
+                        *counts.entry(view.doc_id).or_default() += 1;
+                    }
+                    let mut seen: HashMap<usize, usize> = HashMap::new();
+                    let mut activate_view = None;
+                    let mut close_view = None;
+                    for (index, view) in self.views.iter().enumerate() {
+                        let occ = seen.entry(view.doc_id).or_default();
+                        *occ += 1;
+                        let total = counts[&view.doc_id];
+                        let doc = &self.documents[self.doc_index(view.doc_id)].doc;
+                        let mut label = doc.name();
+                        if total > 1 {
+                            label.push_str(&format!(" ({occ})"));
                         }
+                        if doc.dirty() {
+                            label.push_str(" •");
+                        }
+                        let selected = !self.home_open && self.active_view == index;
+                        let resp = ui.selectable_label(selected, label);
+                        if resp.clicked() {
+                            activate_view = Some(index);
+                        }
+                        if resp.middle_clicked() {
+                            close_view = Some(index);
+                        }
+                        if ui.small_button("×").on_hover_text("Close tab").clicked() {
+                            close_view = Some(index);
+                        }
+                    }
+                    if ui.small_button("+").on_hover_text("New tab").clicked() {
+                        self.new_document();
+                    }
+                    if let Some(index) = activate_view {
+                        self.activate(index);
+                    }
+                    if let Some(index) = close_view {
+                        self.close_view(index);
                     }
                 });
             });
@@ -1507,8 +1810,10 @@ impl Editor {
                 self.dispatch(Command::AddLayer, None);
             }
         });
-        let doc = &mut self.documents[self.active];
-        let canvas = &mut self.canvas_cache;
+        let doc_id = self.views[self.active_view].doc_id;
+        let doc_idx = self.doc_index(doc_id);
+        let doc = &mut self.documents[doc_idx].doc;
+        let canvas = &mut self.views[self.active_view].canvas_cache;
         let mut status = None;
         egui::ScrollArea::vertical()
             .id_salt("layers")
@@ -1584,7 +1889,7 @@ impl Editor {
                 editor.end_control();
             }
             match result {
-                Ok(Some(edit)) => self.canvas_cache.record(edit),
+                Ok(Some(edit)) => self.canvas_cache_mut().record(edit),
                 Ok(None) => {}
                 Err(error) => self.status = error.to_string(),
             }
@@ -1616,8 +1921,11 @@ impl Editor {
     }
 
     fn refresh_canvas(&mut self, ctx: &egui::Context) {
-        let editor = &self.documents[self.active].editor;
-        if let Err(error) = self.canvas_cache.refresh(
+        let doc_id = self.views[self.active_view].doc_id;
+        let doc_idx = self.doc_index(doc_id);
+        let editor = &self.documents[doc_idx].doc.editor;
+        let canvas = &mut self.views[self.active_view].canvas_cache;
+        if let Err(error) = canvas.refresh(
             ctx,
             editor.sprite(),
             editor.frame(),
@@ -1629,118 +1937,374 @@ impl Editor {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
+        if self.home_open {
+            self.home_view(ui);
+            return;
+        }
         self.refresh_canvas(ui.ctx());
         let viewport_size = ui.available_size();
-        ui.horizontal(|ui| {
+        self.last_viewport_size = viewport_size;
+        ui.horizontal_wrapped(|ui| {
             let sprite = self.doc().editor.sprite();
             ui.label(
                 egui::RichText::new(format!("{} × {} px", sprite.width, sprite.height))
                     .color(MUTED),
             );
-            ui.add(
-                egui::Slider::new(&mut self.zoom, 0.25..=32.0)
-                    .logarithmic(true)
-                    .suffix("×"),
-            );
+            if ui.small_button("-").on_hover_text("Zoom out").clicked() {
+                self.dispatch(Command::ZoomOut, None);
+            }
+            {
+                let view = &mut self.view_mut().view;
+                ui.add(
+                    egui::Slider::new(&mut view.zoom, MIN_ZOOM..=MAX_ZOOM)
+                        .logarithmic(true)
+                        .suffix("×"),
+                );
+            }
+            if ui.small_button("+").on_hover_text("Zoom in").clicked() {
+                self.dispatch(Command::ZoomIn, None);
+            }
+            if ui.small_button("1:1").on_hover_text("Zoom 100%").clicked() {
+                self.dispatch(Command::Zoom100, None);
+            }
             if ui.button("Fit").clicked() {
-                let sprite = self.doc().editor.sprite();
-                self.zoom = ((viewport_size.x - 32.0) / f32::from(sprite.width))
-                    .min((viewport_size.y - 62.0) / f32::from(sprite.height))
-                    .clamp(0.25, 32.0);
+                self.dispatch(Command::ZoomFit, None);
+            }
+            if ui.button("Center").clicked() {
+                self.dispatch(Command::ScrollCenter, None);
+            }
+            ui.separator();
+            {
+                let view = &mut self.view_mut().view;
+                ui.toggle_value(&mut view.show_grid, "Grid");
+                ui.toggle_value(&mut view.show_pixel_grid, "Px");
+                ui.toggle_value(&mut view.snap_to_grid, "Snap");
+            }
+            let tiled_label = format!("Tiled: {}", self.view().view.tiled.label());
+            ui.menu_button(tiled_label, |ui| {
+                for (cmd, label) in [
+                    (Command::TiledNone, "None"),
+                    (Command::TiledBoth, "Both Axes"),
+                    (Command::TiledX, "X Axis"),
+                    (Command::TiledY, "Y Axis"),
+                ] {
+                    if ui
+                        .selectable_label(self.command_checked(cmd), label)
+                        .clicked()
+                    {
+                        self.dispatch(cmd, None);
+                        ui.close();
+                    }
+                }
+            });
+            let preview_open = self.preview.open;
+            if ui.selectable_label(preview_open, "Preview").clicked() {
+                self.dispatch(Command::TogglePreview, None);
             }
             if !self.status.is_empty() {
                 ui.label(&self.status);
             }
         });
-        let sprite = self.doc().editor.sprite();
-        let size = Vec2::new(f32::from(sprite.width), f32::from(sprite.height)) * self.zoom;
-        let (texture, previous) = self.canvas_cache.textures();
-        egui::ScrollArea::both()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let available_size = ui.available_size().max(size + Vec2::splat(32.0));
-                let (available, _) = ui.allocate_exact_size(available_size, Sense::hover());
-                let rect = Rect::from_center_size(available.center(), size);
-                let response =
-                    ui.interact(rect, ui.scope_id().with("pixels"), Sense::click_and_drag());
-                ui.painter().rect_filled(available, 4.0, CANVAS);
-                checkerboard(ui.painter(), rect, (self.zoom * 4.0).clamp(12.0, 28.0));
-                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+
+        let (sprite_w, sprite_h) = {
+            let sprite = self.doc().editor.sprite();
+            (sprite.width, sprite.height)
+        };
+        let available_size = ui.available_size().max(Vec2::splat(32.0));
+        let (viewport_rect, viewport_resp) =
+            ui.allocate_exact_size(available_size, Sense::click_and_drag());
+        let painter = ui.painter_at(viewport_rect);
+        painter.rect_filled(viewport_rect, 4.0, CANVAS);
+
+        if viewport_resp.hovered() {
+            let (scroll_delta, zoom_delta, pointer_pos) = ui.input(|input| {
+                (
+                    input.smooth_scroll_delta,
+                    input.zoom_delta(),
+                    input.pointer.hover_pos(),
+                )
+            });
+            let anchor = pointer_pos
+                .map(|pos| {
+                    [
+                        pos.x - viewport_rect.center().x,
+                        pos.y - viewport_rect.center().y,
+                    ]
+                })
+                .unwrap_or([0.0, 0.0]);
+            if (zoom_delta - 1.0).abs() > 1e-4 {
+                let next_zoom = self.view().view.zoom * zoom_delta;
+                self.view_mut().view.zoom_around(next_zoom, anchor);
+            } else if scroll_delta != Vec2::ZERO {
+                if ui.input(|input| input.modifiers.shift) {
+                    self.view_mut()
+                        .view
+                        .scroll_by(scroll_delta.y, scroll_delta.x);
+                } else {
+                    self.view_mut()
+                        .view
+                        .scroll_by(scroll_delta.x, scroll_delta.y);
+                }
+            }
+        }
+
+        let panning = ui.input(|input| {
+            input.pointer.middle_down()
+                || (input.key_down(Key::Space) && input.pointer.primary_down())
+        });
+        if panning && viewport_resp.dragged() {
+            let delta = viewport_resp.drag_delta();
+            self.view_mut().view.scroll_by(delta.x, delta.y);
+        }
+
+        let view_state = self.view().view.clone();
+        if let Some((vx, vy, vw, vh)) = view_state.visible_sprite_rect(
+            sprite_w,
+            sprite_h,
+            viewport_rect.width(),
+            viewport_rect.height(),
+        ) {
+            self.doc_mut().editor.set_view(Some(pixelee_core::Rect {
+                x: vx,
+                y: vy,
+                w: vw,
+                h: vh,
+            }));
+        }
+
+        let size = Vec2::new(f32::from(sprite_w), f32::from(sprite_h)) * view_state.zoom;
+        let center = viewport_rect.center() + Vec2::from(view_state.scroll);
+        let rect = Rect::from_center_size(center, size);
+        let (texture, previous) = self.view().canvas_cache.textures();
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let (tx_range, ty_range) = visible_tile_ranges(
+            size.x,
+            size.y,
+            [rect.min.x, rect.min.y],
+            [viewport_rect.min.x, viewport_rect.min.y],
+            [viewport_rect.max.x, viewport_rect.max.y],
+            view_state.tiled,
+        );
+        for ty in ty_range {
+            for tx in tx_range.clone() {
+                let tile_rect = rect.translate(Vec2::new(tx as f32 * size.x, ty as f32 * size.y));
+                if !tile_rect.intersects(viewport_rect) {
+                    continue;
+                }
+                checkerboard(
+                    &painter,
+                    tile_rect,
+                    (view_state.zoom * 4.0).clamp(12.0, 28.0),
+                );
                 if let Some(previous) = previous {
-                    ui.painter()
-                        .image(previous, rect, uv, Color32::from_white_alpha(70));
+                    painter.image(previous, tile_rect, uv, Color32::from_white_alpha(70));
                 }
                 if let Some(texture) = texture {
-                    ui.painter().image(texture, rect, uv, Color32::WHITE);
+                    painter.image(texture, tile_rect, uv, Color32::WHITE);
                 }
-                ui.painter().rect_stroke(
-                    rect.expand(1.0),
-                    0.0,
-                    Stroke::new(1.0, MUTED),
-                    StrokeKind::Outside,
-                );
+            }
+        }
+        painter.rect_stroke(
+            rect.expand(1.0),
+            0.0,
+            Stroke::new(1.0, MUTED),
+            StrokeKind::Outside,
+        );
 
-                let pointer = response
-                    .interact_pointer_pos()
-                    .filter(|&position| rect.contains(position));
-                let pixel = pointer.map(|position| {
-                    let offset = (position - rect.min) / self.zoom;
-                    let sprite = self.doc().editor.sprite();
-                    (
-                        (offset.x as u16).min(sprite.width - 1),
-                        (offset.y as u16).min(sprite.height - 1),
-                    )
-                });
-                let pressed = ui.input(|input| input.pointer.primary_down());
-                if let Some(pixel) = pixel
-                    && (response.is_pointer_button_down_on()
-                        || response.clicked()
-                        || self.doc().editor.in_tool_gesture())
-                {
-                    self.draw_to(pixel);
-                }
-                if !pressed {
-                    self.finish_gesture();
-                }
-                if let Some(bounds) = self.doc().editor.selection() {
-                    let selection = Rect::from_min_size(
-                        rect.min + Vec2::new(bounds.x as f32, bounds.y as f32) * self.zoom,
-                        Vec2::new(f32::from(bounds.w), f32::from(bounds.h)) * self.zoom,
-                    );
-                    ui.painter().rect_stroke(
-                        selection,
-                        0.0,
-                        Stroke::new(1.5, ACCENT),
-                        StrokeKind::Inside,
+        let visible_rect = rect.intersect(viewport_rect);
+        if visible_rect.is_positive() {
+            let vis_min_x = ((visible_rect.min.x - rect.min.x) / view_state.zoom)
+                .floor()
+                .clamp(0.0, f32::from(sprite_w)) as i32;
+            let vis_max_x = ((visible_rect.max.x - rect.min.x) / view_state.zoom)
+                .ceil()
+                .clamp(0.0, f32::from(sprite_w)) as i32;
+            let vis_min_y = ((visible_rect.min.y - rect.min.y) / view_state.zoom)
+                .floor()
+                .clamp(0.0, f32::from(sprite_h)) as i32;
+            let vis_max_y = ((visible_rect.max.y - rect.min.y) / view_state.zoom)
+                .ceil()
+                .clamp(0.0, f32::from(sprite_h)) as i32;
+
+            if view_state.show_pixel_grid && view_state.zoom >= PIXEL_GRID_MIN_ZOOM {
+                let px_stroke =
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 26));
+                for gx in grid_line_coords(0, 1, vis_min_x + 1, vis_max_x - 1) {
+                    let sx = rect.min.x + gx as f32 * view_state.zoom;
+                    painter.line_segment(
+                        [
+                            Pos2::new(sx, visible_rect.min.y),
+                            Pos2::new(sx, visible_rect.max.y),
+                        ],
+                        px_stroke,
                     );
                 }
-                if let Some(pixel) = pixel
-                    && self.zoom >= 4.0
-                {
-                    let start =
-                        rect.min + Vec2::new(f32::from(pixel.0), f32::from(pixel.1)) * self.zoom;
-                    ui.painter().rect_stroke(
-                        Rect::from_min_size(start, Vec2::splat(self.zoom)),
-                        0.0,
-                        Stroke::new(1.0, ACCENT),
-                        StrokeKind::Inside,
+                for gy in grid_line_coords(0, 1, vis_min_y + 1, vis_max_y - 1) {
+                    let sy = rect.min.y + gy as f32 * view_state.zoom;
+                    painter.line_segment(
+                        [
+                            Pos2::new(visible_rect.min.x, sy),
+                            Pos2::new(visible_rect.max.x, sy),
+                        ],
+                        px_stroke,
                     );
                 }
-            });
-        if self
-            .canvas_cache
-            .needs_repaint(self.doc().editor.session().revision())
+            }
+
+            if view_state.show_grid {
+                let grid_stroke =
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(110, 190, 255, 110));
+                for gx in grid_line_coords(
+                    view_state.grid.x,
+                    view_state.grid.width,
+                    vis_min_x,
+                    vis_max_x,
+                ) {
+                    let sx = rect.min.x + gx as f32 * view_state.zoom;
+                    painter.line_segment(
+                        [
+                            Pos2::new(sx, visible_rect.min.y),
+                            Pos2::new(sx, visible_rect.max.y),
+                        ],
+                        grid_stroke,
+                    );
+                }
+                for gy in grid_line_coords(
+                    view_state.grid.y,
+                    view_state.grid.height,
+                    vis_min_y,
+                    vis_max_y,
+                ) {
+                    let sy = rect.min.y + gy as f32 * view_state.zoom;
+                    painter.line_segment(
+                        [
+                            Pos2::new(visible_rect.min.x, sy),
+                            Pos2::new(visible_rect.max.x, sy),
+                        ],
+                        grid_stroke,
+                    );
+                }
+            }
+        }
+
+        let pointer = if panning {
+            None
+        } else {
+            viewport_resp
+                .interact_pointer_pos()
+                .or_else(|| ui.input(|input| input.pointer.hover_pos()))
+                .filter(|&position| {
+                    viewport_rect.contains(position)
+                        && (view_state.tiled != TiledAxis::None || rect.contains(position))
+                })
+        };
+        let pixel = pointer.map(|position| {
+            let offset = (position - rect.min) / view_state.zoom;
+            let raw_x = offset.x.floor() as i32;
+            let raw_y = offset.y.floor() as i32;
+            let mapped_x = if view_state.tiled.has_x() {
+                raw_x.rem_euclid(i32::from(sprite_w))
+            } else {
+                raw_x.clamp(0, i32::from(sprite_w - 1))
+            };
+            let mapped_y = if view_state.tiled.has_y() {
+                raw_y.rem_euclid(i32::from(sprite_h))
+            } else {
+                raw_y.clamp(0, i32::from(sprite_h - 1))
+            };
+            let (sx, sy) = if view_state.snap_to_grid {
+                let (gx, gy) = view_state.grid.snap_point(mapped_x, mapped_y);
+                (
+                    gx.clamp(0, i32::from(sprite_w - 1)),
+                    gy.clamp(0, i32::from(sprite_h - 1)),
+                )
+            } else {
+                (mapped_x, mapped_y)
+            };
+            (sx as u16, sy as u16)
+        });
+        let pressed = ui.input(|input| input.pointer.primary_down());
+        if !panning
+            && let Some(pixel) = pixel
+            && (viewport_resp.is_pointer_button_down_on()
+                || viewport_resp.clicked()
+                || self.doc().editor.in_tool_gesture())
         {
+            self.draw_to(pixel);
+        }
+        if !pressed || panning {
+            self.finish_gesture();
+        }
+        if let Some(bounds) = self.doc().editor.selection() {
+            let selection = Rect::from_min_size(
+                rect.min + Vec2::new(bounds.x as f32, bounds.y as f32) * view_state.zoom,
+                Vec2::new(f32::from(bounds.w), f32::from(bounds.h)) * view_state.zoom,
+            );
+            painter.rect_stroke(selection, 0.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+        }
+        if let Some(pixel) = pixel
+            && view_state.zoom >= PIXEL_GRID_MIN_ZOOM
+        {
+            let start =
+                rect.min + Vec2::new(f32::from(pixel.0), f32::from(pixel.1)) * view_state.zoom;
+            painter.rect_stroke(
+                Rect::from_min_size(start, Vec2::splat(view_state.zoom)),
+                0.0,
+                Stroke::new(1.0, ACCENT),
+                StrokeKind::Inside,
+            );
+        }
+
+        draw_scroll_indicators(&painter, viewport_rect, rect);
+
+        let rev = self.doc().editor.session().revision();
+        if self.view().canvas_cache.needs_repaint(rev) {
             ui.ctx().request_repaint();
         }
+    }
+
+    fn home_view(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(28.0);
+            ui.heading(egui::RichText::new(NAME).size(26.0).color(ACCENT));
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("Create a new sprite or resume an open view.").color(MUTED),
+            );
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                if ui.button("New sprite").clicked() {
+                    self.new_document();
+                }
+                if ui.button("Return to editor").clicked() {
+                    self.home_open = false;
+                }
+            });
+            ui.add_space(20.0);
+            ui.heading("Open tabs");
+            ui.add_space(6.0);
+            let mut target = None;
+            for (index, view) in self.views.iter().enumerate() {
+                let doc = &self.documents[self.doc_index(view.doc_id)].doc;
+                let suffix = if doc.dirty() { " •" } else { "" };
+                if ui.button(format!("{}{}", doc.name(), suffix)).clicked() {
+                    target = Some(index);
+                }
+            }
+            if let Some(index) = target {
+                self.activate(index);
+            }
+        });
     }
 
     fn draw_to(&mut self, pixel: Point) {
         self.playback = None;
         let color = self.color;
+        let doc_id = self.views[self.active_view].doc_id;
+        let doc_idx = self.doc_index(doc_id);
         let tool = self.tools[self.tool].as_mut();
-        let editor = &mut self.documents[self.active].editor;
-        let rendered = self
+        let editor = &mut self.documents[doc_idx].doc.editor;
+        let rendered = self.views[self.active_view]
             .canvas_cache
             .rendered(editor.frame(), editor.session().revision());
         let result = editor.drag_with_render(tool, pixel, color, rendered);
@@ -1750,8 +2314,10 @@ impl Editor {
     /// Ends the tool gesture and any control gesture as undo steps.
     fn finish_gesture(&mut self) {
         let color = self.color;
+        let doc_id = self.views[self.active_view].doc_id;
+        let doc_idx = self.doc_index(doc_id);
         let tool = self.tools[self.tool].as_mut();
-        let editor = &mut self.documents[self.active].editor;
+        let editor = &mut self.documents[doc_idx].doc.editor;
         let result = editor.release(tool, color);
         editor.finish();
         self.show(result);
@@ -1761,7 +2327,7 @@ impl Editor {
         match result {
             Ok(feedback) => {
                 for edit in feedback.edits {
-                    self.canvas_cache.record(edit);
+                    self.canvas_cache_mut().record(edit);
                 }
                 if let Some(color) = feedback.picked {
                     self.color = color;
@@ -1771,16 +2337,277 @@ impl Editor {
         }
     }
 
+    fn advance_preview(&mut self, ctx: &egui::Context) {
+        if self.preview.open && self.preview.playing && self.playback.is_none() {
+            let now = Instant::now();
+            let default_delay = frame_delay(self.doc());
+            let due = self
+                .preview_playback
+                .get_or_insert_with(|| now + default_delay);
+            if now >= *due {
+                let editor = &mut self.doc_mut().editor;
+                let next = (usize::from(editor.frame()) + 1) % editor.sprite().frames().len();
+                editor.set_frame(next as u16);
+                self.preview_playback = Some(now + frame_delay(self.doc()));
+            }
+            if let Some(next) = self.preview_playback {
+                ctx.request_repaint_after(next.saturating_duration_since(now));
+            }
+        }
+    }
+
+    fn preview_window(&mut self, ctx: &egui::Context) {
+        if !self.preview.open || self.fullscreen_preview.active || self.home_open {
+            return;
+        }
+        self.refresh_canvas(ctx);
+        let mut open = self.preview.open;
+        let (sprite_w, sprite_h) = {
+            let sprite = self.doc().editor.sprite();
+            (sprite.width, sprite.height)
+        };
+        let texture = self.view().canvas_cache.textures().0;
+        let tiled = self.view().view.tiled;
+        let preview = &mut self.preview;
+        egui::Window::new("Preview")
+            .open(&mut open)
+            .collapsible(true)
+            .resizable(true)
+            .default_size([240.0, 200.0])
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let play_label = if preview.playing { "Pause" } else { "Play" };
+                    if ui.small_button(play_label).clicked() {
+                        preview.playing = !preview.playing;
+                    }
+                    if ui.small_button("Center").clicked() {
+                        preview.center();
+                    }
+                    if ui.small_button("-").clicked() {
+                        preview.zoom_out();
+                    }
+                    if ui.small_button("1:1").clicked() {
+                        preview.zoom = 1.0;
+                    }
+                    if ui.small_button("+").clicked() {
+                        preview.zoom_in();
+                    }
+                    ui.label(format!("{:.0}%", preview.zoom * 100.0));
+                });
+                let area_size = ui.available_size().max(Vec2::splat(64.0));
+                let (rect, resp) = ui.allocate_exact_size(area_size, Sense::click_and_drag());
+                if resp.dragged() {
+                    let d = resp.drag_delta();
+                    preview.centered = false;
+                    preview.scroll[0] += d.x;
+                    preview.scroll[1] += d.y;
+                }
+                let painter = ui.painter_at(rect);
+                painter.rect_filled(rect, 2.0, CANVAS);
+                let size = Vec2::new(f32::from(sprite_w), f32::from(sprite_h)) * preview.zoom;
+                let center = if preview.centered {
+                    rect.center()
+                } else {
+                    rect.center() + Vec2::from(preview.scroll)
+                };
+                let sprite_rect = Rect::from_center_size(center, size);
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                let (tx_range, ty_range) = visible_tile_ranges(
+                    size.x,
+                    size.y,
+                    [sprite_rect.min.x, sprite_rect.min.y],
+                    [rect.min.x, rect.min.y],
+                    [rect.max.x, rect.max.y],
+                    tiled,
+                );
+                for ty in ty_range {
+                    for tx in tx_range.clone() {
+                        let tile = sprite_rect
+                            .translate(Vec2::new(tx as f32 * size.x, ty as f32 * size.y));
+                        if !tile.intersects(rect) {
+                            continue;
+                        }
+                        checkerboard(&painter, tile, (preview.zoom * 4.0).clamp(8.0, 20.0));
+                        if let Some(texture) = texture {
+                            painter.image(texture, tile, uv, Color32::WHITE);
+                        }
+                    }
+                }
+            });
+        self.preview.open = open;
+        if !open {
+            self.preview.playing = false;
+            self.preview_playback = None;
+        }
+    }
+
+    fn fullscreen_preview_overlay(&mut self, ctx: &egui::Context) {
+        if !self.fullscreen_preview.active {
+            return;
+        }
+        self.refresh_canvas(ctx);
+        if ctx.input_mut(|input| {
+            input.consume_key(Modifiers::NONE, Key::Escape)
+                || input.consume_key(Modifiers::NONE, Key::F8)
+        }) {
+            self.fullscreen_preview.close();
+            return;
+        }
+        let palette_len = {
+            let doc = self.doc();
+            doc.editor.sprite().palette(doc.editor.frame()).len()
+        };
+        if ctx.input_mut(|input| {
+            input.consume_key(Modifiers::NONE, Key::Plus)
+                || input.consume_key(Modifiers::NONE, Key::Equals)
+        }) {
+            self.fullscreen_preview.next_bg(palette_len);
+        }
+        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Minus)) {
+            self.fullscreen_preview.prev_bg();
+        }
+        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowRight)) {
+            let editor = &mut self.doc_mut().editor;
+            let next = (usize::from(editor.frame()) + 1) % editor.sprite().frames().len();
+            editor.set_frame(next as u16);
+        }
+        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
+            let editor = &mut self.doc_mut().editor;
+            let len = editor.sprite().frames().len();
+            let prev = (usize::from(editor.frame()) + len - 1) % len;
+            editor.set_frame(prev as u16);
+        }
+
+        let (sprite_w, sprite_h, bg_color) = {
+            let doc = self.doc();
+            let sprite = doc.editor.sprite();
+            let bg = self
+                .fullscreen_preview
+                .bg_index
+                .and_then(|idx| sprite.palette(doc.editor.frame()).get(idx))
+                .map(|entry| to_color(entry.color));
+            (sprite.width, sprite.height, bg)
+        };
+        let texture = self.view().canvas_cache.textures().0;
+        let tiled = self.view().view.tiled;
+        let screen = ctx.content_rect();
+        egui::Area::new(egui::Id::NULL.with("fullscreen_preview"))
+            .fixed_pos(screen.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
+                if resp.dragged() {
+                    let delta = resp.drag_delta();
+                    self.fullscreen_preview.scroll[0] += delta.x;
+                    self.fullscreen_preview.scroll[1] += delta.y;
+                } else if resp.clicked() {
+                    self.fullscreen_preview.close();
+                }
+                let painter = ui.painter_at(rect);
+                if let Some(bg) = bg_color {
+                    painter.rect_filled(rect, 0.0, bg);
+                } else {
+                    checkerboard(
+                        &painter,
+                        rect,
+                        (self.fullscreen_preview.zoom * 4.0).clamp(12.0, 28.0),
+                    );
+                }
+                let size = Vec2::new(f32::from(sprite_w), f32::from(sprite_h))
+                    * self.fullscreen_preview.zoom;
+                let center = rect.center() + Vec2::from(self.fullscreen_preview.scroll);
+                let sprite_rect = Rect::from_center_size(center, size);
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                let (tx_range, ty_range) = visible_tile_ranges(
+                    size.x,
+                    size.y,
+                    [sprite_rect.min.x, sprite_rect.min.y],
+                    [rect.min.x, rect.min.y],
+                    [rect.max.x, rect.max.y],
+                    tiled,
+                );
+                for ty in ty_range {
+                    for tx in tx_range.clone() {
+                        let tile = sprite_rect
+                            .translate(Vec2::new(tx as f32 * size.x, ty as f32 * size.y));
+                        if tile.intersects(rect)
+                            && let Some(texture) = texture
+                        {
+                            painter.image(texture, tile, uv, Color32::WHITE);
+                        }
+                    }
+                }
+            });
+    }
+
+    fn grid_settings_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut grid) = self.grid_dialog else {
+            return;
+        };
+        let mut keep_open = true;
+        let mut apply = false;
+        egui::Window::new("Grid settings")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("X:");
+                    ui.add(egui::DragValue::new(&mut grid.x));
+                    ui.label("Y:");
+                    ui.add(egui::DragValue::new(&mut grid.y));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Width:");
+                    ui.add(egui::DragValue::new(&mut grid.width).range(1..=4096));
+                    ui.label("Height:");
+                    ui.add(egui::DragValue::new(&mut grid.height).range(1..=4096));
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Apply").clicked() {
+                        apply = true;
+                        keep_open = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        keep_open = false;
+                    }
+                });
+            });
+        if apply {
+            self.view_mut()
+                .view
+                .set_grid(grid.x, grid.y, grid.width, grid.height);
+        }
+        self.grid_dialog = if keep_open { Some(grid) } else { None };
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, window: Option<&Window>) {
         let ctx = ui.ctx().clone();
         if std::mem::take(&mut self.close_requested) {
-            if !self.close_approved && self.documents.iter().any(Document::dirty) {
+            if !self.close_approved && self.documents.iter().any(|entry| entry.doc.dirty()) {
                 self.confirm_close = true;
             } else {
                 self.should_close = true;
             }
         }
-        if self.confirm_close {
+        if let Some(view_index) = self.pending_close_view {
+            egui::Window::new("Close unsaved tab")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(&ctx, |ui| {
+                    ui.label("Closing this tab will discard unsaved edits.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Keep editing").clicked() {
+                            self.pending_close_view = None;
+                        }
+                        if ui.button("Discard and close").clicked() {
+                            self.pending_close_view = None;
+                            self.force_close_view(view_index);
+                        }
+                    });
+                });
+        } else if self.confirm_close {
             egui::Window::new("Unsaved changes")
                 .collapsible(false)
                 .resizable(false)
@@ -1797,9 +2624,10 @@ impl Editor {
                         }
                     });
                 });
-        } else {
+        } else if !self.fullscreen_preview.active {
             self.shortcuts(&ctx, window);
             self.advance(&ctx);
+            self.advance_preview(&ctx);
             for file in ctx.input(|input| input.raw.dropped_files.clone()) {
                 self.open(file.path().to_path_buf());
             }
@@ -1814,16 +2642,44 @@ impl Editor {
             .resizable(true)
             .show(ui, |ui| self.timeline(ui));
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
+        self.grid_settings_dialog(&ctx);
+        self.preview_window(&ctx);
+        self.fullscreen_preview_overlay(&ctx);
     }
 }
 
 impl Drop for Editor {
     fn drop(&mut self) {
         if let Some(profile) = &self.profile
-            && let Err(error) = profile.save_view(self.zoom, self.onion)
+            && let Err(error) = profile.save_view(
+                self.views
+                    .get(self.active_view)
+                    .map_or(8.0, |tab| tab.view.zoom),
+                self.onion,
+            )
         {
             eprintln!("pixelee-studio: could not save the editor view: {error}");
         }
+    }
+}
+
+fn draw_scroll_indicators(painter: &egui::Painter, viewport: Rect, content: Rect) {
+    let color = Color32::from_rgba_unmultiplied(156, 175, 168, 120);
+    if content.width() > viewport.width() {
+        let ratio = (viewport.width() / content.width()).clamp(0.05, 1.0);
+        let thumb_w = (viewport.width() - 12.0) * ratio;
+        let offset = ((viewport.min.x - content.min.x) / content.width()).clamp(0.0, 1.0 - ratio);
+        let x = viewport.min.x + 6.0 + offset * (viewport.width() - 12.0);
+        let bar = Rect::from_min_size(Pos2::new(x, viewport.max.y - 6.0), Vec2::new(thumb_w, 4.0));
+        painter.rect_filled(bar, 2.0, color);
+    }
+    if content.height() > viewport.height() {
+        let ratio = (viewport.height() / content.height()).clamp(0.05, 1.0);
+        let thumb_h = (viewport.height() - 12.0) * ratio;
+        let offset = ((viewport.min.y - content.min.y) / content.height()).clamp(0.0, 1.0 - ratio);
+        let y = viewport.min.y + 6.0 + offset * (viewport.height() - 12.0);
+        let bar = Rect::from_min_size(Pos2::new(viewport.max.x - 6.0, y), Vec2::new(4.0, thumb_h));
+        painter.rect_filled(bar, 2.0, color);
     }
 }
 
@@ -2091,5 +2947,126 @@ mod tests {
             *slot.lock().unwrap(),
             Some(base + Duration::from_millis(40))
         );
+    }
+
+    #[test]
+    fn view_commands_duplicate_tabs_grids_tiled_and_previews() {
+        let mut editor = Editor::new(Vec::new(), None, None);
+        editor.last_viewport_size = Vec2::new(640.0, 480.0);
+
+        // Zoom ladder, fit, and scroll center.
+        editor.dispatch(Command::Zoom100, None);
+        assert_eq!(editor.view().view.zoom, 1.0);
+        editor.dispatch(Command::ZoomIn, None);
+        assert_eq!(editor.view().view.zoom, 2.0);
+        editor.dispatch(Command::ZoomOut, None);
+        assert_eq!(editor.view().view.zoom, 1.0);
+        editor.view_mut().view.scroll_by(24.0, -18.0);
+        assert_eq!(editor.view().view.scroll, [24.0, -18.0]);
+        editor.dispatch(Command::ScrollCenter, None);
+        assert_eq!(editor.view().view.scroll, [0.0, 0.0]);
+        editor.dispatch(Command::ZoomFit, None);
+        assert!(editor.view().view.zoom > 1.0);
+
+        // Grids and selection-as-grid.
+        assert!(!editor.command_available(Command::SelectionAsGrid));
+        editor
+            .doc_mut()
+            .editor
+            .set_selection(Some(pixelee_core::Rect {
+                x: 2,
+                y: 3,
+                w: 8,
+                h: 6,
+            }));
+        assert!(editor.command_available(Command::SelectionAsGrid));
+        editor.dispatch(Command::SelectionAsGrid, None);
+        assert!(editor.view().view.show_grid);
+        assert_eq!(editor.view().view.grid, GridSettings::new(2, 3, 8, 6));
+        editor.dispatch(Command::ShowPixelGrid, None);
+        assert!(editor.view().view.show_pixel_grid);
+        editor.dispatch(Command::SnapToGrid, None);
+        assert!(editor.view().view.snap_to_grid);
+
+        // Tiled view syncs with Document::tiled_mode and toggles off on repeat.
+        editor.dispatch(Command::TiledBoth, None);
+        assert_eq!(editor.view().view.tiled, TiledAxis::Both);
+        assert_eq!(
+            editor.doc().editor.tiled_mode(),
+            TiledMode { x: true, y: true }
+        );
+        editor.dispatch(Command::TiledBoth, None);
+        assert_eq!(editor.view().view.tiled, TiledAxis::None);
+        assert_eq!(
+            editor.doc().editor.tiled_mode(),
+            TiledMode { x: false, y: false }
+        );
+        editor.dispatch(Command::TiledX, None);
+        assert_eq!(
+            editor.doc().editor.tiled_mode(),
+            TiledMode { x: true, y: false }
+        );
+
+        // Duplicate view shares the same document with independent view state.
+        editor.dispatch(Command::DuplicateView, None);
+        assert_eq!(editor.documents.len(), 1);
+        assert_eq!(editor.views.len(), 2);
+        assert_eq!(editor.active_view, 1);
+        editor.view_mut().view.set_zoom(4.0);
+        editor.view_mut().view.tiled = TiledAxis::None;
+        editor.sync_doc_tiled_mode();
+
+        // Next/Prev tab cycling & paint visibility across duplicated views.
+        editor.dispatch(Command::PrevTab, None);
+        assert_eq!(editor.active_view, 0);
+        assert_eq!(editor.view().view.tiled, TiledAxis::X);
+        editor.draw_to((3, 4));
+        editor.finish_gesture();
+        assert!(editor.doc().dirty());
+        let rev = editor.doc().editor.session().revision();
+        assert!(editor.views[1].canvas_cache.needs_repaint(rev));
+
+        // Closing one duplicate view of a dirty document does NOT prompt; closing the last DOES.
+        editor.dispatch(Command::NextTab, None);
+        assert_eq!(editor.active_view, 1);
+        editor.dispatch(Command::CloseTab, None);
+        assert_eq!(editor.views.len(), 1);
+        assert!(editor.pending_close_view.is_none());
+
+        editor.dispatch(Command::CloseTab, None);
+        assert_eq!(editor.pending_close_view, Some(0));
+        editor.pending_close_view = None;
+
+        // Home, Preview window, Grid settings, and Fullscreen preview render cleanly in egui.
+        let ctx = egui::Context::default();
+        assert!(load_fonts(&ctx).is_none());
+        let raw = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
+            ..Default::default()
+        };
+
+        editor.dispatch(Command::TogglePreview, None);
+        assert!(editor.preview.open);
+        editor.dispatch(Command::GridSettings, None);
+        assert!(editor.grid_dialog.is_some());
+        let mut out = ctx.run_ui(raw(), |ui| editor.ui(ui, None));
+        assert!(!out.shapes.is_empty());
+        out.textures_delta.clear();
+
+        editor.dispatch(Command::Home, None);
+        assert!(editor.home_open);
+        let mut out = ctx.run_ui(raw(), |ui| editor.ui(ui, None));
+        assert!(!out.shapes.is_empty());
+        out.textures_delta.clear();
+        editor.dispatch(Command::Home, None);
+        assert!(!editor.home_open);
+
+        editor.dispatch(Command::FullscreenPreview, None);
+        assert!(editor.fullscreen_preview.active);
+        let mut out = ctx.run_ui(raw(), |ui| editor.ui(ui, None));
+        assert!(!out.shapes.is_empty());
+        out.textures_delta.clear();
+        editor.dispatch(Command::FullscreenPreview, None);
+        assert!(!editor.fullscreen_preview.active);
     }
 }

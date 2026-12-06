@@ -75,7 +75,10 @@ impl Profile {
             dimensions: (read_dimension("width"), read_dimension("height")),
             zoom: settings["zoom"]
                 .as_f64()
-                .filter(|value| (0.25..=32.0).contains(value))
+                .filter(|value| {
+                    (f64::from(crate::view::MIN_ZOOM)..=f64::from(crate::view::MAX_ZOOM))
+                        .contains(value)
+                })
                 .unwrap_or(8.0) as f32,
             onion: settings["onion"].as_bool().unwrap_or(false),
         }))

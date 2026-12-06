@@ -9,6 +9,7 @@ pub mod command;
 mod desktop;
 #[cfg(feature = "desktop")]
 mod profile;
+pub mod view;
 
 #[cfg(feature = "desktop")]
 pub use desktop::{ScriptRunner, run};
