@@ -79,7 +79,7 @@ fn luma([r, g, b, _]: Rgba) -> u8 {
     ((u32::from(r) * 2126 + u32::from(g) * 7152 + u32::from(b) * 722 + 5000) / 10000) as u8
 }
 
-fn convert(
+pub(crate) fn convert(
     image: &Image,
     source: IndexedPalette,
     depth: Depth,

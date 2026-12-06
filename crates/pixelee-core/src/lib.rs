@@ -11,6 +11,7 @@ mod image;
 pub mod ink;
 pub mod mask;
 mod model;
+pub mod quantize;
 mod render;
 pub mod rotate;
 mod tile;
