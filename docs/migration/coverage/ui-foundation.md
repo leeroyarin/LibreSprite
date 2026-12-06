@@ -13,3 +13,5 @@
 U01 provides the shared frontend foundation. [U10](../tasks/U10.md) and [U11](../tasks/U11.md) cover browser and Android entry points. [U12](../tasks/U12.md) covers interactive platform acceptance.
 
 Windows x86_64 with Rust 1.95.0, verification export of 84a0bc0b5 with the exact U01 sources. All 367 all-feature workspace tests passed with one existing ignored Pixly child harness. The studio LibreSprite 1.3 fixture verifier passed and reported the two known A01 palette differences. Formatting, UI and studio all-target Clippy, the shared command test without native features, browser WebAssembly compilation for UI and studio, and the eight desktop dependency audits passed. The Windows editor workflow ran in the automated egui harness.
+
+On committed 348e86429, scoped formatting, all 35 UI and studio tests, and browser WebAssembly compilation passed again with the integrated editor work.
