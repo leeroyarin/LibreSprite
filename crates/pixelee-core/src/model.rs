@@ -31,6 +31,9 @@ pub enum BlendMode {
     Saturation,
     Color,
     Luminosity,
+    Addition,
+    Subtract,
+    Divide,
 }
 
 impl BlendMode {
@@ -52,6 +55,9 @@ impl BlendMode {
             Self::Saturation => "hsl_saturation",
             Self::Color => "hsl_color",
             Self::Luminosity => "hsl_luminosity",
+            Self::Addition => "addition",
+            Self::Subtract => "subtract",
+            Self::Divide => "divide",
         }
     }
 }

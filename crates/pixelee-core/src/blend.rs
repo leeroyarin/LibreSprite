@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Blend formulas follow the Aseprite document library (MIT), copyright 2001-2015 David Capello.
+// Addition, Subtract and Divide use the standard formulas, written without upstream source.
 
 use crate::{BlendMode, Rgba};
 use BlendMode::*;
@@ -80,6 +81,12 @@ fn component(d: i32, s: i32, mode: BlendMode) -> i32 {
         }
         Difference => (d - s).abs(),
         Exclusion => d + s - 2 * multiply(d, s),
+        Addition => (d + s).min(255),
+        Subtract => (d - s).max(0),
+        // Black stays black, and dividing by black or a darker top saturates to white.
+        Divide if d == 0 => 0,
+        Divide if d >= s => 255,
+        Divide => (d * 255 + s / 2) / s,
         _ => s,
     }
 }
