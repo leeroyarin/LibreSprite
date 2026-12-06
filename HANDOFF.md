@@ -1,5 +1,7 @@
 # Pixelee Studio Rust migration handoff
 
+[A3 successor handoff](docs/migration/carryover/A3-project-handoff.md) records the last verified work, outstanding dependencies, and where to resume.
+
 This handoff records the Rust migration on the `work` branch through F11 Pixly save recovery. The Rust CLI and desktop development build are usable today. The overall migration is **partial**. The C++ application remains the compatibility reference, and the shipping browser and Android builds still use the legacy pipeline.
 
 All Rust work follows [RULES.md](RULES.md). The [architecture review](#architecture-review) lists where the current code breaks those rules and the order in which to fix it.
