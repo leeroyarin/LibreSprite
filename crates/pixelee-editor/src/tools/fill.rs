@@ -2,7 +2,7 @@
 
 use super::brush::{Area, paint, symmetric};
 use super::ink::{InkOptions, ink_options};
-use crate::{Command, InkSource, Position, Tool, ToolContext};
+use crate::{Command, InkSource, Position, Tool, ToolContext, ToolGroup, ToolInk, ToolSettings};
 use pixelee_core::floodfill::{flood_fill, pixels_match};
 use pixelee_core::{Depth, Image, Mask, Sprite};
 
@@ -155,6 +155,18 @@ pub(crate) fn flood(
 }
 
 impl Tool for PaintBucket {
+    fn group(&self) -> ToolGroup {
+        ToolGroup::Paint
+    }
+
+    fn settings(&mut self) -> ToolSettings<'_> {
+        ToolSettings {
+            ink: Some(ToolInk::Paint(&mut self.ink)),
+            tolerance: Some(&mut self.tolerance),
+            ..ToolSettings::default()
+        }
+    }
+
     fn id(&self) -> &'static str {
         "paint_bucket"
     }

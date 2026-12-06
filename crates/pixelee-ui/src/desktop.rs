@@ -7,7 +7,7 @@ use crate::view::{
     FullscreenPreviewState, GridSettings, MAX_ZOOM, MIN_ZOOM, PIXEL_GRID_MIN_ZOOM, PreviewState,
     TiledAxis, ViewState, grid_line_coords, visible_tile_ranges,
 };
-use crate::{APP_ID, NAME, Result};
+use crate::{APP_ID, NAME, Result, toolbox};
 use canvas::Canvas;
 use egui::{
     Align2, Color32, DroppedFile, FontData, FontDefinitions, FontFamily, Key, Modifiers, Pos2,
@@ -17,7 +17,7 @@ use pixelee_codecs::{
     Format, FormatId, Project, encode_frame_bytes, extension, format_by_id, read_extensions,
 };
 use pixelee_core::{Depth, Image, Rgba, Sprite, TiledMode};
-use pixelee_editor::{Feedback, Point, Tool};
+use pixelee_editor::{Feedback, Point, Tool, tools::Symmetry};
 use sdl3::VideoSubsystem;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::{Keycode, Mod, Scancode};
@@ -977,10 +977,14 @@ struct Document {
 
 impl Document {
     fn new(project: Project, path: Option<PathBuf>) -> Self {
-        Self {
-            path,
-            editor: pixelee_editor::Document::new(project),
-        }
+        let (width, height) = (project.sprite.width, project.sprite.height);
+        let mut editor = pixelee_editor::Document::new(project);
+        editor.set_symmetry(Symmetry {
+            x: i32::from(width) / 2,
+            y: i32::from(height) / 2,
+            ..Symmetry::default()
+        });
+        Self { path, editor }
     }
 
     fn dirty(&self) -> bool {
@@ -1759,12 +1763,10 @@ impl Editor {
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
         ui.heading("Tools");
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            for (index, tool) in self.tools.iter().enumerate() {
-                ui.selectable_value(&mut self.tool, index, tool.label());
-            }
-        });
+        if let Some(selected) = toolbox::select(ui, &self.tools, self.tool) {
+            self.finish_gesture();
+            self.tool = selected;
+        }
         ui.add_space(13.0);
         ui.horizontal(|ui| {
             ui.heading("Palette");
@@ -2633,6 +2635,16 @@ impl Editor {
             }
         }
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, window));
+        if !self.home_open && !self.fullscreen_preview.active {
+            egui::Panel::top("tool_context").show(ui, |ui| {
+                let doc = self.doc_index(self.views[self.active_view].doc_id);
+                toolbox::context(
+                    ui,
+                    self.tools[self.tool].as_mut(),
+                    &mut self.documents[doc].doc.editor,
+                );
+            });
+        }
         egui::Panel::right("inspector")
             .default_size(235.0)
             .resizable(true)

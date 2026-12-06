@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+use egui::{ComboBox, DragValue, Ui};
+use pixelee_core::{Brush, BrushType, FreehandAlgorithm, InkType, brush::MAX_SIZE};
+use pixelee_editor::tools::Rotation;
+use pixelee_editor::{Document, Tool, ToolGroup, ToolInk};
+
+const GROUPS: [(ToolGroup, &str); 5] = [
+    (ToolGroup::Paint, "Paint"),
+    (ToolGroup::Shape, "Shapes"),
+    (ToolGroup::Selection, "Selection"),
+    (ToolGroup::Effect, "Effects"),
+    (ToolGroup::Utility, "Utilities"),
+];
+
+pub(crate) fn select(ui: &mut Ui, tools: &[Box<dyn Tool>], current: usize) -> Option<usize> {
+    let mut selected = current;
+    for (group, label) in GROUPS {
+        if !tools.iter().any(|tool| tool.group() == group) {
+            continue;
+        }
+        ui.label(label);
+        ui.horizontal_wrapped(|ui| {
+            for (index, tool) in tools
+                .iter()
+                .enumerate()
+                .filter(|(_, tool)| tool.group() == group)
+            {
+                ui.selectable_value(&mut selected, index, tool.label());
+            }
+        });
+    }
+    (selected != current).then_some(selected)
+}
+
+pub(crate) fn context(ui: &mut Ui, tool: &mut dyn Tool, doc: &mut Document) {
+    ui.add_enabled_ui(!doc.in_tool_gesture(), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(tool.label());
+            let settings = tool.settings();
+            if let Some(brush) = settings.brush {
+                brush_controls(ui, brush);
+            }
+            if let Some(algorithm) = settings.freehand {
+                choice(
+                    ui,
+                    "Freehand",
+                    algorithm,
+                    &[
+                        (FreehandAlgorithm::Regular, "Regular"),
+                        (FreehandAlgorithm::PixelPerfect, "Pixel-perfect"),
+                        (FreehandAlgorithm::Dots, "Dots"),
+                    ],
+                );
+            }
+            let paints = settings.ink.is_some();
+            match settings.ink {
+                Some(ToolInk::Paint(options)) => {
+                    choice(
+                        ui,
+                        "Ink",
+                        &mut options.ink,
+                        &[
+                            (InkType::Simple, "Simple"),
+                            (InkType::AlphaCompositing, "Alpha compositing"),
+                            (InkType::CopyColor, "Copy color"),
+                            (InkType::LockAlpha, "Lock alpha"),
+                            (InkType::Shading, "Shading"),
+                        ],
+                    );
+                    if options.ink.has_opacity() {
+                        opacity(ui, &mut options.opacity);
+                    }
+                }
+                Some(ToolInk::Effect(value)) => opacity(ui, value),
+                None => {}
+            }
+            if let Some(tolerance) = settings.tolerance {
+                ui.label("Tolerance");
+                ui.add(DragValue::new(tolerance).range(0..=255));
+            }
+            if paints {
+                symmetry_controls(ui, doc);
+            }
+        });
+    });
+}
+
+fn brush_controls(ui: &mut Ui, brush: &mut Brush) {
+    let (mut kind, mut size, mut angle) = (brush.kind(), brush.size(), brush.angle());
+    choice(
+        ui,
+        "Brush shape",
+        &mut kind,
+        &[
+            (BrushType::Circle, "Circle"),
+            (BrushType::Square, "Square"),
+            (BrushType::Line, "Line"),
+        ],
+    );
+    ui.label("Size");
+    ui.add(DragValue::new(&mut size).range(1..=MAX_SIZE).suffix(" px"));
+    if size > 1 && matches!(kind, BrushType::Square | BrushType::Line) {
+        ui.label("Angle");
+        ui.add(DragValue::new(&mut angle).range(0..=360).suffix("°"));
+    }
+    if (kind, size, angle) != (brush.kind(), brush.size(), brush.angle()) {
+        *brush = Brush::new(kind, size, angle);
+    }
+}
+
+fn opacity(ui: &mut Ui, value: &mut u8) {
+    ui.label("Opacity");
+    ui.add(DragValue::new(value).range(0..=255));
+}
+
+fn symmetry_controls(ui: &mut Ui, doc: &mut Document) {
+    let before = doc.symmetry();
+    let mut symmetry = before;
+    ui.menu_button("Symmetry", |ui| {
+        choice(
+            ui,
+            "Rotation",
+            &mut symmetry.rotation,
+            &[
+                (Rotation::None, "None"),
+                (Rotation::Half, "180°"),
+                (Rotation::Quarter, "90°"),
+            ],
+        );
+        ui.add_enabled_ui(symmetry.rotation == Rotation::None, |ui| {
+            ui.checkbox(&mut symmetry.horizontal, "Left and right");
+            ui.checkbox(&mut symmetry.vertical, "Above and below");
+            ui.checkbox(&mut symmetry.diagonal_45, "Rising diagonal");
+            ui.checkbox(&mut symmetry.diagonal_135, "Falling diagonal");
+        });
+        ui.horizontal(|ui| {
+            ui.label("Axis X");
+            ui.add(DragValue::new(&mut symmetry.x).range(0..=i32::from(doc.sprite().width)));
+            ui.label("Axis Y");
+            ui.add(DragValue::new(&mut symmetry.y).range(0..=i32::from(doc.sprite().height)));
+        });
+    });
+    if symmetry != before {
+        doc.set_symmetry(symmetry);
+    }
+}
+
+fn choice<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: &mut T, options: &[(T, &str)]) {
+    let selected = options.iter().find(|(option, _)| option == value);
+    ComboBox::from_label(label)
+        .selected_text(selected.map_or("", |(_, name)| *name))
+        .show_ui(ui, |ui| {
+            for &(option, name) in options {
+                ui.selectable_value(value, option, name);
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pixelee_codecs::Project;
+    use pixelee_core::{Depth, Image, Rect, Rgba, Sprite};
+    use pixelee_editor::tools::{self, Symmetry};
+
+    const RED: Rgba = [255, 0, 0, 255];
+    const BLUE: Rgba = [0, 0, 255, 255];
+
+    fn document(width: u16, height: u16, mut color: impl FnMut(u16, u16) -> Rgba) -> Document {
+        let mut image = Image::blank(width, height, Depth::Rgba, 0).unwrap();
+        for y in 0..height {
+            for x in 0..width {
+                image.set_pixel(x, y, &color(x, y));
+            }
+        }
+        Document::new(Project::new(Sprite::from_image(image).unwrap()))
+    }
+
+    fn pixel(doc: &Document, x: u16, y: u16) -> Rgba {
+        doc.sprite()
+            .image(doc.frame(), doc.layer().unwrap())
+            .unwrap()
+            .pixel(x, y)
+            .unwrap()
+            .try_into()
+            .unwrap()
+    }
+
+    #[test]
+    fn every_builtin_tool_has_a_group_and_a_renderable_context() {
+        let mut tools = tools::all();
+        let counts = GROUPS.map(|(group, _)| tools.iter().filter(|t| t.group() == group).count());
+        assert_eq!(counts, [5, 7, 5, 2, 2]);
+        assert_eq!(counts.iter().sum::<usize>(), tools.len());
+
+        let mut doc = document(4, 4, |_, _| BLUE);
+        let egui = egui::Context::default();
+        for index in 0..tools.len() {
+            let mut frame = egui.run_ui(egui::RawInput::default(), |ui| {
+                assert!(select(ui, &tools, index).is_none());
+                context(ui, tools[index].as_mut(), &mut doc);
+            });
+            frame.textures_delta.clear();
+        }
+        assert!(!doc.session().dirty());
+    }
+
+    #[test]
+    fn context_settings_configure_the_live_stroke_and_preserve_undo() {
+        let mut doc = document(12, 8, |_, _| BLUE);
+        let mut tools = tools::all();
+        let pencil = tools.iter_mut().find(|tool| tool.id() == "pencil").unwrap();
+        let settings = pencil.settings();
+        *settings.brush.unwrap() = Brush::new(BrushType::Line, 5, 90);
+        let Some(ToolInk::Paint(ink)) = settings.ink else {
+            panic!("pencil should expose ink and opacity");
+        };
+        ink.ink = InkType::AlphaCompositing;
+        ink.opacity = 128;
+        doc.set_symmetry(Symmetry {
+            horizontal: true,
+            x: 6,
+            ..Symmetry::default()
+        });
+        doc.press(pencil.as_mut(), (2, 3), RED).unwrap();
+        doc.release(pencil.as_mut(), RED).unwrap();
+
+        for y in 0..8 {
+            for x in 0..12 {
+                let expected = if (x == 2 || x == 9) && (1..=5).contains(&y) {
+                    [128, 0, 127, 255]
+                } else {
+                    BLUE
+                };
+                assert_eq!(pixel(&doc, x, y), expected, "pixel ({x}, {y})");
+            }
+        }
+        assert!(doc.undo().is_some());
+        assert_eq!(pixel(&doc, 9, 3), BLUE);
+        assert!(doc.undo().is_none());
+    }
+
+    #[test]
+    fn context_freehand_setting_changes_corner_pixels() {
+        let mut doc = document(4, 3, |_, _| [0; 4]);
+        let mut pencil = tools::Brush::pencil();
+        *pencil.settings().freehand.unwrap() = FreehandAlgorithm::PixelPerfect;
+        doc.press(&mut pencil, (0, 0), RED).unwrap();
+        for point in [(1, 0), (1, 1), (2, 1), (2, 2), (3, 2)] {
+            doc.drag(&mut pencil, point, RED).unwrap();
+        }
+        doc.release(&mut pencil, RED).unwrap();
+
+        assert_eq!(pixel(&doc, 0, 0), RED);
+        assert_eq!(pixel(&doc, 1, 0), [0; 4]);
+        assert_eq!(pixel(&doc, 1, 1), RED);
+        assert_eq!(pixel(&doc, 2, 1), [0; 4]);
+        assert_eq!(pixel(&doc, 3, 2), RED);
+    }
+
+    #[test]
+    fn context_tolerance_applies_to_bucket_and_wand() {
+        let source = |x, _| match x {
+            0 => [100, 0, 0, 255],
+            1 => [105, 0, 0, 255],
+            _ => BLUE,
+        };
+        let mut doc = document(3, 1, source);
+        let mut bucket = tools::PaintBucket::default();
+        *bucket.settings().tolerance.unwrap() = 10;
+        doc.press(&mut bucket, (0, 0), RED).unwrap();
+        doc.release(&mut bucket, RED).unwrap();
+        assert_eq!([0, 1, 2].map(|x| pixel(&doc, x, 0)), [RED, RED, BLUE]);
+
+        let mut doc = document(3, 1, source);
+        let mut wand = tools::MagicWand::default();
+        *wand.settings().tolerance.unwrap() = 10;
+        doc.press(&mut wand, (0, 0), RED).unwrap();
+        doc.release(&mut wand, RED).unwrap();
+        assert_eq!(
+            doc.selection(),
+            Some(Rect {
+                x: 0,
+                y: 0,
+                w: 2,
+                h: 1
+            })
+        );
+        assert!(!doc.session().dirty());
+    }
+}

@@ -2,7 +2,9 @@
 
 use super::ink::{InkOptions, Replace, eraser};
 use super::symmetry::Symmetry;
-use crate::{Command, InkSource, Point, Position, Tool, ToolContext};
+use crate::{
+    Command, InkSource, Point, Position, Tool, ToolContext, ToolGroup, ToolInk, ToolSettings,
+};
 use pixelee_core::brush::BrushPattern;
 use pixelee_core::ink::wrap;
 use pixelee_core::{
@@ -380,6 +382,27 @@ impl Brush {
 }
 
 impl Tool for Brush {
+    fn group(&self) -> ToolGroup {
+        match self.kind {
+            Kind::Pencil | Kind::Eraser => ToolGroup::Paint,
+            Kind::Blur | Kind::Jumble => ToolGroup::Effect,
+        }
+    }
+
+    fn settings(&mut self) -> ToolSettings<'_> {
+        let ink = if self.kind == Kind::Pencil {
+            ToolInk::Paint(&mut self.ink)
+        } else {
+            ToolInk::Effect(&mut self.ink.opacity)
+        };
+        ToolSettings {
+            brush: Some(&mut self.shape),
+            freehand: Some(&mut self.algorithm),
+            ink: Some(ink),
+            tolerance: None,
+        }
+    }
+
     fn id(&self) -> &'static str {
         match self.kind {
             Kind::Pencil => "pencil",

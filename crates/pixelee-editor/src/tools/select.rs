@@ -6,7 +6,7 @@
 
 use super::fill::{FillReference, flood};
 use super::shapes::{lines, two_points};
-use crate::{Command, Position, Tool, ToolContext};
+use crate::{Command, Position, Tool, ToolContext, ToolGroup, ToolSettings};
 use pixelee_core::brush::ellipse_fill;
 use pixelee_core::{Mask, Rect, SelectionMode};
 
@@ -108,6 +108,10 @@ impl Marquee {
 }
 
 impl Tool for Marquee {
+    fn group(&self) -> ToolGroup {
+        ToolGroup::Selection
+    }
+
     fn id(&self) -> &'static str {
         if self.ellipse {
             "elliptical_marquee"
@@ -174,6 +178,10 @@ impl Lasso {
 }
 
 impl Tool for Lasso {
+    fn group(&self) -> ToolGroup {
+        ToolGroup::Selection
+    }
+
     fn id(&self) -> &'static str {
         "lasso"
     }
@@ -229,6 +237,10 @@ impl PolygonalLasso {
 }
 
 impl Tool for PolygonalLasso {
+    fn group(&self) -> ToolGroup {
+        ToolGroup::Selection
+    }
+
     fn id(&self) -> &'static str {
         "polygonal_lasso"
     }
@@ -338,6 +350,17 @@ impl MagicWand {
 }
 
 impl Tool for MagicWand {
+    fn group(&self) -> ToolGroup {
+        ToolGroup::Selection
+    }
+
+    fn settings(&mut self) -> ToolSettings<'_> {
+        ToolSettings {
+            tolerance: Some(&mut self.tolerance),
+            ..ToolSettings::default()
+        }
+    }
+
     fn id(&self) -> &'static str {
         "magic_wand"
     }

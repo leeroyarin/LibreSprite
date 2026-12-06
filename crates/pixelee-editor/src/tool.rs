@@ -1,8 +1,38 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use crate::tools::Symmetry;
+use crate::tools::{InkOptions, Symmetry};
 use crate::{Point, Position};
-use pixelee_core::{Image, InkPaint, LayerId, Mask, Rgba, Sprite, TiledMode};
+use pixelee_core::{
+    Brush, FreehandAlgorithm, Image, InkPaint, LayerId, Mask, Rgba, Sprite, TiledMode,
+};
+
+/// The toolbox section a tool belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolGroup {
+    Paint,
+    Shape,
+    Selection,
+    Effect,
+    #[default]
+    Utility,
+}
+
+/// The ink controls a tool supports.
+pub enum ToolInk<'a> {
+    /// Paint ink and, where supported by the selected ink, opacity.
+    Paint(&'a mut InkOptions),
+    /// The tool fixes the ink but supports opacity.
+    Effect(&'a mut u8),
+}
+
+/// Settings a frontend can change on the tool between gestures.
+#[derive(Default)]
+pub struct ToolSettings<'a> {
+    pub brush: Option<&'a mut Brush>,
+    pub freehand: Option<&'a mut FreehandAlgorithm>,
+    pub ink: Option<ToolInk<'a>>,
+    pub tolerance: Option<&'a mut u8>,
+}
 
 /// What a tool can read while it handles input.
 pub struct ToolContext<'a> {
@@ -102,6 +132,12 @@ pub trait Tool {
     /// The LibreSprite tool ID, which profiles use for shortcuts.
     fn id(&self) -> &'static str;
     fn label(&self) -> &'static str;
+    fn group(&self) -> ToolGroup {
+        ToolGroup::Utility
+    }
+    fn settings(&mut self) -> ToolSettings<'_> {
+        ToolSettings::default()
+    }
     /// The default shortcut key.
     fn key(&self) -> char;
     /// Whether the tool changes the document. Gestures of other tools record no undo step.

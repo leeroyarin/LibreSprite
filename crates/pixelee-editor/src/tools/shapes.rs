@@ -2,7 +2,10 @@
 
 use super::brush::{paint, stamp};
 use super::ink::{InkOptions, ink_options};
-use crate::{Command, InkSource, Modifiers, Point, Position, Tool, ToolContext};
+use crate::{
+    Command, InkSource, Modifiers, Point, Position, Tool, ToolContext, ToolGroup, ToolInk,
+    ToolSettings,
+};
 use pixelee_core::brush::{curve, ellipse, ellipse_fill, line, polygon, rectangle};
 use pixelee_core::{Brush as Shape, Freehand, FreehandAlgorithm};
 use std::f64::consts::PI;
@@ -152,6 +155,18 @@ impl Spray {
 }
 
 impl Tool for Spray {
+    fn group(&self) -> ToolGroup {
+        ToolGroup::Paint
+    }
+
+    fn settings(&mut self) -> ToolSettings<'_> {
+        ToolSettings {
+            brush: Some(&mut self.shape),
+            ink: Some(ToolInk::Paint(&mut self.ink)),
+            ..ToolSettings::default()
+        }
+    }
+
     fn id(&self) -> &'static str {
         "spray"
     }
@@ -257,6 +272,18 @@ impl Contour {
 }
 
 impl Tool for Contour {
+    fn group(&self) -> ToolGroup {
+        ToolGroup::Paint
+    }
+
+    fn settings(&mut self) -> ToolSettings<'_> {
+        ToolSettings {
+            brush: Some(&mut self.shape),
+            ink: Some(ToolInk::Paint(&mut self.ink)),
+            ..ToolSettings::default()
+        }
+    }
+
     fn id(&self) -> &'static str {
         "contour"
     }
@@ -472,6 +499,18 @@ fn sign(value: i32) -> i32 {
 }
 
 impl Tool for ShapeTool {
+    fn group(&self) -> ToolGroup {
+        ToolGroup::Shape
+    }
+
+    fn settings(&mut self) -> ToolSettings<'_> {
+        ToolSettings {
+            brush: Some(&mut self.shape),
+            ink: Some(ToolInk::Paint(&mut self.ink)),
+            ..ToolSettings::default()
+        }
+    }
+
     fn id(&self) -> &'static str {
         match (self.outline, self.always_filled) {
             (Outline::Line, _) => "line",
@@ -559,6 +598,18 @@ impl Curve {
 }
 
 impl Tool for Curve {
+    fn group(&self) -> ToolGroup {
+        ToolGroup::Shape
+    }
+
+    fn settings(&mut self) -> ToolSettings<'_> {
+        ToolSettings {
+            brush: Some(&mut self.shape),
+            ink: Some(ToolInk::Paint(&mut self.ink)),
+            ..ToolSettings::default()
+        }
+    }
+
     fn id(&self) -> &'static str {
         "curve"
     }
@@ -634,6 +685,18 @@ impl Polygon {
 }
 
 impl Tool for Polygon {
+    fn group(&self) -> ToolGroup {
+        ToolGroup::Shape
+    }
+
+    fn settings(&mut self) -> ToolSettings<'_> {
+        ToolSettings {
+            brush: Some(&mut self.shape),
+            ink: Some(ToolInk::Paint(&mut self.ink)),
+            ..ToolSettings::default()
+        }
+    }
+
     fn id(&self) -> &'static str {
         "polygon"
     }

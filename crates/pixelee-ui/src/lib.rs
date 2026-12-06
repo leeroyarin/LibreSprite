@@ -9,6 +9,8 @@ pub mod command;
 mod desktop;
 #[cfg(feature = "desktop")]
 mod profile;
+#[cfg(feature = "desktop")]
+mod toolbox;
 pub mod view;
 
 #[cfg(feature = "desktop")]
