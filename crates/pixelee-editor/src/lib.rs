@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod commands;
+pub mod filters;
 mod document;
 mod geometry;
 mod session;
