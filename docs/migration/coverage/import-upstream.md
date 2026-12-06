@@ -133,9 +133,9 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 | Gradient | Linear and radial gradients from foreground to background, in RGB and HSL, with no dithering and with each ordered matrix. Cover a zero-length drag. | `gradient_tool_shapes_spaces_and_dithering` | P22 | Ignored (awaiting P22) |
 | Conversion dithering | Converting to indexed with none, ordered (each matrix), old and Floyd-Steinberg dithering, and the dithering factor at 0 and 100%. Results are deterministic. | `color_mode_conversion_dithering_options` | P23 | Ignored (awaiting P23) |
 | Conversion CLI | `--color-mode`, `--dithering-algorithm` and `--dithering-matrix`, including invalid values. | `cli_color_mode_and_dithering_flags` | P23 | Ignored (awaiting P23) |
-| Outline | Outline color, inside and outside placement and matrix shape, on one cel, several cels and in tiled mode. | `outline_filter_options` | P24 | Observe first (9) |
-| Hue/Saturation | HSV and HSL, addition mode, and each channel target; zero adjustment changes nothing. | `hue_saturation_filter_options` | P24 | Ignored (awaiting P24) |
-| Brightness/Contrast | Each slider at minimum, zero and maximum, with clamping. | `brightness_contrast_filter_options` | P24 | Ignored (awaiting P24) |
+| Outline | Outline color, inside and outside placement and matrix shape, on one cel, several cels and in tiled mode. | `outline_filter_options` | P24 | Covered; item 9 assumed, not observed ([upstream-filters.md](upstream-filters.md)) |
+| Hue/Saturation | HSV and HSL, addition mode, and each channel target; zero adjustment changes nothing. | `hue_saturation_filter_options` | P24 | Covered |
+| Brightness/Contrast | Each slider at minimum, zero and maximum, with clamping. | `brightness_contrast_filter_options` | P24 | Covered |
 | Dynamics | Pressure and velocity for size, angle and gradient, with thresholds and minimum and maximum; a mouse uses velocity only. | `dynamics_map_pressure_and_velocity` | P25 | Observe first (8) |
 | Stabilizer | On and off; with it on, a jittery path is smoothed. | `stabilizer_smooths_strokes` | P25 | Observe first (8) |
 | 8-connected fill | 4- and 8-connected fill crossed with contiguous on and off and stop at grid. | `fill_connectivity_options` | P27 | Ignored (awaiting P27) |

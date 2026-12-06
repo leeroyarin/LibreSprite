@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 //! Image filters, ported from LibreSprite's `src/filters/` and the filter
-//! manager in `src/app/commands/filters/filter_manager_impl.cpp`.
+//! manager in `src/app/commands/filters/filter_manager_impl.cpp`. Outline,
+//! Hue/Saturation and Brightness/Contrast are clean-room filters written
+//! from Aseprite's public documentation.
 //!
 //! [`Filter::apply`] computes the new pixels of one cel inside an area,
 //! which serves both previews and [`Session::apply_filter`], the command
@@ -9,11 +11,14 @@
 //!
 //! [`Session::apply_filter`]: crate::Session::apply_filter
 
+mod brightness_contrast;
 mod color_curve;
 mod commands;
 mod convolution;
+mod hue_saturation;
 mod invert;
 mod median;
+mod outline;
 mod replace;
 
 use std::ops::{BitOr, BitOrAssign};
@@ -21,10 +26,13 @@ use std::ops::{BitOr, BitOrAssign};
 use pixelee_core::ink::{Pixel, RgbMap};
 use pixelee_core::{Depth, Image, Mask, PaletteEntry, Rect, Rgba, TiledMode};
 
+pub use brightness_contrast::BrightnessContrast;
 pub use color_curve::ColorCurve;
 pub use commands::{CelTarget, FilterTarget, filter_preview};
 pub use convolution::ConvolutionMatrix;
+pub use hue_saturation::{ColorModel, HueSaturation};
 pub use median::Despeckle;
+pub use outline::{Outline, OutlineMatrix, OutlinePlace};
 pub use replace::ReplaceColor;
 
 /// The channels a filter changes, like LibreSprite's `TARGET_*_CHANNEL`
@@ -92,6 +100,9 @@ pub enum Filter {
     ColorCurve(ColorCurve),
     /// LibreSprite's despeckle command, a median filter.
     Despeckle(Despeckle),
+    Outline(Outline),
+    HueSaturation(HueSaturation),
+    BrightnessContrast(BrightnessContrast),
 }
 
 impl Filter {
@@ -103,11 +114,15 @@ impl Filter {
             Self::ConvolutionMatrix { .. } => "Convolution Matrix",
             Self::ColorCurve(_) => "Color Curve",
             Self::Despeckle(_) => "Median Blur",
+            Self::Outline(_) => "Outline",
+            Self::HueSaturation(_) => "Hue/Saturation",
+            Self::BrightnessContrast(_) => "Brightness/Contrast",
         }
     }
 
     /// The channels LibreSprite's command selects when it opens, from the
-    /// `cmd_*.cpp` files; a convolution matrix uses its own default.
+    /// `cmd_*.cpp` files; a convolution matrix uses its own default. The
+    /// upstream filters follow Aseprite's scripting reference.
     pub fn default_channels(&self) -> Channels {
         let rgb = Channels::RED | Channels::GREEN | Channels::BLUE | Channels::GRAY;
         match self {
@@ -115,6 +130,8 @@ impl Filter {
             Self::ReplaceColor(_) => rgb | Channels::ALPHA | Channels::INDEX,
             Self::ConvolutionMatrix { matrix, .. } => matrix.default_channels(),
             Self::ColorCurve(_) => rgb | Channels::ALPHA,
+            Self::Outline(_) => Channels::ALL | Channels::INDEX,
+            Self::HueSaturation(_) | Self::BrightnessContrast(_) => rgb,
         }
     }
 
@@ -156,6 +173,11 @@ impl Filter {
                     }
                     (Self::Despeckle(despeckle), State::Median(buffers)) => {
                         despeckle.pixel(&mut context, buffers, (x, y), before)
+                    }
+                    (Self::Outline(outline), _) => outline.pixel(&mut context, (x, y), before),
+                    (Self::HueSaturation(adjust), _) => adjust.pixel(&mut context, before),
+                    (Self::BrightnessContrast(adjust), State::Curve(map)) => {
+                        adjust.pixel(&mut context, map, before)
                     }
                     _ => unreachable!("the state matches the filter"),
                 };
@@ -289,6 +311,7 @@ impl State {
     fn new(filter: &Filter) -> Self {
         match filter {
             Filter::ColorCurve(curve) => Self::Curve(curve.map()),
+            Filter::BrightnessContrast(adjust) => Self::Curve(adjust.map()),
             Filter::Despeckle(despeckle) => Self::Median(despeckle.buffers()),
             _ => Self::None,
         }
