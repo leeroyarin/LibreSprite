@@ -257,3 +257,432 @@ fn pixly_keeps_sprite_dimensions_layers_and_frame_timing() {
         );
     }
 }
+
+fn push_ase_str(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(&(text.len() as u16).to_le_bytes());
+    out.extend_from_slice(text.as_bytes());
+}
+
+fn ase_chunk(kind: u16, body: &[u8]) -> Vec<u8> {
+    let mut chunk = Vec::with_capacity(6 + body.len());
+    chunk.extend_from_slice(&((body.len() + 6) as u32).to_le_bytes());
+    chunk.extend_from_slice(&kind.to_le_bytes());
+    chunk.extend_from_slice(body);
+    chunk
+}
+
+fn ase_user_data_chunk(text: Option<&str>, color: Option<[u8; 4]>) -> Vec<u8> {
+    let flags = u32::from(text.is_some()) | (u32::from(color.is_some()) << 1);
+    let mut body = Vec::new();
+    body.extend_from_slice(&flags.to_le_bytes());
+    if let Some(text) = text {
+        push_ase_str(&mut body, text);
+    }
+    if let Some(color) = color {
+        body.extend_from_slice(&color);
+    }
+    ase_chunk(0x2020, &body)
+}
+
+fn ase_layer_chunk(
+    flags: u16,
+    layer_type: u16,
+    level: u16,
+    blend: u16,
+    opacity: u8,
+    name: &str,
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&flags.to_le_bytes());
+    body.extend_from_slice(&layer_type.to_le_bytes());
+    body.extend_from_slice(&level.to_le_bytes());
+    body.extend_from_slice(&0_u16.to_le_bytes());
+    body.extend_from_slice(&0_u16.to_le_bytes());
+    body.extend_from_slice(&blend.to_le_bytes());
+    body.push(opacity);
+    body.extend_from_slice(&[0; 3]);
+    push_ase_str(&mut body, name);
+    ase_chunk(0x2004, &body)
+}
+
+fn ase_cel_chunk(
+    layer: u16,
+    pos: [i16; 2],
+    opacity: u8,
+    z: i16,
+    size: [u16; 2],
+    compressed: bool,
+    pixels: &[u8],
+) -> Vec<u8> {
+    use std::io::Write;
+    let mut body = Vec::new();
+    body.extend_from_slice(&layer.to_le_bytes());
+    body.extend_from_slice(&pos[0].to_le_bytes());
+    body.extend_from_slice(&pos[1].to_le_bytes());
+    body.push(opacity);
+    body.extend_from_slice(&(if compressed { 2_u16 } else { 0_u16 }).to_le_bytes());
+    body.extend_from_slice(&z.to_le_bytes());
+    body.extend_from_slice(&[0; 5]);
+    body.extend_from_slice(&size[0].to_le_bytes());
+    body.extend_from_slice(&size[1].to_le_bytes());
+    if compressed {
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(&mut body, flate2::Compression::default());
+        encoder.write_all(pixels).unwrap();
+        encoder.finish().unwrap();
+    } else {
+        body.extend_from_slice(pixels);
+    }
+    ase_chunk(0x2005, &body)
+}
+
+fn ase_link_cel_chunk(layer: u16, x: i16, y: i16, opacity: u8, z: i16, link_frame: u16) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&layer.to_le_bytes());
+    body.extend_from_slice(&x.to_le_bytes());
+    body.extend_from_slice(&y.to_le_bytes());
+    body.push(opacity);
+    body.extend_from_slice(&1_u16.to_le_bytes());
+    body.extend_from_slice(&z.to_le_bytes());
+    body.extend_from_slice(&[0; 5]);
+    body.extend_from_slice(&link_frame.to_le_bytes());
+    ase_chunk(0x2005, &body)
+}
+
+fn ase_old_palette_chunk(kind: u16, packets: &[(u8, Vec<[u8; 3]>)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&(packets.len() as u16).to_le_bytes());
+    for (skip, colors) in packets {
+        body.push(*skip);
+        body.push(if colors.len() == 256 {
+            0
+        } else {
+            colors.len() as u8
+        });
+        for rgb in colors {
+            body.extend_from_slice(rgb);
+        }
+    }
+    ase_chunk(kind, &body)
+}
+
+fn ase_modern_palette_chunk(
+    total_size: u32,
+    from: u32,
+    to: u32,
+    entries: &[([u8; 4], Option<&str>)],
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&total_size.to_le_bytes());
+    body.extend_from_slice(&from.to_le_bytes());
+    body.extend_from_slice(&to.to_le_bytes());
+    body.extend_from_slice(&[0; 8]);
+    for (rgba, name) in entries {
+        body.extend_from_slice(&u16::from(name.is_some()).to_le_bytes());
+        body.extend_from_slice(rgba);
+        if let Some(name) = name {
+            push_ase_str(&mut body, name);
+        }
+    }
+    ase_chunk(0x2019, &body)
+}
+
+struct AseTagSpec<'a> {
+    name: &'a str,
+    from: u16,
+    to: u16,
+    direction: u8,
+    repeat: u16,
+    color: [u8; 3],
+}
+
+fn ase_tags_chunk(tags: &[AseTagSpec<'_>]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&(tags.len() as u16).to_le_bytes());
+    body.extend_from_slice(&[0; 8]);
+    for tag in tags {
+        body.extend_from_slice(&tag.from.to_le_bytes());
+        body.extend_from_slice(&tag.to.to_le_bytes());
+        body.push(tag.direction);
+        body.extend_from_slice(&tag.repeat.to_le_bytes());
+        body.extend_from_slice(&[0; 6]);
+        body.extend_from_slice(&tag.color);
+        body.push(0);
+        push_ase_str(&mut body, tag.name);
+    }
+    ase_chunk(0x2018, &body)
+}
+
+struct AseFileHeaderSpec {
+    width: u16,
+    height: u16,
+    depth_bpp: u16,
+    flags: u32,
+    ncolors: u16,
+    pixel_ratio: [u8; 2],
+    grid: [u16; 4],
+}
+
+fn ase_file_from_frames(header: AseFileHeaderSpec, frames: &[(u16, Vec<Vec<u8>>)]) -> Vec<u8> {
+    let mut frames_bytes = Vec::new();
+    for (duration, chunks) in frames {
+        let payload_len: usize = chunks.iter().map(Vec::len).sum();
+        let frame_len = (16 + payload_len) as u32;
+        frames_bytes.extend_from_slice(&frame_len.to_le_bytes());
+        frames_bytes.extend_from_slice(&0xf1fa_u16.to_le_bytes());
+        let count = chunks.len();
+        frames_bytes.extend_from_slice(&(u16::try_from(count).unwrap_or(u16::MAX)).to_le_bytes());
+        frames_bytes.extend_from_slice(&duration.to_le_bytes());
+        frames_bytes.extend_from_slice(&0_u16.to_le_bytes());
+        frames_bytes.extend_from_slice(&(count as u32).to_le_bytes());
+        for chunk in chunks {
+            frames_bytes.extend_from_slice(chunk);
+        }
+    }
+    let total_len = (128 + frames_bytes.len()) as u32;
+    let mut out = vec![0; 128];
+    out[0..4].copy_from_slice(&total_len.to_le_bytes());
+    out[4..6].copy_from_slice(&0xa5e0_u16.to_le_bytes());
+    out[6..8].copy_from_slice(&(frames.len() as u16).to_le_bytes());
+    out[8..10].copy_from_slice(&header.width.to_le_bytes());
+    out[10..12].copy_from_slice(&header.height.to_le_bytes());
+    out[12..14].copy_from_slice(&header.depth_bpp.to_le_bytes());
+    out[14..18].copy_from_slice(&header.flags.to_le_bytes());
+    out[18..20].copy_from_slice(&frames[0].0.to_le_bytes());
+    out[28] = 0;
+    out[32..34].copy_from_slice(&header.ncolors.to_le_bytes());
+    out[34..36].copy_from_slice(&header.pixel_ratio);
+    for (i, val) in header.grid.iter().enumerate() {
+        out[36 + i * 2..38 + i * 2].copy_from_slice(&val.to_le_bytes());
+    }
+    out.extend_from_slice(&frames_bytes);
+    out
+}
+
+fn assert_edited_ase_round_trips(raw_ase: Vec<u8>, label: &str) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join(format!("{label}.ase"));
+    let mut project = Project::from_bytes("ase", raw_ase.clone()).unwrap();
+    assert_eq!(
+        project.to_bytes("ase").unwrap().primary,
+        raw_ase,
+        "{label}: unchanged ASE must preserve exact input bytes"
+    );
+    let current = project.sprite.frames()[0].duration();
+    project
+        .sprite
+        .set_frame_duration(0, current.saturating_add(15))
+        .unwrap();
+    project
+        .save(&path)
+        .unwrap_or_else(|err| panic!("{label}: edited save failed: {err}"));
+    let reopened = Project::open(&path).unwrap();
+    assert_eq!(
+        reopened.sprite, project.sprite,
+        "{label}: edited ASE round-trip mismatch"
+    );
+    assert_eq!(
+        reopened.sprite.render(0, None, false).unwrap(),
+        project.sprite.render(0, None, false).unwrap(),
+        "{label}: rendered frame 0 mismatch"
+    );
+}
+
+#[test]
+fn ase_round_trips_edited_files_for_every_libresprite_chunk_type() {
+    // 1. Legacy 0x0004 (FLI_COLOR2) 256-entry opaque palette (no 0x2019), raw cel (0x2005 type 0),
+    //    nested group layers (0x2004), sprite/layer/cel/sparse-tag user data (0x2020), and tags (0x2018).
+    let pal_256: Vec<[u8; 3]> = (0..256).map(|i| [i as u8, 255 - i as u8, 40]).collect();
+    let f0_chunks = vec![
+        ase_user_data_chunk(Some("Sprite note"), Some([10, 20, 30, 255])),
+        ase_old_palette_chunk(0x0004, &[(0, pal_256)]),
+        ase_layer_chunk(0x000b, 0, 0, 0, 255, "Background"),
+        ase_layer_chunk(0x0003, 1, 0, 0, 0, "Group"),
+        ase_user_data_chunk(None, Some([90, 80, 70, 255])),
+        ase_layer_chunk(0x0003, 0, 1, 5, 180, "Lighten Child"),
+        ase_user_data_chunk(Some("Child note"), None),
+        ase_tags_chunk(&[
+            AseTagSpec {
+                name: "Intro",
+                from: 0,
+                to: 0,
+                direction: 0,
+                repeat: 0,
+                color: [255, 0, 0],
+            },
+            AseTagSpec {
+                name: "Loop",
+                from: 0,
+                to: 1,
+                direction: 3,
+                repeat: 2,
+                color: [0, 255, 128],
+            },
+        ]),
+        ase_user_data_chunk(None, None),
+        ase_user_data_chunk(Some("Second tag"), Some([1, 2, 3, 255])),
+        ase_cel_chunk(0, [0, 0], 255, 0, [4, 3], false, &[1; 12]),
+        ase_cel_chunk(2, [-1, 1], 200, -2, [2, 2], false, &[2, 3, 4, 5]),
+        ase_user_data_chunk(Some("Raw cel"), Some([40, 50, 60, 255])),
+    ];
+    let f1_chunks = vec![ase_link_cel_chunk(2, 1, 1, 150, 4, 0)];
+    let legacy_indexed = ase_file_from_frames(
+        AseFileHeaderSpec {
+            width: 4,
+            height: 3,
+            depth_bpp: 8,
+            flags: 1,
+            ncolors: 0,
+            pixel_ratio: [2, 1],
+            grid: [4, 4, 16, 16],
+        },
+        &[(80, f0_chunks), (120, f1_chunks)],
+    );
+    assert_edited_ase_round_trips(legacy_indexed, "legacy_0x0004_raw_group_tags_userdata");
+
+    // 2. Legacy 6-bit 0x000b (FLI_COLOR) and 0x0011 multi-packet skip palettes + header flags=0.
+    for kind in [0x000b_u16, 0x0011_u16] {
+        let six_bit = ase_file_from_frames(
+            AseFileHeaderSpec {
+                width: 2,
+                height: 2,
+                depth_bpp: 8,
+                flags: 0,
+                ncolors: 8,
+                pixel_ratio: [1, 1],
+                grid: [0; 4],
+            },
+            &[(
+                100,
+                vec![
+                    ase_old_palette_chunk(kind, &[(1, vec![[63, 0, 31]]), (2, vec![[0, 42, 63]])]),
+                    ase_layer_chunk(0x0003, 0, 0, 1, 128, "OpaqueLayer"),
+                    ase_cel_chunk(0, [0, 0], 255, 0, [2, 2], false, &[1, 4, 1, 4]),
+                ],
+            )],
+        );
+        let decoded = ase::decode(six_bit.clone()).unwrap();
+        assert!(!decoded.sprite.layer_opacity_valid);
+        assert_eq!(decoded.sprite.palette(0)[1].color, [255, 0, 125, 255]);
+        assert_eq!(decoded.sprite.palette(0)[4].color, [0, 170, 255, 255]);
+        assert_edited_ase_round_trips(six_bit, &format!("legacy_{kind:#06x}"));
+    }
+
+    // 3. Modern 0x2019 palette >256 entries, compressed cel, partial frame-1 update, and all 16 BlendModes.
+    let big_palette: Vec<([u8; 4], Option<&str>)> = (0..300)
+        .map(|i| {
+            (
+                [(i & 0xff) as u8, ((i >> 1) & 0xff) as u8, 120, 255],
+                (i % 50 == 0).then_some("Swatch"),
+            )
+        })
+        .collect();
+    let mut blend_layers = Vec::new();
+    for blend in 0..16_u16 {
+        blend_layers.push(ase_layer_chunk(0x0003, 0, 0, blend, 220, "Layer"));
+    }
+    let mut f0_modern = vec![ase_modern_palette_chunk(300, 0, 299, &big_palette)];
+    f0_modern.extend(blend_layers);
+    f0_modern.push(ase_cel_chunk(
+        0,
+        [0, 0],
+        255,
+        0,
+        [2, 2],
+        false,
+        &[
+            10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 0, 0, 0, 0,
+        ],
+    ));
+    f0_modern.push(ase_cel_chunk(
+        1,
+        [0, 0],
+        200,
+        1,
+        [2, 2],
+        true,
+        &[1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255],
+    ));
+    let f1_modern = vec![
+        ase_modern_palette_chunk(
+            300,
+            2,
+            3,
+            &[([255, 1, 2, 128], Some("Updated")), ([3, 4, 5, 255], None)],
+        ),
+        ase_link_cel_chunk(0, 0, 0, 255, 0, 0),
+    ];
+    let modern_rgba = ase_file_from_frames(
+        AseFileHeaderSpec {
+            width: 2,
+            height: 2,
+            depth_bpp: 32,
+            flags: 1,
+            ncolors: 300,
+            pixel_ratio: [1, 1],
+            grid: [0; 4],
+        },
+        &[(90, f0_modern), (110, f1_modern)],
+    );
+    assert_edited_ase_round_trips(modern_rgba, "modern_0x2019_partial_blends");
+}
+
+#[test]
+fn stray_user_data_is_not_silently_dropped_on_edited_save() {
+    let mut f0 = vec![
+        ase_layer_chunk(0x0003, 0, 0, 0, 255, "Layer 1"),
+        ase_user_data_chunk(Some("Valid"), None),
+        ase_user_data_chunk(Some("Duplicate"), None),
+        ase_cel_chunk(0, [0, 0], 255, 0, [1, 1], false, &[1, 2, 3, 255]),
+    ];
+    let bytes = ase_file_from_frames(
+        AseFileHeaderSpec {
+            width: 1,
+            height: 1,
+            depth_bpp: 32,
+            flags: 1,
+            ncolors: 0,
+            pixel_ratio: [1, 1],
+            grid: [0; 4],
+        },
+        &[(100, std::mem::take(&mut f0))],
+    );
+    let mut project = Project::from_bytes("ase", bytes.clone()).unwrap();
+    assert_eq!(
+        project.sprite.layers()[0].user_data().text.as_deref(),
+        Some("Valid")
+    );
+    assert_eq!(project.to_bytes("ase").unwrap().primary, bytes);
+    project.sprite.set_frame_duration(0, 120).unwrap();
+    assert!(project.to_bytes("ase").is_err());
+
+    let frame1_stray = ase_file_from_frames(
+        AseFileHeaderSpec {
+            width: 1,
+            height: 1,
+            depth_bpp: 32,
+            flags: 1,
+            ncolors: 0,
+            pixel_ratio: [1, 1],
+            grid: [0; 4],
+        },
+        &[
+            (
+                100,
+                vec![
+                    ase_user_data_chunk(Some("Sprite"), None),
+                    ase_layer_chunk(0x0003, 0, 0, 0, 255, "Layer 1"),
+                    ase_cel_chunk(0, [0, 0], 255, 0, [1, 1], false, &[1, 2, 3, 255]),
+                ],
+            ),
+            (100, vec![ase_user_data_chunk(Some("StrayInFrame1"), None)]),
+        ],
+    );
+    let mut frame1_project = Project::from_bytes("ase", frame1_stray).unwrap();
+    assert_eq!(
+        frame1_project.sprite.user_data.text.as_deref(),
+        Some("Sprite")
+    );
+    frame1_project.sprite.set_frame_duration(0, 120).unwrap();
+    assert!(frame1_project.to_bytes("ase").is_err());
+}

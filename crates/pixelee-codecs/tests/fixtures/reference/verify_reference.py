@@ -512,6 +512,75 @@ def build_compatibility_sample_ase(depth_bpp: int, layer_opacity: int = 190) -> 
     return bytes(header) + frames_blob
 
 
+def build_a01_libresprite_chunks_ase() -> bytes:
+    """Synthesize an ASE exercising every LibreSprite chunk type (0x0004, 0x2004, 0x2005 raw/link/zlib, 0x2018, 0x2020)."""
+    f0_chunks: list[bytes] = [_ase_user_data(text="Sprite note", color=(10, 20, 30, 255))]
+
+    # 0x0004 only (256-entry opaque palette, no 0x2019)
+    p0004 = bytearray(struct.pack("<HBB", 1, 0, 0))
+    for i in range(256):
+        p0004.extend((i, 255 - i, 40))
+    f0_chunks.append(_ase_chunk(0x0004, bytes(p0004)))
+
+    # 0x2004: background layer + group layer + child layer with user data
+    f0_chunks.append(_ase_chunk(0x2004, struct.pack("<HHHHHHB3x", 0x000B, 0, 0, 0, 0, 0, 255) + _ase_str("Background")))
+    f0_chunks.append(_ase_chunk(0x2004, struct.pack("<HHHHHHB3x", 0x0003, 1, 0, 0, 0, 0, 0) + _ase_str("Group")))
+    f0_chunks.append(_ase_user_data(color=(90, 80, 70, 255)))
+    f0_chunks.append(_ase_chunk(0x2004, struct.pack("<HHHHHHB3x", 0x0003, 0, 1, 0, 0, 5, 180) + _ase_str("Lighten Child")))
+    f0_chunks.append(_ase_user_data(text="Child note"))
+
+    # 0x2018 + sparse 0x2020
+    tbody = bytearray(struct.pack("<H8x", 2))
+    for tname, tfrom, tto, tdir, trepeat, tcol in (
+        ("Intro", 0, 0, 0, 0, (255, 0, 0)),
+        ("Loop", 0, 1, 3, 2, (0, 255, 128)),
+    ):
+        tbody.extend(struct.pack("<HHBH6x", tfrom, tto, tdir, trepeat))
+        tbody.extend(struct.pack("<3B1x", *tcol))
+        tbody.extend(_ase_str(tname))
+    f0_chunks.append(_ase_chunk(0x2018, bytes(tbody)))
+    f0_chunks.append(_ase_user_data())
+    f0_chunks.append(_ase_user_data(text="Second tag", color=(1, 2, 3, 255)))
+
+    # 0x2005 raw (type 0) + compressed (type 2) + user data
+    f0_chunks.append(_ase_chunk(0x2005, struct.pack("<HhhBHh5xHH", 0, 0, 0, 255, 0, 0, 4, 3) + bytes([1] * 12)))
+    f0_chunks.append(_ase_chunk(0x2005, struct.pack("<HhhBHh5xHH", 2, 1, 1, 200, 2, -1, 2, 2) + zlib.compress(bytes([2, 3, 4, 5]))))
+    f0_chunks.append(_ase_user_data(text="Cel note", color=(40, 50, 60, 255)))
+
+    # Frame 1: 0x2005 link (type 1)
+    f1_chunks = [_ase_chunk(0x2005, struct.pack("<HhhBHh5xH", 2, 1, 1, 150, 1, 4, 0))]
+
+    def make_frame(dur: int, chunks: list[bytes]) -> bytes:
+        blob = b"".join(chunks)
+        return struct.pack("<IHHH2xI", len(blob) + 16, 0xF1FA, len(chunks), dur, len(chunks)) + blob
+
+    frames_blob = make_frame(80, f0_chunks) + make_frame(120, f1_chunks)
+    header = bytearray(128)
+    struct.pack_into("<IHHHHHIH", header, 0, 128 + len(frames_blob), 0xA5E0, 2, 4, 3, 8, 1, 80)
+    header[34] = 1
+    header[35] = 1
+    return bytes(header) + frames_blob
+
+
+def build_a01_legacy6bit_ase() -> bytes:
+    """Synthesize a 6-bit 0x000b FLI_COLOR ASE fixture."""
+    p000b = bytearray(struct.pack("<HBB", 1, 0, 3))
+    p000b.extend((0, 0, 0, 63, 0, 0, 0, 63, 31))
+    chunks = [
+        _ase_chunk(0x000B, bytes(p000b)),
+        _ase_chunk(0x2004, struct.pack("<HHHHHHB3x", 0x0003, 0, 0, 0, 0, 0, 255) + _ase_str("Layer 1")),
+        _ase_chunk(0x2005, struct.pack("<HhhBHh5xHH", 0, 0, 0, 255, 0, 0, 2, 2) + bytes([1, 2, 2, 1])),
+    ]
+    blob = b"".join(chunks)
+    frame = struct.pack("<IHHH2xI", len(blob) + 16, 0xF1FA, len(chunks), 100, len(chunks)) + blob
+    header = bytearray(128)
+    struct.pack_into("<IHHHHHIH", header, 0, 128 + len(frame), 0xA5E0, 1, 2, 2, 8, 1, 100)
+    header[32] = 3
+    header[34] = 1
+    header[35] = 1
+    return bytes(header) + frame
+
+
 def run_cli(exe: str, args: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
     proc = subprocess.run([exe, *args], cwd=cwd, capture_output=True, text=True)
     if proc.returncode != 0:
@@ -634,6 +703,31 @@ def main() -> int:
             assert (f1["width"], f1["height"]) == (5, 4) and (f2["width"], f2["height"]) == (5, 4)
             assert f1["rgba"] != f2["rgba"], f"{label} linked cel at different x should render differently"
             print(f"[PASS] codec-ase-roundtrip-{label}-linked (ASE metadata + frame PNGs)")
+
+        # 3b. A01: edited ASE round-trips across every chunk LibreSprite writes/reads
+        a01_full = tmp_dir / "a01_libresprite_chunks.ase"
+        a01_full.write_bytes(build_a01_libresprite_chunks_ase())
+        a01_edited = tmp_dir / "a01_edited.ase"
+        a01_frame = tmp_dir / "a01_edited_frame.png"
+        run_cli(
+            args.pixelee,
+            ["--batch", str(a01_full), "--scale", "2", "--save-as", str(a01_edited), "--save-as", str(a01_frame)],
+        )
+        a01_meta = inspect_ase(a01_edited)
+        assert (a01_meta["width"], a01_meta["height"]) == (8, 6)
+        assert not a01_meta["unhandled_chunks"], f"unexpected unhandled chunks: {a01_meta['unhandled_chunks']}"
+        assert len(a01_meta["layers"]) == 3 and a01_meta["layers"][1]["type"] == 1
+        assert a01_meta["sprite_user_data"] == {"text": "Sprite note", "color": [10, 20, 30, 255]}
+        assert a01_meta["tags"][1]["user_data"] == {"text": "Second tag", "color": [1, 2, 3, 255]}
+        assert len(a01_meta["palettes"][0]) == 256
+        a01_6bit = tmp_dir / "a01_6bit.ase"
+        a01_6bit.write_bytes(build_a01_legacy6bit_ase())
+        a01_6bit_edited = tmp_dir / "a01_6bit_edited.ase"
+        run_cli(args.pixelee, ["--batch", str(a01_6bit), "--scale", "2", "--save-as", str(a01_6bit_edited)])
+        a01_6bit_meta = inspect_ase(a01_6bit_edited)
+        assert a01_6bit_meta["palettes"][0][1]["color"] == [255, 0, 0, 255]
+        assert a01_6bit_meta["palettes"][0][2]["color"] == [0, 255, 125, 255]
+        print("[PASS] codec-ase-edited-libresprite-chunks (0x0004, 0x000b, 0x2004, 0x2005, 0x2018, 0x2019, 0x2020)")
 
         # 4. PCX, FLC, WebP (still), Pixly (.anim) offline round-trips
         idx_opaque = tmp_dir / "sample_indexed_opaque.ase"

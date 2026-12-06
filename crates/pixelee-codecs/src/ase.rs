@@ -153,6 +153,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
     let mut modern_palette = false;
     let mut decoded_bytes = 0_usize;
     let mut palette_entries = 0_usize;
+    let mut cel_scratch = Vec::new();
     for frame_index in 0..frames {
         let size = source
             .u32()?
@@ -172,7 +173,11 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
             u32::from(old_count)
         };
         sprite.append_frame(if duration > 0 { duration } else { speed })?;
-        let mut anchor = Anchor::Sprite;
+        let mut anchor = if frame_index == 0 {
+            Anchor::Sprite
+        } else {
+            Anchor::Opaque
+        };
         let mut palette = None;
         for _ in 0..count {
             let size = section
@@ -190,7 +195,8 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                     anchor = Anchor::Layer(sprite.add_layer(layer, level)?);
                 }
                 CEL => {
-                    let (index, cel) = read_cel(&mut chunk, depth, &mut decoded_bytes)?;
+                    let (index, cel) =
+                        read_cel(&mut chunk, depth, &mut decoded_bytes, &mut cel_scratch)?;
                     let layer = sprite
                         .layer_id_at(usize::from(index))
                         .ok_or(Error::Invalid("cel refers to a missing image layer"))?;
@@ -211,11 +217,18 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                 USER_DATA => {
                     let (data, has_properties) = read_user_data(&mut chunk)?;
                     match anchor {
-                        Anchor::Sprite => sprite.user_data = data,
-                        Anchor::Layer(id) => {
-                            sprite.edit_layer(id, |layer| layer.set_user_data(data))?
+                        Anchor::Sprite => {
+                            sprite.user_data = data;
+                            anchor = Anchor::Opaque;
                         }
-                        Anchor::Cel(id) => sprite.set_cel_user_data(frame_index, id, data)?,
+                        Anchor::Layer(id) => {
+                            sprite.edit_layer(id, |layer| layer.set_user_data(data))?;
+                            anchor = Anchor::Opaque;
+                        }
+                        Anchor::Cel(id) => {
+                            sprite.set_cel_user_data(frame_index, id, data)?;
+                            anchor = Anchor::Opaque;
+                        }
                         Anchor::Tag(index) => {
                             anchor = if index + 1 < tags.len() {
                                 Anchor::Tag(index + 1)
@@ -324,7 +337,12 @@ fn read_layer(chunk: &mut Bytes<'_>) -> Result<(Layer, u16)> {
     Ok((layer, level))
 }
 
-fn read_cel(chunk: &mut Bytes<'_>, depth: Depth, total: &mut usize) -> Result<(u16, Cel)> {
+fn read_cel(
+    chunk: &mut Bytes<'_>,
+    depth: Depth,
+    total: &mut usize,
+    scratch: &mut Vec<u8>,
+) -> Result<(u16, Cel)> {
     let layer = chunk.u16()?;
     let x = chunk.i16()?;
     let y = chunk.i16()?;
@@ -347,22 +365,29 @@ fn read_cel(chunk: &mut Bytes<'_>, depth: Depth, total: &mut usize) -> Result<(u
                 return Err(Error::Invalid("ASE cel data exceeds the image limits"));
             }
             *total += length;
-            let pixels = if kind == 0 {
-                chunk.take(length)?.to_vec()
+            let mut image = Image::blank(width, height, depth, 0)?;
+            if kind == 0 {
+                image.replace_bytes(chunk.take(length)?)?;
             } else {
                 // Reserve one byte to distinguish an exact output from an overlong stream.
-                let mut pixels = vec![0; length + 1];
+                let required = length + 1;
+                if scratch.len() < required {
+                    scratch.resize(required, 0);
+                }
                 let mut decoder = Decompress::new(true);
                 let status = decoder
-                    .decompress(chunk.remaining, &mut pixels, FlushDecompress::Finish)
+                    .decompress(
+                        chunk.remaining,
+                        &mut scratch[..required],
+                        FlushDecompress::Finish,
+                    )
                     .map_err(|_| Error::Invalid("invalid zlib stream in ASE cel"))?;
                 if status != Status::StreamEnd || decoder.total_out() != length as u64 {
                     return Err(Error::Invalid("wrong decompressed size for ASE cel"));
                 }
-                pixels.truncate(length);
-                pixels
-            };
-            CelData::Pixels(Image::from_bytes(width, height, depth, pixels)?)
+                image.replace_bytes(&scratch[..length])?;
+            }
+            CelData::Pixels(image)
         }
         _ => {
             return Err(Error::Unsupported(format!(

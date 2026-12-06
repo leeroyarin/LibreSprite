@@ -51,6 +51,16 @@
       "notes": "5x4 Indexed (8-bit), 3-entry named palette, 2 frames, linked cel. Verified offline via verify_reference.py."
     },
     {
+      "id": "codec-ase-edited-libresprite-chunks",
+      "task": "A01",
+      "source": "compatibility::ase_round_trips_edited_files_for_every_libresprite_chunk_type",
+      "depth": "Indexed",
+      "libresprite_command": "libresprite --batch <in>/a01_chunks.ase --scale 2 --save-as <out>/edited.ase",
+      "compare": ["decoded_pixels_rgba", "ase_0x0004", "ase_0x000b", "ase_0x2004_group", "ase_0x2005_raw_link_zlib", "ase_0x2018_tags", "ase_0x2019_palette", "ase_0x2020_user_data"],
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "Edited ASE saves succeed without unsupported-chunk errors across all LibreSprite-written/read chunk types."
+    },
+    {
       "id": "codec-ase-unsupported-chunks",
       "task": "A01",
       "source": "compatibility::unsupported_chunks_are_preserved_and_protect_an_existing_save",
