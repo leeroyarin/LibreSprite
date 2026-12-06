@@ -250,7 +250,7 @@ struct Target<'a> {
 
 /// LibreSprite's `RgbMap`: the closest palette entry for colors reduced to
 /// 5 bits per color channel and 3 bits of alpha, filled as colors are used.
-pub(crate) struct RgbMap<'a> {
+pub struct RgbMap<'a> {
     palette: &'a [PaletteEntry],
     mask: Option<u8>,
     map: HashMap<usize, u8>,
@@ -258,7 +258,7 @@ pub(crate) struct RgbMap<'a> {
 
 impl<'a> RgbMap<'a> {
     /// `mask` is the transparent index that colors never map to.
-    pub(crate) fn new(palette: &'a [PaletteEntry], mask: Option<u8>) -> Self {
+    pub fn new(palette: &'a [PaletteEntry], mask: Option<u8>) -> Self {
         Self {
             palette,
             mask,
@@ -266,7 +266,8 @@ impl<'a> RgbMap<'a> {
         }
     }
 
-    pub(crate) fn map_color(&mut self, [r, g, b, a]: Rgba) -> u8 {
+    /// The closest entry for `color`, found once per reduced color.
+    pub fn map_color(&mut self, [r, g, b, a]: Rgba) -> u8 {
         let key = usize::from(a >> 5)
             | usize::from(b >> 3) << 3
             | usize::from(g >> 3) << 8

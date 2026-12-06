@@ -16,10 +16,9 @@ mod invert;
 mod median;
 mod replace;
 
-use std::collections::HashMap;
 use std::ops::{BitOr, BitOrAssign};
 
-use pixelee_core::ink::{Pixel, find_bestfit};
+use pixelee_core::ink::{Pixel, RgbMap};
 use pixelee_core::{Depth, Image, Mask, PaletteEntry, Rect, Rgba, TiledMode};
 
 pub use color_curve::ColorCurve;
@@ -293,43 +292,6 @@ impl State {
             Filter::Despeckle(despeckle) => Self::Median(despeckle.buffers()),
             _ => Self::None,
         }
-    }
-}
-
-/// LibreSprite's `RgbMap` (`src/doc/rgbmap.cpp`): the closest palette entry
-/// for colors reduced to 5 bits per color channel and 3 bits of alpha.
-struct RgbMap<'a> {
-    palette: &'a [PaletteEntry],
-    mask: Option<u8>,
-    map: HashMap<u32, u8>,
-}
-
-impl<'a> RgbMap<'a> {
-    fn new(palette: &'a [PaletteEntry], mask: Option<u8>) -> Self {
-        Self {
-            palette,
-            mask,
-            map: HashMap::new(),
-        }
-    }
-
-    fn map_color(&mut self, [r, g, b, a]: Rgba) -> u8 {
-        let key = u32::from(a >> 5)
-            | u32::from(b >> 3) << 3
-            | u32::from(g >> 3) << 8
-            | u32::from(r >> 3) << 13;
-        let (palette, mask) = (self.palette, self.mask);
-        *self.map.entry(key).or_insert_with(|| {
-            let five = |value: u8| {
-                let value = value >> 3;
-                (value << 3) | (value >> 2)
-            };
-            let three = |value: u8| {
-                let value = value >> 5;
-                (value << 5) | (value << 2) | (value >> 1)
-            };
-            find_bestfit(palette, [five(r), five(g), five(b), three(a)], mask)
-        })
     }
 }
 
