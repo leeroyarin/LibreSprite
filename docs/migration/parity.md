@@ -13,7 +13,7 @@ Source baseline `1e88802b4` on `work`, reviewed on Windows. This records the leg
 
 ## Commands
 
-The command set comes from the `FOR_EACH_COMMAND` entries. Each has a matching `CommandFactory::create<Name>Command` definition. [Rust desktop](../../crates/pixelee-studio/src/desktop.rs) and [batch](../../crates/pixelee-studio/src/batch.rs) are the current Rust entry points. Layer and frame navigation by selecting a visible item differs from the legacy directional and tag-aware commands. `Home` means the legacy Home screen. `Share` hands a saved document to Android or the browser.
+The command set comes from the `FOR_EACH_COMMAND` entries. Each has a matching `CommandFactory::create<Name>Command` definition. [Rust desktop](../../crates/pixelee-ui/src/desktop.rs) and [batch](../../crates/pixelee-studio/src/batch.rs) are the current Rust entry points. Layer and frame navigation by selecting a visible item differs from the legacy directional and tag-aware commands. `Home` means the legacy Home screen. `Share` hands a saved document to Android or the browser.
 
 | Legacy IDs | Rust source status | Task |
 | --- | --- | --- |
@@ -72,7 +72,7 @@ The command set comes from the `FOR_EACH_COMMAND` entries. Each has a matching `
 
 ## Tools
 
-Read `./tools/group/tool` in [gui.xml](../../data/gui.xml) to count active tools and exclude XML comments. The [Rust desktop canvas](../../crates/pixelee-studio/src/desktop.rs) provides rectangular selection, basic pencil and eraser gestures, an eyedropper, scrollable canvas, and zoom controls.
+Read `./tools/group/tool` in [gui.xml](../../data/gui.xml) to count active tools and exclude XML comments. The [Rust desktop canvas](../../crates/pixelee-ui/src/desktop.rs) provides rectangular selection, basic pencil and eraser gestures, an eyedropper, scrollable canvas, and zoom controls.
 
 | Legacy IDs | Rust source status | Task |
 | --- | --- | --- |

@@ -17,7 +17,7 @@ The LibreSprite 1.3 comparison checked 44 legacy input cases. 40 matched open or
 
 The tests preserve declared format handling and exercise registered fallback detections through both paths and bytes. The existing Pixly interruption and sidecar tests confirm that recovery still runs for explicit `.anim` input.
 
-[LibreSprite file loader](../../../src/app/file/file.cpp) · [Desktop picker handler](../../../crates/pixelee-studio/src/desktop.rs)
+[LibreSprite file loader](../../../src/app/file/file.cpp) · [Desktop picker handler](../../../crates/pixelee-ui/src/desktop.rs)
 
 On an AMD Ryzen 5 4500U running Windows, an unoptimized build imported a generated 2048×2048, 12,615,698-byte TGA v1 and saved QOI. Across five warmed, interleaved CLI runs, median end-to-end times were 7.33 seconds with the registered suffix and 8.12 seconds with an unknown suffix. The QOI files were byte-identical. The times include decoding and encoding, and the desktop compilation was running concurrently.
 

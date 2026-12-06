@@ -8,20 +8,15 @@ pub use pixelee_editor::{Edit, Region, Session};
 
 pub mod atlas;
 mod batch;
-#[cfg(feature = "desktop")]
-mod desktop;
 #[cfg(feature = "extensions")]
 mod extensions;
-#[cfg(feature = "desktop")]
-mod profile;
 #[cfg(feature = "scripting")]
 mod scripting;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-pub const NAME: &str = "Pixelee Studio";
-pub const APP_ID: &str = "io.github.leeroyarin.pixeleestudio";
+pub use pixelee_ui::{APP_ID, NAME};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -49,7 +44,13 @@ pub fn run(args: Vec<OsString>) -> Result<()> {
 
 #[cfg(feature = "desktop")]
 fn launch(files: Vec<PathBuf>) -> Result<()> {
-    desktop::run(files)
+    #[cfg(feature = "scripting")]
+    let runner: Option<pixelee_ui::ScriptRunner> = Some(|path, filename, editor| {
+        scripting::run(path, filename, Some(editor), false, Default::default())
+    });
+    #[cfg(not(feature = "scripting"))]
+    let runner = None;
+    pixelee_ui::run(files, runner)
 }
 
 #[cfg(not(feature = "desktop"))]

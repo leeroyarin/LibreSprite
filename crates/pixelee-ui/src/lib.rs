@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+//! Command metadata shared by frontends, with an optional native desktop host.
+
+#![forbid(unsafe_code)]
+
+pub mod command;
+#[cfg(feature = "desktop")]
+mod desktop;
+#[cfg(feature = "desktop")]
+mod profile;
+
+#[cfg(feature = "desktop")]
+pub use desktop::{ScriptRunner, run};
+
+pub const NAME: &str = "Pixelee Studio";
+pub const APP_ID: &str = "io.github.leeroyarin.pixeleestudio";
+
+#[cfg(feature = "desktop")]
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

@@ -2,6 +2,7 @@
 
 mod canvas;
 
+use crate::command::{COMMANDS, Command, Group, Modifiers as ShortcutModifiers};
 use crate::{APP_ID, NAME, Result};
 use canvas::Canvas;
 use egui::{
@@ -65,7 +66,11 @@ impl DroppedFile for SdlDroppedFile {
     }
 }
 
-pub fn run(paths: Vec<PathBuf>) -> Result<()> {
+/// Runs a script using the studio host and returns any editor change.
+pub type ScriptRunner =
+    fn(&Path, Option<&Path>, &mut pixelee_editor::Document) -> Result<Option<pixelee_editor::Edit>>;
+
+pub fn run(paths: Vec<PathBuf>, script_runner: Option<ScriptRunner>) -> Result<()> {
     let _ = sdl3::hint::set("SDL_APP_ID", APP_ID);
     let _ = sdl3::hint::set("SDL_APP_NAME", NAME);
 
@@ -93,7 +98,7 @@ pub fn run(paths: Vec<PathBuf>) -> Result<()> {
         schedule_repaint(&repaint_signal, info.delay, Instant::now());
     });
 
-    let mut editor = Editor::new(paths, Some(video.clone()), Some(&window));
+    let mut editor = Editor::new(paths, Some(video.clone()), script_runner);
     if let Some(warning) = font_warning {
         editor.append_status(&warning);
     }
@@ -1005,10 +1010,15 @@ struct Editor {
     should_close: bool,
     clipboard: Option<Image>,
     video: Option<VideoSubsystem>,
+    script_runner: Option<ScriptRunner>,
 }
 
 impl Editor {
-    fn new(paths: Vec<PathBuf>, video: Option<VideoSubsystem>, _window: Option<&Window>) -> Self {
+    fn new(
+        paths: Vec<PathBuf>,
+        video: Option<VideoSubsystem>,
+        script_runner: Option<ScriptRunner>,
+    ) -> Self {
         let (profile, profile_error) = match crate::profile::Profile::load() {
             Ok(profile) => (profile, String::new()),
             Err(error) => (
@@ -1036,6 +1046,7 @@ impl Editor {
             should_close: false,
             clipboard: None,
             video,
+            script_runner,
         };
         for path in paths {
             app.open(path);
@@ -1167,8 +1178,10 @@ impl Editor {
         }
     }
 
-    #[cfg(feature = "scripting")]
     fn run_script(&mut self, window: Option<&Window>) {
+        let Some(run) = self.script_runner else {
+            return;
+        };
         self.finish_gesture();
         let mut dialog = rfd::FileDialog::new().add_filter("JavaScript", &["js"]);
         if let Some(window) = window {
@@ -1181,13 +1194,7 @@ impl Editor {
             return;
         };
         let doc = self.doc_mut();
-        let result = crate::scripting::run(
-            &path,
-            doc.path.as_deref(),
-            Some(&mut doc.editor),
-            false,
-            Default::default(),
-        );
+        let result = run(&path, doc.path.as_deref(), &mut doc.editor);
         match result {
             Ok(edit) => {
                 if let Some(edit) = edit {
@@ -1295,101 +1302,84 @@ impl Editor {
         }
     }
 
-    fn shortcuts(&mut self, ctx: &egui::Context, window: Option<&Window>) {
-        if ctx.egui_wants_keyboard_input() {
-            return;
+    fn command_available(&self, command: Command) -> bool {
+        command != Command::Script || self.script_runner.is_some()
+    }
+
+    fn dispatch(&mut self, command: Command, window: Option<&Window>) {
+        match command {
+            Command::New => self.new_document(),
+            Command::Open => self.open_dialog(window),
+            Command::Save => self.save(false, window),
+            Command::SaveAs => self.save(true, window),
+            Command::Script => self.run_script(window),
+            Command::ExportPng => self.export_png(window),
+            Command::Undo => self.undo(false),
+            Command::Redo => self.undo(true),
+            Command::Copy => self.copy_selection(),
+            Command::Paste => self.paste(),
+            Command::Deselect => self.doc_mut().editor.set_selection(None),
+            Command::Playback => self.toggle_play(),
+            Command::AddLayer => self.add_layer(),
+            Command::AddFrame => self.add_frame(),
         }
-        let key = |action: &str, modifiers, key| {
-            let shortcuts = self
-                .profile
-                .as_ref()
-                .map_or(&[][..], |profile| profile.shortcuts.as_slice());
-            for shortcut in shortcuts
-                .iter()
-                .filter(|shortcut| shortcut.action == action && !shortcut.removed)
-            {
-                if ctx.input_mut(|input| input.consume_key(shortcut.modifiers, shortcut.key)) {
-                    return true;
-                }
-            }
-            if shortcuts.iter().any(|shortcut| {
-                shortcut.action == action
+    }
+
+    fn take_shortcut(
+        &self,
+        ctx: &egui::Context,
+        id: &str,
+        defaults: impl IntoIterator<Item = (Modifiers, Key)>,
+    ) -> bool {
+        let overrides = self
+            .profile
+            .as_ref()
+            .map_or(&[][..], |profile| profile.shortcuts.as_slice());
+        if overrides.iter().any(|shortcut| {
+            shortcut.action == id
+                && !shortcut.removed
+                && ctx.input_mut(|input| input.consume_key(shortcut.modifiers, shortcut.key))
+        }) {
+            return true;
+        }
+        defaults.into_iter().any(|(modifiers, key)| {
+            !overrides.iter().any(|shortcut| {
+                shortcut.action == id
                     && shortcut.removed
                     && shortcut.key == key
                     && (shortcut.modifiers == modifiers
                         || (modifiers == Modifiers::COMMAND
                             && shortcut.modifiers == Modifiers::CTRL))
-            }) {
-                return false;
+            }) && ctx.input_mut(|input| input.consume_key(modifiers, key))
+        })
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context, window: Option<&Window>) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        for spec in COMMANDS {
+            let defaults = spec.shortcuts.iter().filter_map(|shortcut| {
+                let modifiers = match shortcut.modifiers {
+                    ShortcutModifiers::None => Modifiers::NONE,
+                    ShortcutModifiers::Primary => Modifiers::COMMAND,
+                    ShortcutModifiers::PrimaryShift => Modifiers::COMMAND.plus(Modifiers::SHIFT),
+                };
+                Key::from_name(shortcut.key).map(|key| (modifiers, key))
+            });
+            if self.command_available(spec.command)
+                && self.take_shortcut(ctx, spec.legacy_id, defaults)
+            {
+                self.dispatch(spec.command, window);
             }
-            ctx.input_mut(|input| input.consume_key(modifiers, key))
-        };
-        let commands = [
-            key(
-                "SaveFileAs",
-                Modifiers::COMMAND.plus(Modifiers::SHIFT),
-                Key::S,
-            ),
-            key("SaveFile", Modifiers::COMMAND, Key::S),
-            key("OpenFile", Modifiers::COMMAND, Key::O),
-            key("NewFile", Modifiers::COMMAND, Key::N),
-            key("Redo", Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z)
-                || key("Redo", Modifiers::COMMAND, Key::Y),
-            key("Undo", Modifiers::COMMAND, Key::Z),
-            key("Copy", Modifiers::COMMAND, Key::C),
-            key("Paste", Modifiers::COMMAND, Key::V),
-            key("DeselectMask", Modifiers::NONE, Key::Escape),
-            key("PlayAnimation", Modifiers::NONE, Key::Space),
-        ];
-        let [
-            save_as,
-            save,
-            open,
-            new,
-            redo,
-            undo,
-            copy,
-            paste,
-            deselect,
-            play,
-        ] = commands;
-        let tool = self.tools.iter().position(|tool| {
+        }
+        if let Some(tool) = self.tools.iter().position(|tool| {
             let name = tool.key().to_ascii_uppercase().to_string();
-            Key::from_name(&name).is_some_and(|code| key(tool.id(), Modifiers::NONE, code))
-        });
-        if save_as {
-            self.save(true, window);
-        }
-        if save {
-            self.save(false, window);
-        }
-        if open {
-            self.open_dialog(window);
-        }
-        if new {
-            self.new_document();
-        }
-        if redo {
-            self.undo(true);
-        }
-        if undo {
-            self.undo(false);
-        }
-        if copy {
-            self.copy_selection();
-        }
-        if paste {
-            self.paste();
-        }
-        if let Some(tool) = tool {
+            let defaults = Key::from_name(&name).map(|key| (Modifiers::NONE, key));
+            self.take_shortcut(ctx, tool.id(), defaults)
+        }) {
             self.finish_gesture();
             self.tool = tool;
-        }
-        if deselect {
-            self.doc_mut().editor.set_selection(None);
-        }
-        if play {
-            self.toggle_play();
         }
     }
 
@@ -1421,28 +1411,27 @@ impl Editor {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(NAME).strong().color(ACCENT).size(19.0));
             ui.separator();
-            if ui.button("New").clicked() {
-                self.new_document();
-            }
-            if ui.button("Open…").clicked() {
-                self.open_dialog(window);
-            }
-            if ui.button("Save").clicked() {
-                self.save(false, window);
-            }
-            #[cfg(feature = "scripting")]
-            if ui.button("Run script…").clicked() {
-                self.run_script(window);
-            }
-            if ui.button("Export PNG…").clicked() {
-                self.export_png(window);
+            for group in Group::ALL {
+                ui.menu_button(group.label(), |ui| {
+                    for spec in COMMANDS.iter().filter(|spec| spec.group == group) {
+                        if ui
+                            .add_enabled(
+                                self.command_available(spec.command),
+                                egui::Button::new(spec.label),
+                            )
+                            .clicked()
+                        {
+                            self.dispatch(spec.command, window);
+                            ui.close();
+                        }
+                    }
+                });
             }
             ui.separator();
-            if ui.button("Undo").clicked() {
-                self.undo(false);
-            }
-            if ui.button("Redo").clicked() {
-                self.undo(true);
+            for spec in COMMANDS.iter().filter(|spec| spec.toolbar) {
+                if self.command_available(spec.command) && ui.button(spec.label).clicked() {
+                    self.dispatch(spec.command, window);
+                }
             }
         });
         ui.add_space(4.0);
@@ -1515,7 +1504,7 @@ impl Editor {
         ui.horizontal(|ui| {
             ui.heading("Layers");
             if ui.button("+").on_hover_text("Add layer").clicked() {
-                self.add_layer();
+                self.dispatch(Command::AddLayer, None);
             }
         });
         let doc = &mut self.documents[self.active];
@@ -1567,10 +1556,10 @@ impl Editor {
                 "Play"
             };
             if ui.button(label).clicked() {
-                self.toggle_play();
+                self.dispatch(Command::Playback, None);
             }
             if ui.button("+ Frame").clicked() {
-                self.add_frame();
+                self.dispatch(Command::AddFrame, None);
             }
             ui.checkbox(&mut self.onion, "Onion skin");
             ui.separator();
@@ -1898,6 +1887,21 @@ fn checkerboard(painter: &egui::Painter, rect: Rect, square: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_commands_map_to_native_shortcuts_and_document_edits() {
+        let mut editor = Editor::new(Vec::new(), None, None);
+        for spec in COMMANDS {
+            for shortcut in spec.shortcuts {
+                assert!(Key::from_name(shortcut.key).is_some(), "{}", spec.legacy_id);
+            }
+        }
+        assert!(!editor.command_available(Command::Script));
+        editor.dispatch(Command::AddFrame, None);
+        assert_eq!(editor.doc().editor.sprite().frames().len(), 2);
+        editor.dispatch(Command::Undo, None);
+        assert_eq!(editor.doc().editor.sprite().frames().len(), 1);
+    }
 
     #[test]
     fn picker_filters_come_from_the_codec_registry() {

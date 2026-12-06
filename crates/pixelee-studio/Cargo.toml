@@ -9,27 +9,16 @@ license.workspace = true
 pixelee-core.workspace = true
 pixelee-codecs.workspace = true
 pixelee-editor.workspace = true
-pixelee-platform = { workspace = true, optional = true }
+pixelee-ui.workspace = true
 serde_json = "1"
-egui = { workspace = true, optional = true }
-egui_glow = { workspace = true, optional = true }
-glow = { workspace = true, optional = true }
-sdl3 = { workspace = true, optional = true }
-rfd = { version = "0.18", optional = true }
 pixelee-scripting = { path = "../pixelee-scripting", optional = true }
 cap-std = { version = "4", optional = true }
 libarchive_oxide = { version = "0.2", default-features = false, features = ["gzip"], optional = true }
 rar-rs = { version = "0.19", optional = true }
 tempfile = "3"
-quick-xml = { version = "0.42", optional = true }
 
 [features]
 extensions = ["dep:cap-std", "dep:libarchive_oxide", "dep:rar-rs"]
 extensions-7z = ["extensions", "libarchive_oxide/sevenz"]
 scripting = ["dep:pixelee-scripting"]
-desktop = ["dep:pixelee-platform", "dep:egui", "dep:egui_glow", "dep:glow", "dep:sdl3", "dep:rfd", "dep:quick-xml"]
-
-[[bench]]
-name = "texture_upload"
-harness = false
-required-features = ["desktop"]
+desktop = ["pixelee-ui/desktop"]

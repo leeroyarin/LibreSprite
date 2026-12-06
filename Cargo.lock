@@ -1608,17 +1608,29 @@ name = "pixelee-studio"
 version = "0.1.0"
 dependencies = [
  "cap-std",
- "egui",
- "egui_glow",
- "glow",
  "libarchive_oxide",
  "pixelee-codecs",
  "pixelee-core",
  "pixelee-editor",
- "pixelee-platform",
  "pixelee-scripting",
- "quick-xml 0.42.0",
+ "pixelee-ui",
  "rar-rs",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "pixelee-ui"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui_glow",
+ "glow",
+ "pixelee-codecs",
+ "pixelee-core",
+ "pixelee-editor",
+ "pixelee-platform",
+ "quick-xml 0.42.0",
  "rfd",
  "sdl3",
  "serde_json",
