@@ -300,17 +300,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         shortcuts: &[],
     },
     CommandSpec {
-        command: Command::ShowGrid,
-        legacy_id: "ShowGrid",
-        label: "Show grid",
-        group: Group::View,
-        toolbar: false,
-        shortcuts: &[Shortcut {
-            modifiers: Modifiers::Shift,
-            key: "G",
-        }],
-    },
-    CommandSpec {
         command: Command::ShowPixelGrid,
         legacy_id: "ShowPixelGrid",
         label: "Show pixel grid",
@@ -318,6 +307,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         toolbar: false,
         shortcuts: &[Shortcut {
             modifiers: Modifiers::AltShift,
+            key: "G",
+        }],
+    },
+    CommandSpec {
+        command: Command::ShowGrid,
+        legacy_id: "ShowGrid",
+        label: "Show grid",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::Shift,
             key: "G",
         }],
     },
@@ -414,17 +414,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         shortcuts: &[],
     },
     CommandSpec {
-        command: Command::NextTab,
-        legacy_id: "GotoNextTab",
-        label: "Next tab",
-        group: Group::View,
-        toolbar: false,
-        shortcuts: &[Shortcut {
-            modifiers: Modifiers::Primary,
-            key: "Tab",
-        }],
-    },
-    CommandSpec {
         command: Command::PrevTab,
         legacy_id: "GotoPreviousTab",
         label: "Previous tab",
@@ -432,6 +421,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         toolbar: false,
         shortcuts: &[Shortcut {
             modifiers: Modifiers::PrimaryShift,
+            key: "Tab",
+        }],
+    },
+    CommandSpec {
+        command: Command::NextTab,
+        legacy_id: "GotoNextTab",
+        label: "Next tab",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::Primary,
             key: "Tab",
         }],
     },

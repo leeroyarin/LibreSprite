@@ -138,7 +138,9 @@ impl GridSettings {
 
 fn snap_coord(value: i32, origin: i32, step: i32) -> i32 {
     let offset = value - origin;
-    origin + offset.div_euclid(step) * step
+    let rem = offset.rem_euclid(step);
+    let base = origin + offset.div_euclid(step) * step;
+    if rem > step / 2 { base + step } else { base }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -507,9 +509,15 @@ mod tests {
         view.set_grid_from_selection(3, 5, 8, 4);
         assert!(view.show_grid);
         assert_eq!(view.grid, GridSettings::new(3, 5, 8, 4));
-        assert_eq!(view.grid.snap_point(10, 8), (3, 5));
+        // ClosestGridVertex parity with LibreSprite: rem <= step/2 stays at lower grid line,
+        // rem > step/2 snaps to next grid line.
+        assert_eq!(view.grid.snap_point(6, 7), (3, 5));
+        assert_eq!(view.grid.snap_point(7, 7), (3, 5));
+        assert_eq!(view.grid.snap_point(8, 8), (11, 9));
+        assert_eq!(view.grid.snap_point(10, 8), (11, 9));
         assert_eq!(view.grid.snap_point(11, 9), (11, 9));
-        assert_eq!(view.grid.snap_point(-1, 4), (-5, 1));
+        assert_eq!(view.grid.snap_point(-1, 4), (-5, 5));
+        assert_eq!(view.grid.snap_point(0, 2), (3, 1));
 
         assert_eq!(grid_line_coords(3, 8, 0, 20), vec![3, 11, 19]);
         assert_eq!(grid_line_coords(0, 0, 0, 10), Vec::<i32>::new());

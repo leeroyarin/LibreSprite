@@ -1006,6 +1006,7 @@ struct DocumentEntry {
 }
 
 struct ViewTab {
+    id: usize,
     doc_id: usize,
     view: ViewState,
     canvas_cache: Canvas,
@@ -1014,6 +1015,7 @@ struct ViewTab {
 struct Editor {
     documents: Vec<DocumentEntry>,
     next_doc_id: usize,
+    next_view_id: usize,
     views: Vec<ViewTab>,
     profile: Option<crate::profile::Profile>,
     active_view: usize,
@@ -1023,6 +1025,8 @@ struct Editor {
     color: Rgba,
     onion: bool,
     playback: Option<Instant>,
+    space_pan_armed: bool,
+    space_panned: bool,
     preview: PreviewState,
     preview_playback: Option<Instant>,
     fullscreen_preview: FullscreenPreviewState,
@@ -1052,11 +1056,11 @@ impl Editor {
                 format!("Could not import the editor profile. {error}"),
             ),
         };
-        let zoom = profile.as_ref().map_or(8.0, |profile| profile.zoom);
         let onion = profile.as_ref().is_some_and(|profile| profile.onion);
         let mut app = Self {
             documents: Vec::new(),
             next_doc_id: 1,
+            next_view_id: 1,
             views: Vec::new(),
             profile,
             active_view: 0,
@@ -1066,6 +1070,8 @@ impl Editor {
             color: COLORS[4],
             onion,
             playback: None,
+            space_pan_armed: false,
+            space_panned: false,
             preview: PreviewState::default(),
             preview_playback: None,
             fullscreen_preview: FullscreenPreviewState::default(),
@@ -1087,7 +1093,6 @@ impl Editor {
         if app.documents.is_empty() {
             app.new_document();
         }
-        let _ = zoom;
         app
     }
 
@@ -1130,8 +1135,27 @@ impl Editor {
         &mut self.views[self.active_view]
     }
 
-    fn canvas_cache_mut(&mut self) -> &mut Canvas {
-        &mut self.views[self.active_view].canvas_cache
+    fn record_doc_edit(&mut self, doc_id: usize, edit: pixelee_editor::Edit) {
+        for view in &mut self.views {
+            if view.doc_id == doc_id {
+                view.canvas_cache.record(edit);
+            }
+        }
+    }
+
+    fn record_active_doc_edit(&mut self, edit: pixelee_editor::Edit) {
+        let doc_id = self.views[self.active_view].doc_id;
+        self.record_doc_edit(doc_id, edit);
+    }
+
+    fn alloc_view_id(&mut self) -> usize {
+        let id = self.next_view_id;
+        self.next_view_id += 1;
+        id
+    }
+
+    fn view_index_by_id(&self, view_id: usize) -> Option<usize> {
+        self.views.iter().position(|view| view.id == view_id)
     }
 
     fn view_count_for_doc(&self, doc_id: usize) -> usize {
@@ -1166,9 +1190,11 @@ impl Editor {
     fn push_document(&mut self, doc: Document) {
         let doc_id = self.next_doc_id;
         self.next_doc_id += 1;
+        let view_id = self.alloc_view_id();
         let zoom = self.default_zoom();
         self.documents.push(DocumentEntry { id: doc_id, doc });
         self.views.push(ViewTab {
+            id: view_id,
             doc_id,
             view: ViewState::with_zoom(zoom),
             canvas_cache: Canvas::default(),
@@ -1219,8 +1245,10 @@ impl Editor {
             return;
         }
         self.finish_gesture();
+        let view_id = self.alloc_view_id();
         let active = &self.views[self.active_view];
         let duplicate = ViewTab {
+            id: view_id,
             doc_id: active.doc_id,
             view: active.view.clone(),
             canvas_cache: Canvas::default(),
@@ -1234,13 +1262,20 @@ impl Editor {
         if view_index >= self.views.len() {
             return;
         }
+        let view_id = self.views[view_index].id;
         let doc_id = self.views[view_index].doc_id;
         let is_last_view_for_doc = self.view_count_for_doc(doc_id) == 1;
         if is_last_view_for_doc && self.documents[self.doc_index(doc_id)].doc.dirty() {
-            self.pending_close_view = Some(view_index);
+            self.pending_close_view = Some(view_id);
             return;
         }
         self.force_close_view(view_index);
+    }
+
+    fn force_close_view_by_id(&mut self, view_id: usize) {
+        if let Some(view_index) = self.view_index_by_id(view_id) {
+            self.force_close_view(view_index);
+        }
     }
 
     fn force_close_view(&mut self, view_index: usize) {
@@ -1351,7 +1386,7 @@ impl Editor {
         match result {
             Ok(edit) => {
                 if let Some(edit) = edit {
-                    self.canvas_cache_mut().record(edit);
+                    self.record_doc_edit(doc_id, edit);
                 }
                 self.status = format!(
                     "Ran {}",
@@ -1399,7 +1434,7 @@ impl Editor {
             }
         };
         if let Some(edit) = edit {
-            self.canvas_cache_mut().record(edit);
+            self.record_active_doc_edit(edit);
         }
     }
 
@@ -1407,7 +1442,7 @@ impl Editor {
         self.finish_gesture();
         let result = self.doc_mut().editor.add_layer();
         match result {
-            Ok(edit) => self.canvas_cache_mut().record(edit),
+            Ok(edit) => self.record_active_doc_edit(edit),
             Err(error) => self.status = error.to_string(),
         }
     }
@@ -1416,7 +1451,7 @@ impl Editor {
         self.finish_gesture();
         let result = self.doc_mut().editor.add_frame();
         match result {
-            Ok(edit) => self.canvas_cache_mut().record(edit),
+            Ok(edit) => self.record_active_doc_edit(edit),
             Err(error) => self.status = error.to_string(),
         }
     }
@@ -1453,12 +1488,23 @@ impl Editor {
         let Some(image) = image else { return };
         let result = self.doc_mut().editor.paste(image);
         match result {
-            Ok(edit) => self.canvas_cache_mut().record(edit),
+            Ok(edit) => self.record_active_doc_edit(edit),
             Err(error) => self.status = error.to_string(),
         }
     }
 
     fn command_available(&self, command: Command) -> bool {
+        if self.home_open {
+            return matches!(
+                command,
+                Command::New
+                    | Command::Open
+                    | Command::Home
+                    | Command::NextTab
+                    | Command::PrevTab
+                    | Command::CloseTab
+            );
+        }
         match command {
             Command::Script => self.script_runner.is_some(),
             Command::SelectionAsGrid => self.doc().editor.selection().is_some(),
@@ -1591,6 +1637,25 @@ impl Editor {
         }
     }
 
+    fn playback_uses_default_space(&self) -> bool {
+        let Some(profile) = &self.profile else {
+            return true;
+        };
+        let has_override = profile
+            .shortcuts
+            .iter()
+            .any(|s| s.action == "PlayAnimation" && (!s.removed || s.key == Key::Space));
+        !has_override
+    }
+
+    fn modifiers_match_shortcut(actual: Modifiers, expected: Modifiers, key: Key) -> bool {
+        actual.alt == expected.alt
+            && actual.ctrl == expected.ctrl
+            && actual.mac_cmd == expected.mac_cmd
+            && (actual.shift == expected.shift
+                || matches!(key, Key::Equals | Key::Plus | Key::Minus))
+    }
+
     fn take_shortcut(
         &self,
         ctx: &egui::Context,
@@ -1604,7 +1669,13 @@ impl Editor {
         if overrides.iter().any(|shortcut| {
             shortcut.action == id
                 && !shortcut.removed
-                && ctx.input_mut(|input| input.consume_key(shortcut.modifiers, shortcut.key))
+                && ctx.input_mut(|input| {
+                    Self::modifiers_match_shortcut(
+                        input.modifiers,
+                        shortcut.modifiers,
+                        shortcut.key,
+                    ) && input.consume_key(shortcut.modifiers, shortcut.key)
+                })
         }) {
             return true;
         }
@@ -1616,15 +1687,42 @@ impl Editor {
                     && (shortcut.modifiers == modifiers
                         || (modifiers == Modifiers::COMMAND
                             && shortcut.modifiers == Modifiers::CTRL))
-            }) && ctx.input_mut(|input| input.consume_key(modifiers, key))
+            }) && ctx.input_mut(|input| {
+                Self::modifiers_match_shortcut(input.modifiers, modifiers, key)
+                    && input.consume_key(modifiers, key)
+            })
         })
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context, window: Option<&Window>) {
         if ctx.egui_wants_keyboard_input() {
+            self.space_pan_armed = false;
+            self.space_panned = false;
             return;
         }
+        let default_space_playback = !self.home_open && self.playback_uses_default_space();
+        if default_space_playback {
+            let space_down = ctx.input(|input| input.key_down(Key::Space));
+            if !self.space_pan_armed && space_down && ctx.input(|input| !input.modifiers.any()) {
+                self.space_pan_armed = true;
+                self.space_panned = false;
+            } else if self.space_pan_armed && !space_down {
+                let panned = self.space_panned;
+                self.space_pan_armed = false;
+                self.space_panned = false;
+                if !panned {
+                    self.dispatch(Command::Playback, window);
+                }
+            }
+        } else {
+            self.space_pan_armed = false;
+            self.space_panned = false;
+        }
+
         for spec in COMMANDS {
+            if spec.command == Command::Playback && default_space_playback {
+                continue;
+            }
             let defaults = spec.shortcuts.iter().filter_map(|shortcut| {
                 let modifiers = match shortcut.modifiers {
                     ShortcutModifiers::None => Modifiers::NONE,
@@ -1641,11 +1739,13 @@ impl Editor {
                 self.dispatch(spec.command, window);
             }
         }
-        if let Some(tool) = self.tools.iter().position(|tool| {
-            let name = tool.key().to_ascii_uppercase().to_string();
-            let defaults = Key::from_name(&name).map(|key| (Modifiers::NONE, key));
-            self.take_shortcut(ctx, tool.id(), defaults)
-        }) {
+        if !self.home_open
+            && let Some(tool) = self.tools.iter().position(|tool| {
+                let name = tool.key().to_ascii_uppercase().to_string();
+                let defaults = Key::from_name(&name).map(|key| (Modifiers::NONE, key));
+                self.take_shortcut(ctx, tool.id(), defaults)
+            })
+        {
             self.finish_gesture();
             self.tool = tool;
         }
@@ -1814,41 +1914,46 @@ impl Editor {
         });
         let doc_id = self.views[self.active_view].doc_id;
         let doc_idx = self.doc_index(doc_id);
-        let doc = &mut self.documents[doc_idx].doc;
-        let canvas = &mut self.views[self.active_view].canvas_cache;
         let mut status = None;
-        egui::ScrollArea::vertical()
-            .id_salt("layers")
-            .show(ui, |ui| {
-                for index in (0..doc.editor.sprite().layers().len()).rev() {
-                    let item = &doc.editor.sprite().layers()[index];
-                    let id = item.id();
-                    let mut visible = item.visible();
-                    let was_visible = visible;
-                    let label = item.name().to_owned();
-                    let level = item.level();
-                    let group = item.is_group();
-                    ui.horizontal(|ui| {
-                        ui.add_space(f32::from(level.min(8)) * 7.0);
-                        ui.checkbox(&mut visible, "")
-                            .on_hover_text("Layer visibility");
-                        let label = if group { format!("▸ {label}") } else { label };
-                        if ui
-                            .selectable_label(doc.editor.layer() == Some(id), label)
-                            .clicked()
-                        {
-                            doc.editor.set_layer(id);
-                        }
-                    });
-                    if visible != was_visible {
-                        match doc.editor.set_layer_visible(id, visible) {
-                            Ok(Some(edit)) => canvas.record(edit),
-                            Ok(None) => {}
-                            Err(error) => status = Some(error.to_string()),
+        let mut visibility_edits = Vec::new();
+        {
+            let doc = &mut self.documents[doc_idx].doc;
+            egui::ScrollArea::vertical()
+                .id_salt("layers")
+                .show(ui, |ui| {
+                    for index in (0..doc.editor.sprite().layers().len()).rev() {
+                        let item = &doc.editor.sprite().layers()[index];
+                        let id = item.id();
+                        let mut visible = item.visible();
+                        let was_visible = visible;
+                        let label = item.name().to_owned();
+                        let level = item.level();
+                        let group = item.is_group();
+                        ui.horizontal(|ui| {
+                            ui.add_space(f32::from(level.min(8)) * 7.0);
+                            ui.checkbox(&mut visible, "")
+                                .on_hover_text("Layer visibility");
+                            let label = if group { format!("▸ {label}") } else { label };
+                            if ui
+                                .selectable_label(doc.editor.layer() == Some(id), label)
+                                .clicked()
+                            {
+                                doc.editor.set_layer(id);
+                            }
+                        });
+                        if visible != was_visible {
+                            match doc.editor.set_layer_visible(id, visible) {
+                                Ok(Some(edit)) => visibility_edits.push(edit),
+                                Ok(None) => {}
+                                Err(error) => status = Some(error.to_string()),
+                            }
                         }
                     }
-                }
-            });
+                });
+        }
+        for edit in visibility_edits {
+            self.record_doc_edit(doc_id, edit);
+        }
         if let Some(status) = status {
             self.status = status;
         }
@@ -1891,7 +1996,7 @@ impl Editor {
                 editor.end_control();
             }
             match result {
-                Ok(Some(edit)) => self.canvas_cache_mut().record(edit),
+                Ok(Some(edit)) => self.record_active_doc_edit(edit),
                 Ok(None) => {}
                 Err(error) => self.status = error.to_string(),
             }
@@ -2050,29 +2155,34 @@ impl Editor {
             }
         }
 
-        let panning = ui.input(|input| {
-            input.pointer.middle_down()
-                || (input.key_down(Key::Space) && input.pointer.primary_down())
-        });
+        let space_panning =
+            ui.input(|input| input.key_down(Key::Space) && input.pointer.primary_down());
+        let panning = ui.input(|input| input.pointer.middle_down()) || space_panning;
+        if space_panning && (viewport_resp.dragged() || viewport_resp.is_pointer_button_down_on()) {
+            self.space_panned = true;
+        }
         if panning && viewport_resp.dragged() {
             let delta = viewport_resp.drag_delta();
             self.view_mut().view.scroll_by(delta.x, delta.y);
         }
 
         let view_state = self.view().view.clone();
-        if let Some((vx, vy, vw, vh)) = view_state.visible_sprite_rect(
+        let visible_rect_in_sprite = view_state.visible_sprite_rect(
             sprite_w,
             sprite_h,
             viewport_rect.width(),
             viewport_rect.height(),
-        ) {
-            self.doc_mut().editor.set_view(Some(pixelee_core::Rect {
-                x: vx,
-                y: vy,
-                w: vw,
-                h: vh,
-            }));
-        }
+        );
+        self.doc_mut()
+            .editor
+            .set_view(
+                visible_rect_in_sprite.map(|(vx, vy, vw, vh)| pixelee_core::Rect {
+                    x: vx,
+                    y: vy,
+                    w: vw,
+                    h: vh,
+                }),
+            );
 
         let size = Vec2::new(f32::from(sprite_w), f32::from(sprite_h)) * view_state.zoom;
         let center = viewport_rect.center() + Vec2::from(view_state.scroll);
@@ -2156,35 +2266,39 @@ impl Editor {
             if view_state.show_grid {
                 let grid_stroke =
                     Stroke::new(1.0, Color32::from_rgba_unmultiplied(110, 190, 255, 110));
-                for gx in grid_line_coords(
-                    view_state.grid.x,
-                    view_state.grid.width,
-                    vis_min_x,
-                    vis_max_x,
-                ) {
-                    let sx = rect.min.x + gx as f32 * view_state.zoom;
-                    painter.line_segment(
-                        [
-                            Pos2::new(sx, visible_rect.min.y),
-                            Pos2::new(sx, visible_rect.max.y),
-                        ],
-                        grid_stroke,
-                    );
+                if f32::from(view_state.grid.width) * view_state.zoom >= 2.0 {
+                    for gx in grid_line_coords(
+                        view_state.grid.x,
+                        view_state.grid.width,
+                        vis_min_x,
+                        vis_max_x,
+                    ) {
+                        let sx = rect.min.x + gx as f32 * view_state.zoom;
+                        painter.line_segment(
+                            [
+                                Pos2::new(sx, visible_rect.min.y),
+                                Pos2::new(sx, visible_rect.max.y),
+                            ],
+                            grid_stroke,
+                        );
+                    }
                 }
-                for gy in grid_line_coords(
-                    view_state.grid.y,
-                    view_state.grid.height,
-                    vis_min_y,
-                    vis_max_y,
-                ) {
-                    let sy = rect.min.y + gy as f32 * view_state.zoom;
-                    painter.line_segment(
-                        [
-                            Pos2::new(visible_rect.min.x, sy),
-                            Pos2::new(visible_rect.max.x, sy),
-                        ],
-                        grid_stroke,
-                    );
+                if f32::from(view_state.grid.height) * view_state.zoom >= 2.0 {
+                    for gy in grid_line_coords(
+                        view_state.grid.y,
+                        view_state.grid.height,
+                        vis_min_y,
+                        vis_max_y,
+                    ) {
+                        let sy = rect.min.y + gy as f32 * view_state.zoom;
+                        painter.line_segment(
+                            [
+                                Pos2::new(visible_rect.min.x, sy),
+                                Pos2::new(visible_rect.max.x, sy),
+                            ],
+                            grid_stroke,
+                        );
+                    }
                 }
             }
         }
@@ -2200,10 +2314,20 @@ impl Editor {
                         && (view_state.tiled != TiledAxis::None || rect.contains(position))
                 })
         };
-        let pixel = pointer.map(|position| {
+        let pointer_info = pointer.map(|position| {
             let offset = (position - rect.min) / view_state.zoom;
             let raw_x = offset.x.floor() as i32;
             let raw_y = offset.y.floor() as i32;
+            let tile_x = if view_state.tiled.has_x() {
+                raw_x.div_euclid(i32::from(sprite_w))
+            } else {
+                0
+            };
+            let tile_y = if view_state.tiled.has_y() {
+                raw_y.div_euclid(i32::from(sprite_h))
+            } else {
+                0
+            };
             let mapped_x = if view_state.tiled.has_x() {
                 raw_x.rem_euclid(i32::from(sprite_w))
             } else {
@@ -2223,8 +2347,15 @@ impl Editor {
             } else {
                 (mapped_x, mapped_y)
             };
-            (sx as u16, sy as u16)
+            (
+                (sx as u16, sy as u16),
+                (
+                    tile_x * i32::from(sprite_w) + sx,
+                    tile_y * i32::from(sprite_h) + sy,
+                ),
+            )
         });
+        let pixel = pointer_info.map(|(pixel, _)| pixel);
         let pressed = ui.input(|input| input.pointer.primary_down());
         if !panning
             && let Some(pixel) = pixel
@@ -2244,11 +2375,11 @@ impl Editor {
             );
             painter.rect_stroke(selection, 0.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
         }
-        if let Some(pixel) = pixel
+        if let Some((_, highlight)) = pointer_info
             && view_state.zoom >= PIXEL_GRID_MIN_ZOOM
         {
             let start =
-                rect.min + Vec2::new(f32::from(pixel.0), f32::from(pixel.1)) * view_state.zoom;
+                rect.min + Vec2::new(highlight.0 as f32, highlight.1 as f32) * view_state.zoom;
             painter.rect_stroke(
                 Rect::from_min_size(start, Vec2::splat(view_state.zoom)),
                 0.0,
@@ -2329,7 +2460,7 @@ impl Editor {
         match result {
             Ok(feedback) => {
                 for edit in feedback.edits {
-                    self.canvas_cache_mut().record(edit);
+                    self.record_active_doc_edit(edit);
                 }
                 if let Some(color) = feedback.picked {
                     self.color = color;
@@ -2340,6 +2471,9 @@ impl Editor {
     }
 
     fn advance_preview(&mut self, ctx: &egui::Context) {
+        if self.home_open || self.fullscreen_preview.active {
+            return;
+        }
         if self.preview.open && self.preview.playing && self.playback.is_none() {
             let now = Instant::now();
             let default_delay = frame_delay(self.doc());
@@ -2592,7 +2726,9 @@ impl Editor {
                 self.should_close = true;
             }
         }
-        if let Some(view_index) = self.pending_close_view {
+        if let Some(view_id) = self.pending_close_view {
+            self.space_pan_armed = false;
+            self.space_panned = false;
             egui::Window::new("Close unsaved tab")
                 .collapsible(false)
                 .resizable(false)
@@ -2605,11 +2741,13 @@ impl Editor {
                         }
                         if ui.button("Discard and close").clicked() {
                             self.pending_close_view = None;
-                            self.force_close_view(view_index);
+                            self.force_close_view_by_id(view_id);
                         }
                     });
                 });
         } else if self.confirm_close {
+            self.space_pan_armed = false;
+            self.space_panned = false;
             egui::Window::new("Unsaved changes")
                 .collapsible(false)
                 .resizable(false)
@@ -2626,7 +2764,10 @@ impl Editor {
                         }
                     });
                 });
-        } else if !self.fullscreen_preview.active {
+        } else if self.fullscreen_preview.active {
+            self.space_pan_armed = false;
+            self.space_panned = false;
+        } else {
             self.shortcuts(&ctx, window);
             self.advance(&ctx);
             self.advance_preview(&ctx);
@@ -3046,7 +3187,7 @@ mod tests {
         assert!(editor.pending_close_view.is_none());
 
         editor.dispatch(Command::CloseTab, None);
-        assert_eq!(editor.pending_close_view, Some(0));
+        assert_eq!(editor.pending_close_view, Some(editor.views[0].id));
         editor.pending_close_view = None;
 
         // Home, Preview window, Grid settings, and Fullscreen preview render cleanly in egui.
@@ -3080,5 +3221,284 @@ mod tests {
         out.textures_delta.clear();
         editor.dispatch(Command::FullscreenPreview, None);
         assert!(!editor.fullscreen_preview.active);
+    }
+
+    #[test]
+    fn space_drag_pan_does_not_toggle_playback_while_space_tap_does() {
+        let mut editor = Editor::new(Vec::new(), None, None);
+        let ctx = egui::Context::default();
+        assert!(load_fonts(&ctx).is_none());
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw.clone(), |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        let initial_scroll = editor.view().view.scroll;
+
+        // Hold Space + Primary drag -> pans without toggling playback
+        raw.events = vec![
+            egui::Event::Key {
+                key: Key::Space,
+                physical_key: Some(Key::Space),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+            egui::Event::PointerMoved(Pos2::new(400.0, 300.0)),
+            egui::Event::PointerButton {
+                pos: Pos2::new(400.0, 300.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ];
+        let mut out = ctx.run_ui(raw.clone(), |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        raw.events = vec![egui::Event::PointerMoved(Pos2::new(450.0, 330.0))];
+        let mut out = ctx.run_ui(raw.clone(), |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        raw.events = vec![
+            egui::Event::PointerButton {
+                pos: Pos2::new(450.0, 330.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key: Key::Space,
+                physical_key: Some(Key::Space),
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+        ];
+        let mut out = ctx.run_ui(raw.clone(), |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        assert!(editor.playback.is_none());
+        assert_ne!(editor.view().view.scroll, initial_scroll);
+
+        // Tap Space (press + release without drag) -> toggles playback ON
+        raw.events = vec![egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }];
+        let mut out = ctx.run_ui(raw.clone(), |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        raw.events = vec![egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }];
+        let mut out = ctx.run_ui(raw, |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        assert!(editor.playback.is_some());
+    }
+
+    #[test]
+    fn middle_mouse_drag_pans_canvas() {
+        let mut editor = Editor::new(Vec::new(), None, None);
+        let ctx = egui::Context::default();
+        assert!(load_fonts(&ctx).is_none());
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw.clone(), |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        let before = editor.view().view.scroll;
+
+        raw.events = vec![
+            egui::Event::PointerMoved(Pos2::new(400.0, 300.0)),
+            egui::Event::PointerButton {
+                pos: Pos2::new(400.0, 300.0),
+                button: egui::PointerButton::Middle,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ];
+        let mut out = ctx.run_ui(raw.clone(), |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        raw.events = vec![egui::Event::PointerMoved(Pos2::new(440.0, 325.0))];
+        let mut out = ctx.run_ui(raw, |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+
+        assert_ne!(editor.view().view.scroll, before);
+    }
+
+    #[test]
+    fn close_unsaved_tab_tracks_stable_view_id_across_other_closes() {
+        let mut editor = Editor::new(Vec::new(), None, None); // tab 0 (clean)
+        editor.new_document(); // tab 1 (dirty)
+        editor.draw_to((1, 1));
+        editor.finish_gesture();
+        let dirty_doc_id = editor.views[1].doc_id;
+        editor.new_document(); // tab 2 (clean)
+        let tab2_doc_id = editor.views[2].doc_id;
+
+        editor.close_view(1);
+        let pending_id = editor
+            .pending_close_view
+            .expect("dirty view should pend close");
+        editor.close_view(0);
+        editor.pending_close_view = None;
+        editor.force_close_view_by_id(pending_id);
+
+        assert!(editor.views.iter().all(|v| v.doc_id != dirty_doc_id));
+        assert!(editor.views.iter().any(|v| v.doc_id == tab2_doc_id));
+    }
+
+    #[test]
+    fn duplicate_view_receives_partial_region_updates_without_full_reupload() {
+        let mut editor = Editor::new(Vec::new(), None, None);
+        let ctx = egui::Context::default();
+        assert!(load_fonts(&ctx).is_none());
+        let raw = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw(), |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        editor.dispatch(Command::DuplicateView, None);
+        let mut out = ctx.run_ui(raw(), |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        ctx.tex_manager().write().take_delta().clear();
+
+        editor.dispatch(Command::PrevTab, None);
+        editor.draw_to((5, 5));
+        editor.finish_gesture();
+        let mut out = ctx.run_ui(raw(), |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        ctx.tex_manager().write().take_delta().clear();
+
+        editor.dispatch(Command::NextTab, None);
+        let mut out = ctx.run_ui(raw(), |ui| editor.ui(ui, None));
+        let patches: Vec<_> = out
+            .textures_delta
+            .set
+            .values()
+            .flat_map(|ps| ps.iter())
+            .collect();
+        assert!(!patches.is_empty());
+        assert!(patches.iter().all(|d| d.pos.is_some()));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn offscreen_scroll_clears_stale_editor_view() {
+        use pixelee_editor::commands::clipboard::{
+            Clipboard, ClipboardContent, ClipboardImage, MemoryClipboard, PasteTarget,
+        };
+        let mut editor = Editor::new(Vec::new(), None, None);
+        let ctx = egui::Context::default();
+        assert!(load_fonts(&ctx).is_none());
+        let raw = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
+            ..Default::default()
+        };
+        editor.view_mut().view.set_zoom(64.0);
+        editor.view_mut().view.scroll = [900.0, 900.0];
+        let mut out = ctx.run_ui(raw(), |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+
+        editor.view_mut().view.scroll_by(50_000.0, 50_000.0);
+        let mut out = ctx.run_ui(raw(), |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+
+        let img = Image::blank(2, 2, Depth::Rgba, 0).unwrap();
+        let mut clipboard = MemoryClipboard::default();
+        clipboard.set(ClipboardContent::Image(
+            ClipboardImage::from_rgba(img).unwrap(),
+        ));
+        editor
+            .doc_mut()
+            .editor
+            .paste_from(&mut clipboard, PasteTarget::NewLayer)
+            .unwrap();
+        let bounds = editor.doc().editor.selection().expect("pasted selection");
+        assert!(
+            bounds.x > 10 && bounds.y > 10,
+            "selection landed at ({}, {})",
+            bounds.x,
+            bounds.y
+        );
+    }
+
+    #[test]
+    fn home_view_blocks_hidden_doc_shortcuts_and_modifier_specificity_works() {
+        let mut editor = Editor::new(Vec::new(), None, None);
+        editor.new_document();
+        editor.new_document();
+        editor.activate(0);
+        let ctx = egui::Context::default();
+        assert!(load_fonts(&ctx).is_none());
+
+        // Ctrl+Shift+Tab selects PrevTab (2), not NextTab (1)
+        let mods = Modifiers::COMMAND | Modifiers::SHIFT;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
+            events: vec![
+                egui::Event::ModifiersChanged(mods),
+                egui::Event::Key {
+                    key: Key::Tab,
+                    physical_key: Some(Key::Tab),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: mods,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        assert_eq!(editor.active_view, 2);
+
+        // Alt+Shift+G toggles ShowPixelGrid without toggling ShowGrid
+        let mods = Modifiers::ALT | Modifiers::SHIFT;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
+            events: vec![
+                egui::Event::ModifiersChanged(mods),
+                egui::Event::Key {
+                    key: Key::G,
+                    physical_key: Some(Key::G),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: mods,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        assert!(editor.view().view.show_pixel_grid);
+        assert!(!editor.view().view.show_grid);
+
+        // Home screen isolates hidden document from ZoomIn shortcut
+        editor.dispatch(Command::Home, None);
+        assert!(editor.home_open);
+        let before_zoom = editor.view().view.zoom;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
+            events: vec![
+                egui::Event::ModifiersChanged(Modifiers::COMMAND),
+                egui::Event::Key {
+                    key: Key::Equals,
+                    physical_key: Some(Key::Equals),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        assert_eq!(editor.view().view.zoom, before_zoom);
     }
 }
