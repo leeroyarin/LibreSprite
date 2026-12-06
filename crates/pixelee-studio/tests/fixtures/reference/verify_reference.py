@@ -65,7 +65,7 @@ def build_batch_fixture_ase() -> bytes:
     return bytes(header) + frames_blob
 
 
-def build_multilayer_fixture_ase() -> bytes:
+def build_multilayer_fixture_ase(extra_empty_frames: int = 0) -> bytes:
     """Synthesize a 6x4 RGBA 2-layer (one hidden) 3-frame (frame 2 empty) ASE for layout/filter tests."""
     l0 = _ase_chunk(0x2004, struct.pack("<HHHHHHB3x", 1, 0, 0, 0, 0, 0, 255) + _ase_str("Base"))
     l1 = _ase_chunk(0x2004, struct.pack("<HHHHHHB3x", 0, 0, 0, 0, 0, 0, 200) + _ase_str("Hidden"))
@@ -77,9 +77,10 @@ def build_multilayer_fixture_ase() -> bytes:
         + _make_frame(120, [c0_f1])
         + _make_frame(140, [])
     )
+    frames_blob += _make_frame(100, []) * extra_empty_frames
     total = 128 + len(frames_blob)
     header = bytearray(128)
-    struct.pack_into("<IHHHHHIH", header, 0, total, 0xA5E0, 3, 6, 4, 32, 1, 100)
+    struct.pack_into("<IHHHHHIH", header, 0, total, 0xA5E0, 3 + extra_empty_frames, 6, 4, 32, 1, 100)
     header[34] = 1
     header[35] = 1
     return bytes(header) + frames_blob
@@ -507,6 +508,39 @@ def main() -> int:
                 assert cpp_seq_files == seq_files, f"sequence filenames differ: {cpp_seq_files} vs {seq_files}"
                 for fname in seq_files:
                     assert decode_png(d_cpp_seq / fname)["rgba"] == decode_png(d_seq / fname)["rgba"]
+
+            long_ase = tmp_dir / "long.ase"
+            long_ase.write_bytes(build_multilayer_fixture_ase(extra_empty_frames=9))
+            comparisons = [
+                (layout, [], multi_ase, [
+                    "--sheet-type", layout, "--border-padding", "1", "--inner-padding", "1",
+                    "--shape-padding", "2", "--ignore-empty", "--format", "json-array",
+                ])
+                for layout in ("horizontal", "vertical", "rows", "columns", "packed")
+            ]
+            comparisons.extend([
+                ("rows-fixed", [], multi_ase, ["--sheet-type", "rows", "--sheet-width", "9", "--list-layers"]),
+                ("columns-fixed", [], multi_ase, ["--sheet-type", "columns", "--sheet-height", "7"]),
+                ("packed-fixed", [], multi_ase, ["--sheet-pack", "--sheet-width", "16", "--sheet-height", "16"]),
+                ("split-visible", ["--split-layers", "--list-layers"], multi_ase, []),
+                ("split-all", ["--split-layers", "--all-layers", "--list-layers"], multi_ase, ["--trim", "--ignore-empty"]),
+                ("range", ["--frame-range", "1,2"], multi_ase, ["--filename-format", "{title}_{tag}_{frame}.{extension}"]),
+                ("hash-order", [], long_ase, ["--format", "json-hash"]),
+            ])
+            for name, before, source, after in comparisons:
+                with reference_case(f"sheet-{name}-live", failures):
+                    results = []
+                    for engine, binary in (("cpp", args.libresprite), ("rust", args.pixelee)):
+                        directory = tmp_dir / "a04" / name / engine
+                        directory.mkdir(parents=True)
+                        png, data = directory / "sheet.png", directory / "sheet.json"
+                        run_cli(binary, ["--batch", *before, str(source), *after, "--sheet", str(png), "--data", str(data)])
+                        results.append((decode_png(png), json.loads(data.read_text(encoding="utf-8"))))
+                    (cpp_image, cpp_json), (rust_image, rust_json) = results
+                    for key in ("width", "height", "rgba"):
+                        assert cpp_image[key] == rust_image[key], f"{name} sheet {key} differs"
+                    diffs = compare_export_json(cpp_json, rust_json)
+                    assert not diffs, "\n".join(diffs)
 
             if failures:
                 print(f"{len(failures)} live studio comparison(s) differed.")

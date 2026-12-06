@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Layout follows the LibreSprite DocumentExporter and the MIT-licensed Aseprite PackingRects.
 
+mod import;
+
+pub use import::{GridImport, GridLayout, import_grid};
+
 use crate::{APP_ID, Result, VERSION};
 use pixelee_codecs::{Format, FormatId, atomic_write, format_for_path, png_codec};
 use pixelee_core::{CelData, Depth, Image, LayerId, PaletteEntry, Rect, Sprite, UserData};
-use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -34,6 +38,8 @@ pub struct Options {
     pub ignore_empty: bool,
     pub list_layers: bool,
     pub list_tags: bool,
+    /// Group tagged frames together within each selected input range.
+    pub per_tag: bool,
     pub filename: String,
 }
 
@@ -43,6 +49,7 @@ impl Options {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Input<'a> {
     pub path: &'a Path,
     pub sprite: &'a Sprite,
@@ -84,6 +91,13 @@ pub fn export(inputs: &[Input<'_>], options: &Options) -> Result<()> {
     {
         return Err("--sheet requires a PNG output path".into());
     }
+    let tagged;
+    let inputs = if options.per_tag {
+        tagged = split_tags(inputs);
+        &tagged
+    } else {
+        inputs
+    };
     let palette = shared_palette(inputs);
     let samples = capture(inputs, options, palette.is_some())?;
     if samples.is_empty() {
@@ -105,7 +119,7 @@ pub fn export(inputs: &[Input<'_>], options: &Options) -> Result<()> {
             }
         }
     }
-    let meta = if options.data.is_some() {
+    let data = if options.data.is_some() {
         Some(metadata(inputs, &samples, &positions, &sheet, options)?)
     } else {
         None
@@ -120,12 +134,32 @@ pub fn export(inputs: &[Input<'_>], options: &Options) -> Result<()> {
             )
         })?;
     }
-    if let Some(path) = &options.data {
-        let mut bytes = serde_json::to_vec_pretty(&meta)?;
-        bytes.push(b'\n');
+    if let (Some(path), Some(bytes)) = (&options.data, data) {
         atomic_write(path, |file| Ok(file.write_all(&bytes)?))?;
     }
     Ok(())
+}
+
+fn split_tags<'a>(inputs: &[Input<'a>]) -> Vec<Input<'a>> {
+    let mut result = Vec::new();
+    for input in inputs {
+        let before = result.len();
+        for tag in input.sprite.tags() {
+            let from = tag.from().max(input.frames.0);
+            let to = tag.to().min(input.frames.1);
+            if from <= to {
+                result.push(Input {
+                    frames: (from, to),
+                    tag: Some(tag.name()),
+                    ..*input
+                });
+            }
+        }
+        if result.len() == before {
+            result.push(*input);
+        }
+    }
+    result
 }
 
 fn shared_palette<'a>(inputs: &[Input<'a>]) -> Option<(&'a [PaletteEntry], u8)> {
@@ -153,6 +187,12 @@ fn capture(inputs: &[Input<'_>], options: &Options, indexed: bool) -> Result<Vec
         let mut previous = HashMap::<u16, usize>::new();
         let sprite = input.sprite;
         let (from, to) = input.frames;
+        if from > to || usize::from(to) >= sprite.frames().len() {
+            return Err("sprite sheet input frame range is out of bounds".into());
+        }
+        if input.layer.is_some_and(|id| sprite.layer(id).is_none()) {
+            return Err("sprite sheet input layer does not exist".into());
+        }
         let multi = from < to;
         let source = Rect {
             x: 0,
@@ -375,8 +415,8 @@ fn place(samples: &[Sample], options: &Options) -> Result<(Positions, u16, u16)>
             .collect::<Vec<_>>();
         (width, height) = pack(&sizes, &mut positions, width, height)?;
     } else {
-        let vertical = matches!(options.layout, Layout::Columns | Layout::Vertical);
-        let wrap = matches!(options.layout, Layout::Rows | Layout::Columns);
+        let columns = options.layout == Layout::Columns;
+        let vertical = columns != options.per_tag;
         let limit = if vertical { height } else { width };
         let mut along = border;
         let mut across = border;
@@ -389,10 +429,13 @@ fn place(samples: &[Sample], options: &Options) -> Result<(Positions, u16, u16)>
             let (w, h) = sample.size(inner);
             let (size, cross) = if vertical { (h, w) } else { (w, h) };
             let new_line = previous_input.is_some_and(|previous| {
-                (limit == 0 && previous != sample.input)
-                    || (limit != 0 && along + size > limit - border)
+                if options.per_tag || limit == 0 {
+                    previous != sample.input
+                } else {
+                    along + size > limit - border
+                }
             });
-            if wrap && new_line {
+            if new_line {
                 along = border;
                 across += line_size + shape;
                 line_size = 0;
@@ -405,6 +448,11 @@ fn place(samples: &[Sample], options: &Options) -> Result<(Positions, u16, u16)>
             along += size + shape;
             line_size = line_size.max(cross);
             previous_input = Some(sample.input);
+        }
+        if width == 0 || height == 0 {
+            // A single requested dimension controls wrapping. The output fits the samples.
+            width = 0;
+            height = 0;
         }
     }
     for (index, sample) in samples.iter().enumerate() {
@@ -517,7 +565,7 @@ fn metadata(
     positions: &[(i32, i32)],
     image: &Image,
     options: &Options,
-) -> Result<Value> {
+) -> Result<Vec<u8>> {
     let records = samples.iter().zip(positions).map(|(sample, &(x, y))| {
         let (w, h) = sample.size(options.inner.into());
         let mut record = json!({
@@ -533,17 +581,6 @@ fn metadata(
         }
         (&sample.filename, record)
     });
-    let frames = if options.array {
-        Value::Array(records.map(|(_, record)| record).collect())
-    } else {
-        let mut keyed = Map::new();
-        for (name, record) in records {
-            if keyed.insert(name.clone(), record).is_some() {
-                return Err(format!("duplicate sprite sheet frame name {name:?}; use --format json-array or --filename-format").into());
-            }
-        }
-        Value::Object(keyed)
-    };
     let mut meta = json!({
         "app": APP_ID,
         "version": VERSION,
@@ -567,7 +604,33 @@ fn metadata(
                 .collect(),
         );
     }
-    Ok(json!({ "frames": frames, "meta": meta }))
+    let mut bytes = Vec::new();
+    if options.array {
+        let frames = Value::Array(records.map(|(_, record)| record).collect());
+        serde_json::to_writer_pretty(&mut bytes, &json!({ "frames": frames, "meta": meta }))?;
+        bytes.push(b'\n');
+        return Ok(bytes);
+    }
+
+    // LibreSprite's JSON hash follows capture order, including unpadded frame numbers.
+    bytes.extend_from_slice(b"{\n  \"frames\": {");
+    let mut seen = HashSet::new();
+    for (index, (name, record)) in records.enumerate() {
+        if !seen.insert(name) {
+            return Err(format!("duplicate sprite sheet frame name {name:?}; use --format json-array or --filename-format").into());
+        }
+        if index > 0 {
+            bytes.push(b',');
+        }
+        bytes.extend_from_slice(b"\n    ");
+        serde_json::to_writer(&mut bytes, name)?;
+        bytes.extend_from_slice(b": ");
+        serde_json::to_writer(&mut bytes, &record)?;
+    }
+    bytes.extend_from_slice(b"\n  },\n  \"meta\": ");
+    serde_json::to_writer(&mut bytes, &meta)?;
+    bytes.extend_from_slice(b"\n}\n");
+    Ok(bytes)
 }
 
 fn layer_metadata(sprite: &Sprite) -> impl Iterator<Item = Value> + '_ {
@@ -575,7 +638,7 @@ fn layer_metadata(sprite: &Sprite) -> impl Iterator<Item = Value> + '_ {
         let id = layer.id();
         let mut value = json!({ "name": layer.name() });
         if !layer.is_group() {
-            value["opacity"] = json!(sprite.effective_layer_opacity(layer));
+            value["opacity"] = json!(layer.opacity());
             value["blendMode"] = json!(layer.blend().name());
         }
         add_user_data(&mut value, layer.user_data());

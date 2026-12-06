@@ -6,7 +6,7 @@
 
 pub use pixelee_editor::{Edit, Region, Session};
 
-mod atlas;
+pub mod atlas;
 mod batch;
 #[cfg(feature = "desktop")]
 mod desktop;
