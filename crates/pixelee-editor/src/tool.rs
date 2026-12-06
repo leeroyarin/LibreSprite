@@ -59,6 +59,17 @@ pub struct Modifiers {
     /// Subtracts from the selection (Shift+Alt, or the secondary button).
     /// This wins over `add_selection`.
     pub subtract_selection: bool,
+    /// Starts moving a copy of the selected pixels instead of cutting them
+    /// (Ctrl).
+    pub copy_selection: bool,
+    /// Moves pixels or cels along one axis only (Shift).
+    pub lock_axis: bool,
+    /// Keeps the aspect ratio while scaling selected pixels (Shift).
+    pub maintain_aspect: bool,
+    /// Scales selected pixels from the pivot (Alt).
+    pub scale_from_pivot: bool,
+    /// Snaps rotated pixels to common pixel art angles (Shift).
+    pub angle_snap: bool,
 }
 
 /// A change that a tool asks the document to make.
@@ -78,6 +89,10 @@ pub enum Command {
     Select(Mask),
     /// Reports a color for the frontend to make current.
     Pick(Rgba),
+    /// Moves the current cel, the cels linked to it, and the shown
+    /// selection by (`dx`, `dy`) from where they were when the gesture
+    /// began.
+    MoveCel { dx: i32, dy: i32 },
 }
 
 /// A pointer tool. Press, drag, and release produce commands, and the
@@ -100,6 +115,11 @@ pub trait Tool {
     /// several clicks. Pointer moves then go to `drag` and the next press
     /// continues the same undo step.
     fn holds_gesture(&self) -> bool {
+        false
+    }
+    /// Whether the tool selects, like LibreSprite's selection inks. Pressing
+    /// it inside the shown selection moves the selected pixels.
+    fn selects(&self) -> bool {
         false
     }
 }

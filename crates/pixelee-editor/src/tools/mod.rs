@@ -5,6 +5,7 @@
 mod brush;
 mod fill;
 mod ink;
+mod move_tool;
 mod picker;
 mod select;
 mod shapes;
@@ -13,6 +14,7 @@ mod symmetry;
 pub use brush::Brush;
 pub use fill::{FillReference, PaintBucket};
 pub use ink::{InkOptions, Replace};
+pub use move_tool::MoveTool;
 pub use picker::{Picker, sample};
 pub use select::{Lasso, MagicWand, Marquee, PolygonalLasso};
 pub use shapes::{Contour, Curve, Polygon, ShapeTool, Spray};
@@ -31,6 +33,7 @@ pub fn all() -> Vec<Box<dyn Tool>> {
         Box::new(Lasso::default()),
         Box::new(PolygonalLasso::default()),
         Box::new(MagicWand::default()),
+        Box::new(MoveTool::default()),
         Box::new(PaintBucket::default()),
         Box::new(Spray::default()),
         Box::new(Contour::default()),

@@ -175,7 +175,8 @@ fn add_and_subtract_come_from_keys_or_the_tool_mode() {
     );
     document.set_modifiers(Modifiers::default());
     marquee.set_mode(SelectionMode::Subtract);
-    drag(&mut document, &mut marquee, (0, 0), &[(0, 1)]);
+    // The press is outside the selection: inside it would move the pixels.
+    drag(&mut document, &mut marquee, (1, 0), &[(0, 1)]);
     assert_eq!(
         selected(&document),
         ["..#...", "..#...", "....##", "....##"]
@@ -220,6 +221,8 @@ fn marquees_follow_the_shape_modifiers_and_stay_on_the_canvas() {
         from_center: true,
         ..Modifiers::default()
     });
+    // A press inside a shown selection would move its pixels.
+    document.select(SelectCommand::Deselect).unwrap();
     drag(&mut document, &mut Marquee::rectangle(), (1, 1), &[(3, 2)]);
     assert_eq!(
         document.selection(),
@@ -241,8 +244,12 @@ fn the_lasso_selects_inside_its_outline() {
         selected(&document),
         ["...#...", "..###..", ".#####.", ".#####.", "#######"]
     );
-    drag(&mut document, &mut Lasso::default(), (2, 2), &[]);
-    assert_eq!(document.selection(), None, "a click deselects");
+    drag(&mut document, &mut Lasso::default(), (0, 0), &[]);
+    assert_eq!(
+        document.selection(),
+        None,
+        "a click outside the selection deselects"
+    );
 }
 
 #[test]

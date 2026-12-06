@@ -134,6 +134,10 @@ impl Tool for Marquee {
         true
     }
 
+    fn selects(&self) -> bool {
+        true
+    }
+
     fn press(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         let commands;
         (self.selecting, commands) = Selecting::begin(context, self.mode);
@@ -186,6 +190,10 @@ impl Tool for Lasso {
         true
     }
 
+    fn selects(&self) -> bool {
+        true
+    }
+
     fn press(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         let commands;
         (self.selecting, commands) = Selecting::begin(context, self.mode);
@@ -235,6 +243,10 @@ impl Tool for PolygonalLasso {
     }
 
     fn edits(&self) -> bool {
+        true
+    }
+
+    fn selects(&self) -> bool {
         true
     }
 
@@ -339,6 +351,10 @@ impl Tool for MagicWand {
     }
 
     fn edits(&self) -> bool {
+        true
+    }
+
+    fn selects(&self) -> bool {
         true
     }
 

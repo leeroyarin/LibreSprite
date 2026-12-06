@@ -4,6 +4,9 @@ use crate::commands::clipboard::{
     Clipboard, ClipboardCels, ClipboardContent, ClipboardImage, PasteTarget,
 };
 use crate::commands::select::SelectCommand;
+use crate::commands::transform::{
+    Flip, Handle, MovingPixels, RotationAlgorithm, Transformation, Turn,
+};
 use crate::tools::Symmetry;
 use crate::{Button, Command, Edit, Modifiers, Point, Position, Session, Tool, ToolContext};
 use pixelee_codecs::{Project, Result};
@@ -28,6 +31,8 @@ pub struct Document {
     symmetry: Symmetry,
     tiled: TiledMode,
     view: Option<Rect>,
+    rotation: RotationAlgorithm,
+    opaque: Option<bool>,
     gesture: Option<Gesture>,
 }
 
@@ -38,6 +43,8 @@ enum Gesture {
         held: Option<&'static str>,
     },
     Control,
+    /// Selected pixels float above their layer until they are dropped.
+    Pixels(Box<MovingPixels>),
 }
 
 /// What the frontend needs to show after input.
@@ -61,6 +68,8 @@ impl Document {
             symmetry: Symmetry::default(),
             tiled: TiledMode::default(),
             view: None,
+            rotation: RotationAlgorithm::default(),
+            opaque: None,
             gesture: None,
         }
     }
@@ -252,6 +261,9 @@ impl Document {
         } else {
             (i32::from(at.0), i32::from(at.1))
         };
+        if !continues && self.presses_pixels(tool, at) {
+            return self.catch_pixels(at, Handle::Move);
+        }
         if !continues {
             self.finish();
             if tool.edits() {
@@ -281,6 +293,9 @@ impl Document {
         color: Rgba,
         rendered: Option<&Image>,
     ) -> Result<Feedback> {
+        if matches!(&self.gesture, Some(Gesture::Pixels(moving)) if moving.dragging()) {
+            return self.drag_pixels((i32::from(at.0), i32::from(at.1)));
+        }
         if !matches!(self.gesture, Some(Gesture::Tool { .. })) {
             return self.press_with_render(tool, at, color, rendered);
         }
@@ -309,6 +324,9 @@ impl Document {
 
     /// Ends the tool gesture at the last pointer position.
     pub fn release(&mut self, tool: &mut dyn Tool, color: Rgba) -> Result<Feedback> {
+        if matches!(self.gesture, Some(Gesture::Pixels(_))) {
+            return self.release_pixels();
+        }
         let Some(Gesture::Tool { last, held: None }) = self.gesture else {
             return Ok(Feedback::default());
         };
@@ -520,6 +538,13 @@ impl Document {
     }
 
     fn copy_image_to(&self, clipboard: &mut dyn Clipboard, merged: bool) -> Result<bool> {
+        if let (false, Some(Gesture::Pixels(moving))) = (merged, &self.gesture) {
+            let Some(image) = moving.dragged_copy(self.sprite())? else {
+                return Ok(false);
+            };
+            clipboard.set(ClipboardContent::Image(image));
+            return Ok(true);
+        }
         let copied = ClipboardImage::copy(self.sprite(), self.frame, self.layer, merged)?;
         Ok(copied
             .map(|image| clipboard.set(ClipboardContent::Image(image)))
@@ -531,6 +556,17 @@ impl Document {
     /// background color. Returns `None` and leaves the clipboard alone when
     /// the layer cannot be cut.
     pub fn cut_to(&mut self, clipboard: &mut dyn Clipboard) -> Result<Option<Edit>> {
+        if let Some(Gesture::Pixels(moving)) = &self.gesture {
+            // Like MovingPixelsState: copy the floating pixels and drop
+            // nothing, as one undo step with the lift.
+            let copied = moving.dragged_copy(self.sprite())?;
+            let edit = moving.discard(&mut self.session)?;
+            if let Some(image) = copied {
+                clipboard.set(ClipboardContent::Image(image));
+            }
+            self.finish();
+            return Ok(edit);
+        }
         self.finish();
         let Some(layer) = self.layer else {
             return Ok(None);
@@ -615,6 +651,217 @@ impl Document {
         Ok(edit)
     }
 
+    /// Whether selected pixels float, waiting to be dropped.
+    pub fn moving_pixels(&self) -> bool {
+        matches!(self.gesture, Some(Gesture::Pixels(_)))
+    }
+
+    /// Where the floating pixels are drawn, for the frontend's handles.
+    pub fn transformation(&self) -> Option<Transformation> {
+        match &self.gesture {
+            Some(Gesture::Pixels(moving)) => Some(moving.transformation()),
+            _ => None,
+        }
+    }
+
+    /// Starts dragging a handle of the selected pixels, like a press on
+    /// LibreSprite's transform handles. The first catch lifts the pixels:
+    /// it cuts them, or copies them with the copy-selection key. Catching
+    /// floating pixels by the middle with that key leaves a copy behind.
+    /// The pixels float until another command or [`Document::finish`]
+    /// drops them; the whole movement is one undo step.
+    pub fn catch_pixels(&mut self, at: Position, handle: Handle) -> Result<Feedback> {
+        let copy = self.modifiers.copy_selection;
+        if let Some(Gesture::Pixels(moving)) = &mut self.gesture {
+            if handle == Handle::Move && copy {
+                moving.stamp(&self.session);
+            }
+            moving.catch(at, handle);
+            return Ok(Feedback::default());
+        }
+        let edit = self.start_pixels()?;
+        if let Some(Gesture::Pixels(moving)) = &mut self.gesture {
+            moving.catch(at, handle);
+        }
+        Ok(Feedback {
+            edits: edit.into_iter().collect(),
+            picked: None,
+        })
+    }
+
+    /// Drags the caught handle of the floating pixels to `at`.
+    pub fn drag_pixels(&mut self, at: Position) -> Result<Feedback> {
+        let modifiers = self.modifiers;
+        let Some(Gesture::Pixels(moving)) = &mut self.gesture else {
+            return Ok(Feedback::default());
+        };
+        if !moving.dragging() {
+            return Ok(Feedback::default());
+        }
+        moving.drag(at, modifiers);
+        let edit = moving.redraw(&mut self.session)?;
+        Ok(Feedback {
+            edits: edit.into_iter().collect(),
+            picked: None,
+        })
+    }
+
+    /// Ends a drag of the floating pixels; they keep floating.
+    pub fn release_pixels(&mut self) -> Result<Feedback> {
+        let Some(Gesture::Pixels(moving)) = &mut self.gesture else {
+            return Ok(Feedback::default());
+        };
+        moving.release();
+        let edit = moving.redraw_mask(&mut self.session)?;
+        Ok(Feedback {
+            edits: edit.into_iter().collect(),
+            picked: None,
+        })
+    }
+
+    /// Drops floating pixels where they are, like Enter in LibreSprite.
+    /// Returns whether there were any. Esc also deselects afterwards.
+    pub fn drop_pixels(&mut self) -> bool {
+        let moving = self.moving_pixels();
+        if moving {
+            self.finish();
+        }
+        moving
+    }
+
+    /// How scaled and turned pixels are drawn. LibreSprite starts with the
+    /// fast algorithm.
+    pub fn set_rotation_algorithm(&mut self, algorithm: RotationAlgorithm) -> Result<Option<Edit>> {
+        self.rotation = algorithm;
+        self.change_pixels(|moving| moving.set_algorithm(algorithm))
+            .unwrap_or(Ok(None))
+    }
+
+    /// Whether floating indexed pixels of the transparent index cover the
+    /// layer. `None`, the default, makes them opaque on background layers
+    /// only, like LibreSprite's automatic opacity.
+    pub fn set_pixels_opaque(&mut self, opaque: Option<bool>) -> Result<Option<Edit>> {
+        self.opaque = opaque;
+        let background = self
+            .layer
+            .and_then(|layer| self.sprite().layer(layer))
+            .is_some_and(Layer::background);
+        self.change_pixels(|moving| moving.set_opaque(opaque.unwrap_or(background)))
+            .unwrap_or(Ok(None))
+    }
+
+    /// Mirrors the selected pixels of the current cel, or the whole cel
+    /// without a shown selection, like LibreSprite's flip command.
+    /// Floating pixels are mirrored where they are.
+    pub fn flip_selection(&mut self, flip: Flip) -> Result<Option<Edit>> {
+        if let Some(result) = self.change_pixels(|moving| moving.flip(flip)) {
+            return result;
+        }
+        self.finish();
+        let layer = self
+            .layer
+            .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
+        self.session
+            .flip_cel(self.frame, layer, flip, self.background)
+    }
+
+    /// Turns the selected pixels, which then float, or the whole current
+    /// cel without a shown selection, like LibreSprite's rotate command.
+    pub fn rotate_selection(&mut self, turn: Turn) -> Result<Option<Edit>> {
+        let degrees = f64::from(turn.degrees());
+        if let Some(result) = self.change_pixels(|moving| moving.rotate(degrees)) {
+            return result;
+        }
+        self.finish();
+        let layer = self
+            .layer
+            .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
+        if self.sprite().cel(self.frame, layer).is_none() {
+            return Ok(None);
+        }
+        if self.mask().is_none() {
+            return self.session.turn_cel(self.frame, layer, turn);
+        }
+        let lifted = self.start_pixels()?;
+        let turned = self
+            .change_pixels(|moving| moving.rotate(degrees))
+            .expect("the pixels float")?;
+        Ok(merge_edits(lifted, turned))
+    }
+
+    /// Moves the shown selection without its pixels.
+    pub fn move_selection(&mut self, dx: i32, dy: i32) -> Result<Option<Edit>> {
+        self.finish();
+        self.session.move_selection(dx, dy)
+    }
+
+    /// Moves the selected pixels, which then float, like LibreSprite's
+    /// move selection content command. With `wrap` they shift inside the
+    /// selection bounds instead and are dropped at once.
+    pub fn move_selection_content(&mut self, dx: i32, dy: i32, wrap: bool) -> Result<Option<Edit>> {
+        if wrap {
+            self.finish();
+            let layer = self
+                .layer
+                .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
+            return self.session.shift_cel(self.frame, layer, dx, dy);
+        }
+        if let Some(result) = self.change_pixels(|moving| moving.translate(dx, dy)) {
+            return result;
+        }
+        if self.mask().is_none() {
+            return Ok(None);
+        }
+        let lifted = self.start_pixels()?;
+        let moved = self
+            .change_pixels(|moving| moving.translate(dx, dy))
+            .expect("the pixels float")?;
+        Ok(merge_edits(lifted, moved))
+    }
+
+    /// Lifts the selected pixels of the current cel.
+    fn start_pixels(&mut self) -> Result<Option<Edit>> {
+        self.finish();
+        let layer = self
+            .layer
+            .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
+        let (moving, edit) = MovingPixels::start(
+            &mut self.session,
+            self.frame,
+            layer,
+            self.modifiers.copy_selection,
+            self.background,
+            self.opaque,
+            self.rotation,
+        )?;
+        self.gesture = Some(Gesture::Pixels(Box::new(moving)));
+        Ok(edit)
+    }
+
+    /// Changes floating pixels and draws them again; `None` when no pixels
+    /// float.
+    fn change_pixels(
+        &mut self,
+        change: impl FnOnce(&mut MovingPixels),
+    ) -> Option<Result<Option<Edit>>> {
+        let Some(Gesture::Pixels(moving)) = &mut self.gesture else {
+            return None;
+        };
+        change(moving);
+        Some(moving.redraw(&mut self.session))
+    }
+
+    /// Whether a press of `tool` at `at` catches the selected pixels, like
+    /// `Editor::isInsideSelection`.
+    fn presses_pixels(&self, tool: &dyn Tool, at: Position) -> bool {
+        tool.selects()
+            && self.button == Button::Primary
+            && !self.modifiers.add_selection
+            && !self.modifiers.subtract_selection
+            && self.layer.is_some()
+            && self.mask().is_some_and(|mask| mask.contains(at.0, at.1))
+    }
+
     fn context<'a>(&'a self, color: Rgba, rendered: Option<&'a Image>) -> ToolContext<'a> {
         ToolContext {
             sprite: self.session.sprite(),
@@ -666,6 +913,13 @@ impl Document {
                     feedback.edits.extend(edit);
                 }
                 Command::Pick(color) => feedback.picked = Some(color),
+                Command::MoveCel { dx, dy } => {
+                    let layer = self
+                        .layer
+                        .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
+                    let edit = self.session.move_cel(self.frame, layer, dx, dy)?;
+                    feedback.edits.extend(edit);
+                }
             }
         }
         Ok(feedback)
@@ -677,6 +931,17 @@ impl Document {
         if self.layer.and_then(|id| sprite.layer(id)).is_none() {
             self.layer = first_layer(sprite);
         }
+    }
+}
+
+/// Two edits of one call as one, for the frontend's redraw.
+fn merge_edits(first: Option<Edit>, second: Option<Edit>) -> Option<Edit> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(Edit {
+            revision: second.revision,
+            region: first.region.merge(second.region),
+        }),
+        (first, second) => second.or(first),
     }
 }
 

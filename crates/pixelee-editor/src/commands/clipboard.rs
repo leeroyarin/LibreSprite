@@ -284,48 +284,13 @@ impl Session {
             return Ok(None);
         };
         let mask = sprite.selection().mask.clone();
-        let bounds = cel_bounds(sprite, frame, layer).expect("a copied cel has pixels");
-        let points: Vec<(u16, u16)> = mask
-            .spans()
-            .into_iter()
-            .flat_map(|(left, y, right)| (left..=right).map(move |x| (x, y)))
-            .filter(|&(x, y)| contains(bounds, x, y))
-            .filter_map(|(x, y)| Some((u16::try_from(x).ok()?, u16::try_from(y).ok()?)))
-            .collect();
-        let on_background = sprite.layer(layer).is_some_and(Layer::background);
-        let pixels = if on_background {
-            let [r, g, b, _] = background;
-            let ink = InkPaint {
-                ink: Ink::Copy,
-                primary: [r, g, b, 255],
-                secondary: [r, g, b, 255],
-                opacity: 255,
-                tiled: TiledMode::default(),
-            };
-            sprite.ink_pixels(frame, layer, &points, &ink)
-        } else {
-            let clear = clear_value(sprite);
-            points
-                .iter()
-                .filter(|&&(x, y)| x < sprite.width && y < sprite.height)
-                .map(|&point| (point, clear))
-                .collect()
-        };
         let edit = self.apply(|sprite| {
-            let old_bounds = cel_bounds(sprite, frame, layer);
-            let region = if sprite.paint_native(frame, layer, &pixels)? {
-                paint_region(sprite, frame, layer, &points, old_bounds)
-            } else {
-                Region::Metadata
-            };
-            if !on_background {
-                trim_cel(sprite, frame, layer)?;
-            }
+            let region = clear_mask(sprite, frame, layer, &mask, background)?;
             sprite.set_selection(Selection {
                 mask,
                 visible: false,
             });
-            Ok(Some(region))
+            Ok(Some(region.unwrap_or(Region::Metadata)))
         })?;
         Ok(Some((copied, edit.expect("cutting deselects"))))
     }
@@ -518,10 +483,60 @@ fn paste_mask(sprite: &Sprite, content: &ClipboardImage, image: &Image, view: Re
     mask
 }
 
+/// Clears the pixels of a cel under `mask`, like LibreSprite's
+/// `cmd::ClearMask`, and trims transparent layers like `cmd::TrimCel`.
+/// Background layers are cleared to `background`, made opaque; other layers
+/// become transparent. Returns `None` when nothing changed.
+pub(crate) fn clear_mask(
+    sprite: &mut Sprite,
+    frame: u16,
+    layer: LayerId,
+    mask: &Mask,
+    background: Rgba,
+) -> Result<Option<Region>> {
+    let Some(bounds) = cel_bounds(sprite, frame, layer) else {
+        return Ok(None);
+    };
+    let points: Vec<(u16, u16)> = mask
+        .spans()
+        .into_iter()
+        .flat_map(|(left, y, right)| (left..=right).map(move |x| (x, y)))
+        .filter(|&(x, y)| contains(bounds, x, y))
+        .filter_map(|(x, y)| Some((u16::try_from(x).ok()?, u16::try_from(y).ok()?)))
+        .collect();
+    let on_background = sprite.layer(layer).is_some_and(Layer::background);
+    let pixels = if on_background {
+        let [r, g, b, _] = background;
+        let ink = InkPaint {
+            ink: Ink::Copy,
+            primary: [r, g, b, 255],
+            secondary: [r, g, b, 255],
+            opacity: 255,
+            tiled: TiledMode::default(),
+        };
+        sprite.ink_pixels(frame, layer, &points, &ink)
+    } else {
+        let clear = clear_value(sprite);
+        points
+            .iter()
+            .filter(|&&(x, y)| x < sprite.width && y < sprite.height)
+            .map(|&point| (point, clear))
+            .collect()
+    };
+    let old_bounds = cel_bounds(sprite, frame, layer);
+    let region = sprite
+        .paint_native(frame, layer, &pixels)?
+        .then(|| paint_region(sprite, frame, layer, &points, old_bounds));
+    if !on_background {
+        trim_cel(sprite, frame, layer)?;
+    }
+    Ok(region)
+}
+
 /// Shrinks a transparent layer's cel to its content, or removes it when it
 /// has none, like LibreSprite's `TrimCel`. Pixels shared with other frames
 /// are not cropped, because each linked cel keeps its own position.
-fn trim_cel(sprite: &mut Sprite, frame: u16, layer: LayerId) -> Result<()> {
+pub(crate) fn trim_cel(sprite: &mut Sprite, frame: u16, layer: LayerId) -> Result<()> {
     let (Some(cel), Some(image)) = (sprite.cel(frame, layer), sprite.image(frame, layer)) else {
         return Ok(());
     };
@@ -553,14 +568,14 @@ fn trim_cel(sprite: &mut Sprite, frame: u16, layer: LayerId) -> Result<()> {
 }
 
 /// The value of a cleared pixel: the transparent index or transparent black.
-fn clear_value(sprite: &Sprite) -> [u8; 4] {
+pub(crate) fn clear_value(sprite: &Sprite) -> [u8; 4] {
     match sprite.depth {
         Depth::Indexed => [sprite.transparent, 0, 0, 0],
         _ => [0; 4],
     }
 }
 
-fn contains(rect: Rect, x: i32, y: i32) -> bool {
+pub(crate) fn contains(rect: Rect, x: i32, y: i32) -> bool {
     (rect.x..rect.x + i32::from(rect.w)).contains(&x)
         && (rect.y..rect.y + i32::from(rect.h)).contains(&y)
 }

@@ -20,7 +20,7 @@ pub enum Region {
 }
 
 impl Region {
-    fn merge(self, other: Self) -> Self {
+    pub(crate) fn merge(self, other: Self) -> Self {
         match (self, other) {
             (Self::Metadata, region) | (region, Self::Metadata) => region,
             (
@@ -155,6 +155,13 @@ impl Session {
                 region: None,
             });
         }
+    }
+
+    /// The document when the open gesture began, or now outside a gesture.
+    pub(crate) fn gesture_start(&self) -> &Sprite {
+        self.gesture
+            .as_ref()
+            .map_or(&self.history.sprite, |gesture| &gesture.before)
     }
 
     /// Records the open gesture as one undo step if it changed the document.
@@ -546,7 +553,7 @@ pub(crate) fn paint_region(
     }
 }
 
-fn clip(rect: Rect, sprite: &Sprite) -> Option<Rect> {
+pub(crate) fn clip(rect: Rect, sprite: &Sprite) -> Option<Rect> {
     let left = rect.x.max(0);
     let top = rect.y.max(0);
     let right = (rect.x + i32::from(rect.w)).min(i32::from(sprite.width));
@@ -559,7 +566,7 @@ fn clip(rect: Rect, sprite: &Sprite) -> Option<Rect> {
     })
 }
 
-fn union(first: Rect, second: Rect) -> Rect {
+pub(crate) fn union(first: Rect, second: Rect) -> Rect {
     let x = first.x.min(second.x);
     let y = first.y.min(second.y);
     let right = (first.x + i32::from(first.w)).max(second.x + i32::from(second.w));
