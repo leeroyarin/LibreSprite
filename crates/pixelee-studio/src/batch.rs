@@ -2,6 +2,9 @@
 
 use crate::{Result, atlas};
 use pixelee_codecs::{Capabilities, FormatId, Project, format_for_path};
+use pixelee_core::quantize::{
+    ColorModeOptions, DitheringAlgorithm, DitheringMatrix, DitheringOptions,
+};
 use pixelee_core::{Depth, LayerId, Rect, Sprite};
 use pixelee_editor::Document;
 use std::collections::BTreeMap;
@@ -24,6 +27,13 @@ Usage: pixelee-studio [OPTIONS] [FILES]...
       --scale FACTOR          Resize previously opened sprites
       --shrink-to W,H         Shrink previously opened sprites to fit
       --crop X,Y,W,H          Apply a crop on each subsequent save
+      --color-mode MODE       Convert previously opened sprites to rgb, grayscale, or indexed
+      --dithering-algorithm ALGORITHM
+                              none (default), ordered, old, or error-diffusion for
+                              later RGB to indexed conversions
+      --dithering-matrix MATRIX
+                              bayer8x8 (default), bayer4x4, or bayer2x2 for later
+                              ordered and old dithering
       --sheet PNG             Export a sprite sheet image
       --data JSON             Write sheet metadata to a file instead of stdout
       --format FORMAT         json-hash (default) or json-array
@@ -82,6 +92,9 @@ pub enum Action {
     Scale(f64),
     Shrink(u16, u16),
     Crop(Rect),
+    ColorMode(Depth),
+    DitheringAlgorithm(DitheringAlgorithm),
+    DitheringMatrix(DitheringMatrix),
     Verbose,
 }
 
@@ -234,6 +247,25 @@ pub fn parse(args: Vec<OsString>) -> Result<Invocation> {
                     h: positive(h, option)?,
                 })
             }
+            "--color-mode" => Action::ColorMode(match string()?.as_str() {
+                "rgb" => Depth::Rgba,
+                "grayscale" => Depth::Grayscale,
+                "indexed" => Depth::Indexed,
+                _ => return Err("--color-mode requires rgb, grayscale, or indexed".into()),
+            }),
+            "--dithering-algorithm" => {
+                Action::DitheringAlgorithm(DitheringAlgorithm::from_name(&string()?).ok_or(
+                    "--dithering-algorithm requires none, ordered, old, or error-diffusion",
+                )?)
+            }
+            "--dithering-matrix" => {
+                let name = string()?;
+                Action::DitheringMatrix(DitheringMatrix::named(&name).ok_or_else(|| {
+                    format!(
+                        "unknown dithering matrix {name:?}; --dithering-matrix requires                          bayer8x8, bayer4x4, or bayer2x2"
+                    )
+                })?)
+            }
             _ => return Err(format!("unknown option {option:?}; see --help").into()),
         };
         actions.push(action);
@@ -305,6 +337,8 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
     let mut crop = None;
     let mut verbose = false;
     let mut storage = BTreeMap::new();
+    let mut dithering = DitheringAlgorithm::None;
+    let mut matrix = DitheringMatrix::default();
     for action in actions {
         match action {
             Action::Open(path) => {
@@ -402,6 +436,22 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                 }
             }
             Action::Crop(bounds) => crop = Some(bounds),
+            Action::ColorMode(depth) => {
+                let options = ColorModeOptions::new()
+                    .with_dithering(DitheringOptions::new(dithering).with_matrix(matrix.clone()));
+                for entry in &mut documents {
+                    if verbose {
+                        eprintln!("Changing the color mode of {}", entry.path.display());
+                    }
+                    entry
+                        .editor
+                        .session_mut()
+                        .set_color_mode_with(depth, &options)
+                        .map_err(|error| format!("{}: {error}", entry.path.display()))?;
+                }
+            }
+            Action::DitheringAlgorithm(algorithm) => dithering = algorithm,
+            Action::DitheringMatrix(choice) => matrix = choice,
             Action::Sheet(path) => options.image = Some(path),
             Action::Data(path) => options.data = Some(path),
             Action::Array(array) => options.array = array,

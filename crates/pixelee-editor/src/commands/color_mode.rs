@@ -5,7 +5,7 @@
 //! `src/app/commands/cmd_color_quantization.cpp`.
 
 use pixelee_codecs::{Error, Result};
-use pixelee_core::quantize::Dithering;
+use pixelee_core::quantize::{ColorModeOptions, Dithering};
 use pixelee_core::{Depth, PaletteEntry, Sprite};
 
 use crate::{Document, Edit, Region, Session};
@@ -25,9 +25,19 @@ impl Session {
     /// LibreSprite's `ChangePixelFormat` command. Dithering applies to RGBA
     /// images converted to indexed.
     pub fn set_color_mode(&mut self, depth: Depth, dithering: Dithering) -> Result<Option<Edit>> {
+        self.set_color_mode_with(depth, &dithering.into())
+    }
+
+    /// [`Session::set_color_mode`] with a dithering algorithm, matrix and
+    /// factor, color matching and a gray method, as one undo step.
+    pub fn set_color_mode_with(
+        &mut self,
+        depth: Depth,
+        options: &ColorModeOptions,
+    ) -> Result<Option<Edit>> {
         self.apply(|sprite| {
             Ok(sprite
-                .set_color_mode(depth, dithering)?
+                .set_color_mode_with(depth, options)?
                 .then_some(Region::Document))
         })
     }
@@ -98,6 +108,16 @@ impl Document {
     pub fn set_color_mode(&mut self, depth: Depth, dithering: Dithering) -> Result<Option<Edit>> {
         self.finish();
         self.session_mut().set_color_mode(depth, dithering)
+    }
+
+    /// [`Session::set_color_mode_with`] after finishing any open gesture.
+    pub fn set_color_mode_with(
+        &mut self,
+        depth: Depth,
+        options: &ColorModeOptions,
+    ) -> Result<Option<Edit>> {
+        self.finish();
+        self.session_mut().set_color_mode_with(depth, options)
     }
 
     /// [`Session::palette_from_sprite`] for the current frame after finishing
