@@ -5,6 +5,7 @@
 pub mod ase;
 mod flic;
 pub mod msk;
+pub mod palette;
 mod pcx;
 pub mod pixly;
 pub mod png_codec;
@@ -16,7 +17,7 @@ pub use registry::{
     format_for_path, formats, frame_export_extensions, read_extensions, write_extensions,
 };
 
-use pixelee_core::Sprite;
+use pixelee_core::{PaletteEntry, Sprite};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -47,6 +48,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Project {
     pub sprite: Sprite,
     source: Option<ase::Source>,
+    source_palette: Vec<PaletteEntry>,
 }
 
 impl Project {
@@ -54,6 +56,7 @@ impl Project {
         Self {
             sprite,
             source: None,
+            source_palette: Vec::new(),
         }
     }
 

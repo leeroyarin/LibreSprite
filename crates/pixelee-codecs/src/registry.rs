@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use crate::{Error, Project, Result, ase, pixly, raster};
+use crate::{Error, Project, Result, ase, pixly, png_codec, raster};
 use pixelee_core::{Depth, Sprite};
 use std::io::Cursor;
 use std::ops::{BitOr, BitOrAssign};
@@ -244,7 +244,14 @@ static FORMATS: [Format; 12] = [
         sidecar_extension: None,
         capabilities: STILL_ALPHA_RASTER.union(Capabilities::PALETTES),
         max_read_bytes: crate::MAX_FILE_BYTES,
-        read: |bytes, _| raster::decode(FormatId::Png, &bytes).map(Project::new),
+        read: |bytes, _| {
+            let mut source_palette = Vec::new();
+            let sprite = png_codec::decode_with_source_palette(&bytes, Some(&mut source_palette))?;
+            Ok(Project {
+                source_palette,
+                ..Project::new(sprite)
+            })
+        },
         write: |_, sprite| encode_single_file_raster(FormatId::Png, sprite, 0),
         write_frame: Some(|sprite, frame| encode_raster_bytes(FormatId::Png, sprite, frame)),
     },

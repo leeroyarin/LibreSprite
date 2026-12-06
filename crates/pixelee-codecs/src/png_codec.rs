@@ -6,6 +6,13 @@ use png::{BitDepth, ColorType, Decoder, Encoder, Limits, Transformations};
 use std::io::{Cursor, Write};
 
 pub fn decode(bytes: &[u8]) -> Result<Sprite> {
+    decode_with_source_palette(bytes, None)
+}
+
+pub(crate) fn decode_with_source_palette(
+    bytes: &[u8],
+    source_palette: Option<&mut Vec<PaletteEntry>>,
+) -> Result<Sprite> {
     let mut decoder = Decoder::new_with_limits(
         Cursor::new(bytes),
         Limits {
@@ -71,16 +78,20 @@ pub fn decode(bytes: &[u8]) -> Result<Sprite> {
             let transparent =
                 if let Some(index) = palette.iter().position(|entry| entry.color[3] == 0) {
                     index as u8
-                } else if palette.len() < 256 {
+                } else {
+                    // Sprite decoding can add a transparent entry or discard the indexed table.
+                    if let Some(source) = source_palette {
+                        source.extend_from_slice(&palette);
+                    }
+                    if palette.len() == 256 {
+                        return opaque_indexed_as_rgba(width, height, &pixels, &palette);
+                    }
                     let index = palette.len() as u8;
                     palette.push(PaletteEntry {
                         color: [0; 4],
                         name: None,
                     });
                     index
-                } else {
-                    // An opaque 256-color PNG has no spare index for ASE transparency.
-                    return opaque_indexed_as_rgba(width, height, &pixels, &palette);
                 };
             let image = Image::from_bytes(width, height, Depth::Indexed, pixels)?;
             let mut sprite = Sprite::from_image(image)?;

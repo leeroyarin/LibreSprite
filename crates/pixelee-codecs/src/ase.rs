@@ -287,6 +287,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
             bytes,
             unhandled,
         }),
+        source_palette: Vec::new(),
         sprite,
     })
 }
