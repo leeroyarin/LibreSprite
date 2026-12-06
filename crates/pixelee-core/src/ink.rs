@@ -6,6 +6,7 @@
 //! `src/doc/blend_funcs.cpp` and the palette search of `src/doc/palette.cpp`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::{Depth, Image, LayerId, Mask, PaletteEntry, Rgba, Sprite};
 
@@ -55,6 +56,13 @@ pub enum Ink {
     /// palette indices, when it has two or more entries. `forward` steps
     /// toward later entries, as LibreSprite's right button does.
     Shading { ramp: Vec<u8>, forward: bool },
+    /// Paints the colors of an image brush, like LibreSprite's brush ink.
+    /// The image repeats from `origin`: each canvas pixel takes the image
+    /// pixel at its offset from `origin`, wrapped to the image size.
+    Brush {
+        image: Arc<Image>,
+        origin: (i32, i32),
+    },
 }
 
 /// LibreSprite's tiled mode: painting past an edge continues on the
@@ -155,6 +163,13 @@ fn gray_merge(backdrop: Pixel, src: Pixel, opacity: u8) -> Pixel {
 
 fn gray([v, a, ..]: Pixel) -> Rgba {
     [v, v, v, a]
+}
+
+/// The brush ink's grayscale value, `graya(r + g + b / 3, a)` with the
+/// missing parentheses and the 8-bit truncation of LibreSprite.
+fn brush_gray([r, g, b, a]: Rgba) -> Pixel {
+    let value = i32::from(r) + i32::from(g) + i32::from(b) / 3;
+    [value as u8, a, 0, 0]
 }
 
 /// LibreSprite's grayscale value of a color: its HSV value.
@@ -545,6 +560,40 @@ impl InkPaint {
                     Depth::Rgba => entry,
                     Depth::Grayscale => [hsv_value(entry), entry[3], 0, 0],
                     Depth::Indexed => [next as u8, 0, 0, 0],
+                }
+            }
+            Ink::Brush { image, origin } => {
+                // `BrushInkProcessing` in `ink_processing.h`.
+                let u = (x - origin.0).rem_euclid(i32::from(image.width()).max(1));
+                let v = (y - origin.1).rem_euclid(i32::from(image.height()).max(1));
+                let value = image.pixel(u as u16, v as u16)?;
+                let mut color = [0; 4];
+                color[..value.len()].copy_from_slice(value);
+                match (depth, image.depth()) {
+                    (Depth::Rgba, brush) => {
+                        let color = match brush {
+                            Depth::Rgba => color,
+                            Depth::Indexed => target.entry(color[0]),
+                            // LibreSprite reads past its palette here.
+                            Depth::Grayscale => gray(color),
+                        };
+                        rgba_normal(src, color, opacity)
+                    }
+                    (Depth::Grayscale, brush) => {
+                        let color = match brush {
+                            Depth::Rgba => brush_gray(color),
+                            Depth::Indexed => brush_gray(target.entry(color[0])),
+                            Depth::Grayscale => color,
+                        };
+                        gray_normal(src, color, opacity)
+                    }
+                    (Depth::Indexed, Depth::Indexed) => color,
+                    (Depth::Indexed, Depth::Rgba) => {
+                        [find_bestfit(target.palette, color, Some(0)), 0, 0, 0]
+                    }
+                    (Depth::Indexed, Depth::Grayscale) => {
+                        [find_bestfit(target.palette, gray(color), Some(0)), 0, 0, 0]
+                    }
                 }
             }
         })

@@ -3,8 +3,11 @@
 use super::ink::{InkOptions, Replace, eraser};
 use super::symmetry::Symmetry;
 use crate::{Command, InkSource, Point, Position, Tool, ToolContext};
+use pixelee_core::brush::BrushPattern;
 use pixelee_core::ink::wrap;
-use pixelee_core::{Brush as Shape, BrushType, Freehand, FreehandAlgorithm, Ink, InkPaint, Sprite};
+use pixelee_core::{
+    Brush as Shape, BrushType, Freehand, FreehandAlgorithm, Ink, InkPaint, InkType, Sprite,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -26,6 +29,10 @@ pub struct Brush {
     /// The last pointer position and a counter, for the jumble ink.
     last: (i32, i32),
     seed: u32,
+    /// A custom brush that replaces `shape` while it is set.
+    image: Option<Shape>,
+    /// Whether the next image brush stamp is the first of the stroke.
+    first_stamp: bool,
 }
 
 impl Brush {
@@ -60,6 +67,8 @@ impl Brush {
             replace: Replace::default(),
             last: (0, 0),
             seed: 0,
+            image: None,
+            first_stamp: true,
         }
     }
 
@@ -98,6 +107,19 @@ impl Brush {
 
     pub fn set_replace(&mut self, replace: Replace) {
         self.replace = replace;
+    }
+
+    /// The custom brush in use instead of `shape`, like LibreSprite's
+    /// active image brush. `shape` keeps the tool's own brush settings.
+    pub fn image_brush(&self) -> Option<&Shape> {
+        self.image.as_ref()
+    }
+
+    /// Sets or discards the custom brush. Takes effect at the next press.
+    /// The pencil paints its colors unless the shading ink is chosen; the
+    /// other tools only use its shape.
+    pub fn set_image_brush(&mut self, brush: Option<Shape>) {
+        self.image = brush;
     }
 }
 
@@ -294,7 +316,66 @@ impl Brush {
             }
         };
         self.last = at;
+        if self.image.is_some() {
+            return self.paint_image(context, centers, ink, source);
+        }
         paint(stamp(context, &self.shape, centers), ink, source)
+    }
+
+    /// Stamps the custom brush like LibreSprite's `BrushPointShape`, which
+    /// moves the pattern origin to a stamp's corner at the first stamp of a
+    /// stroke when aligned to the destination, and at every stamp in paint
+    /// brush mode. The pencil paints with the brush ink and the tool
+    /// opacity, as `PaintInk` and `ToolLoopImpl` do for image brushes.
+    fn paint_image(
+        &mut self,
+        context: &ToolContext,
+        centers: &[(i32, i32)],
+        ink: InkPaint,
+        source: InkSource,
+    ) -> Vec<Command> {
+        let brush_ink = self.kind == Kind::Pencil && self.ink.ink != InkType::Shading;
+        let opacity = self.ink.opacity;
+        let Some(image) = self.image.as_mut() else {
+            return Vec::new();
+        };
+        let bounds = image.bounds();
+        let pattern = image.pattern();
+        let ink_for = |image: &Shape| match image.ink().filter(|_| brush_ink) {
+            Some(brush) => InkPaint {
+                ink: brush,
+                opacity,
+                ..ink.clone()
+            },
+            None => ink.clone(),
+        };
+        let mut commands = Vec::new();
+        let mut runs = Vec::new();
+        for &center in centers {
+            for (x, y) in symmetric(context, center, (bounds.w, bounds.h)) {
+                let corner = (x + bounds.x, y + bounds.y);
+                let first = std::mem::take(&mut self.first_stamp);
+                if (first && pattern != BrushPattern::AlignedToSource)
+                    || (!first && pattern == BrushPattern::PaintBrush)
+                {
+                    image.set_pattern_origin(corner);
+                }
+                image.stamp(x, y, |x1, y, x2| {
+                    canvas_run(context, (x1, y, x2), &mut runs)
+                });
+                // Each paint brush stamp has its own origin; later stamps win.
+                if pattern == BrushPattern::PaintBrush {
+                    let points = covered(context.sprite, &runs);
+                    commands.extend(paint(points, ink_for(image), source));
+                    runs.clear();
+                }
+            }
+        }
+        if !runs.is_empty() {
+            let points = covered(context.sprite, &runs);
+            commands.extend(paint(points, ink_for(image), source));
+        }
+        commands
     }
 }
 
@@ -332,6 +413,7 @@ impl Tool for Brush {
     fn press(&mut self, context: &ToolContext, at: Position) -> Vec<Command> {
         self.stroke = Freehand::new(self.algorithm, self.shape.size());
         self.last = at;
+        self.first_stamp = true;
         let centers = self.stroke.press(at.0, at.1);
         self.paint(context, &centers, at)
     }

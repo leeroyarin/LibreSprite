@@ -3,21 +3,47 @@
 //! Brush shapes and freehand strokes, ported from LibreSprite's `doc::Brush`
 //! (`src/doc/brush.cpp`), the Allegro line and ellipse algorithms
 //! (`src/doc/algo.cpp`), the polygon fill (`src/doc/algorithm/polygon.cpp`),
-//! and the freehand intertwiners (`src/app/tools/intertwiners.h`).
+//! and the freehand intertwiners (`src/app/tools/intertwiners.h`). Image
+//! brushes follow `Brush::setImage` and `Brush::setImageColor`, and their
+//! shape follows `doc::CompressedImage`.
 
-use crate::Rect;
+use crate::ink::{Ink, Pixel};
+use crate::{Depth, Image, Rect};
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 pub const MIN_SIZE: u16 = 1;
 pub const MAX_SIZE: u16 = 256;
 
-/// The generated brush shapes. Image brushes are custom brushes.
+/// The brush shapes. `Image` is a custom brush made from pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum BrushType {
     #[default]
     Circle,
     Square,
     Line,
+    Image,
+}
+
+/// How an image brush repeats its pixels, like LibreSprite's `BrushPattern`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BrushPattern {
+    /// The pattern stays where the brush was taken from.
+    #[default]
+    AlignedToSource,
+    /// The pattern starts at the first stamp of each stroke.
+    AlignedToDestination,
+    /// The pattern starts at every stamp, so each stamp shows the whole image.
+    PaintBrush,
+}
+
+/// Which brush color [`Brush::set_image_color`] replaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ImageColor {
+    /// The foreground color.
+    Main,
+    /// The background color.
+    Background,
 }
 
 /// A run of set pixels on one mask row, in mask coordinates.
@@ -28,15 +54,33 @@ pub struct Span {
     pub w: i32,
 }
 
-/// A brush mask generated from a shape, a size, and an angle in degrees.
+/// A brush mask generated from a shape, a size, and an angle in degrees, or
+/// taken from an image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Brush {
     kind: BrushType,
     size: u16,
     angle: i32,
-    side: i32,
+    width: i32,
+    height: i32,
     bits: Vec<bool>,
     spans: Vec<Span>,
+    image: Option<BrushImage>,
+    pattern: BrushPattern,
+    pattern_origin: (i32, i32),
+}
+
+/// The pixels of an image brush.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BrushImage {
+    /// The pixels as painted, after any color replacement.
+    image: Arc<Image>,
+    /// The pixels before the first color replacement.
+    original: Option<Arc<Image>>,
+    /// The mask color of indexed images.
+    transparent: u8,
+    main: Option<Pixel>,
+    background: Option<Pixel>,
 }
 
 impl Default for Brush {
@@ -46,20 +90,44 @@ impl Default for Brush {
 }
 
 impl Brush {
-    /// Sizes outside 1 to 256 are clamped, like LibreSprite's brush size field.
+    /// Sizes outside 1 to 256 are clamped, like LibreSprite's brush size
+    /// field. The image type has no pixels to draw, so it gives an empty
+    /// mask, or one pixel at size 1, as `Brush::regenerate` does.
     pub fn new(kind: BrushType, size: u16, angle: i32) -> Self {
         let size = size.clamp(MIN_SIZE, MAX_SIZE);
         let mut mask = Mask::new(side(kind, size, angle));
         mask.generate(kind, i32::from(size), angle);
-        let spans = mask.spans();
+        let spans = spans(&mask.bits, mask.side);
         Self {
             kind,
             size,
             angle,
-            side: mask.side,
+            width: mask.side,
+            height: mask.side,
             bits: mask.bits,
             spans,
+            image: None,
+            pattern: BrushPattern::default(),
+            pattern_origin: (0, 0),
         }
+    }
+
+    /// An image brush, like a new LibreSprite brush after `setImage`: its
+    /// size and angle stay 1 and 0. Pixels other than the mask color form
+    /// its shape. The mask color is `transparent` for indexed images and the
+    /// zero pixel for others, as `new_image_from_mask` sets it.
+    pub fn from_image(image: Image, transparent: u8) -> Self {
+        let mut brush = Self::new(BrushType::Circle, MIN_SIZE, 0);
+        brush.kind = BrushType::Image;
+        brush.image = Some(BrushImage {
+            image: Arc::new(image),
+            original: None,
+            transparent,
+            main: None,
+            background: None,
+        });
+        brush.reshape();
+        brush
     }
 
     pub fn kind(&self) -> BrushType {
@@ -78,18 +146,18 @@ impl Brush {
     /// The mask rectangle relative to the brush center.
     pub fn bounds(&self) -> Rect {
         Rect {
-            x: -self.side / 2,
-            y: -self.side / 2,
-            w: self.side as u16,
-            h: self.side as u16,
+            x: -self.width / 2,
+            y: -self.height / 2,
+            w: self.width as u16,
+            h: self.height as u16,
         }
     }
 
     /// Whether a mask pixel is set. Coordinates start at the mask's top-left corner.
     pub fn contains(&self, x: i32, y: i32) -> bool {
-        (0..self.side).contains(&x)
-            && (0..self.side).contains(&y)
-            && self.bits[(y * self.side + x) as usize]
+        (0..self.width).contains(&x)
+            && (0..self.height).contains(&y)
+            && self.bits[(y * self.width + x) as usize]
     }
 
     /// The set pixels as row runs, top to bottom and left to right.
@@ -100,11 +168,165 @@ impl Brush {
     /// Calls `hline(x1, y, x2)` for each mask run of the brush centered on
     /// `(x, y)`, as LibreSprite's brush point shape does.
     pub fn stamp(&self, x: i32, y: i32, mut hline: impl FnMut(i32, i32, i32)) {
-        let x = x - self.side / 2;
-        let y = y - self.side / 2;
+        let x = x - self.width / 2;
+        let y = y - self.height / 2;
         for span in &self.spans {
             hline(x + span.x, y + span.y, x + span.x + span.w - 1);
         }
+    }
+
+    /// The pixels of an image brush, after any color replacement.
+    pub fn image(&self) -> Option<&Image> {
+        self.image.as_ref().map(|data| data.image.as_ref())
+    }
+
+    pub fn pattern(&self) -> BrushPattern {
+        self.pattern
+    }
+
+    pub fn set_pattern(&mut self, pattern: BrushPattern) {
+        self.pattern = pattern;
+    }
+
+    /// The canvas point where the image pattern starts.
+    pub fn pattern_origin(&self) -> (i32, i32) {
+        self.pattern_origin
+    }
+
+    pub fn set_pattern_origin(&mut self, origin: (i32, i32)) {
+        self.pattern_origin = origin;
+    }
+
+    /// The ink that paints an image brush's colors from the pattern origin,
+    /// like LibreSprite's brush ink. `None` for generated brushes.
+    pub fn ink(&self) -> Option<Ink> {
+        self.image.as_ref().map(|data| Ink::Brush {
+            image: Arc::clone(&data.image),
+            origin: self.pattern_origin,
+        })
+    }
+
+    /// Recolors an image brush, like `Brush::setImageColor`, which
+    /// LibreSprite calls when the foreground or background color changes.
+    /// `color` is in the image's format. Each call starts again from the
+    /// original pixels and applies both colors set so far. Generated
+    /// brushes do not change.
+    pub fn set_image_color(&mut self, which: ImageColor, color: Pixel) {
+        let Some(data) = self.image.as_mut() else {
+            return;
+        };
+        let original = Arc::clone(data.original.get_or_insert_with(|| Arc::clone(&data.image)));
+        match which {
+            ImageColor::Main => data.main = Some(color),
+            ImageColor::Background => data.background = Some(color),
+        }
+        let mut image = (*original).clone();
+        replace_image_colors(&mut image, data.transparent, data.main, data.background);
+        data.image = Arc::new(image);
+        self.reshape();
+    }
+
+    /// Rebuilds the shape of an image brush from its pixels.
+    fn reshape(&mut self) {
+        let Some(data) = &self.image else {
+            return;
+        };
+        let image = &data.image;
+        let (width, height) = (i32::from(image.width()), i32::from(image.height()));
+        let mut bits = Vec::with_capacity((width * height) as usize);
+        for y in 0..image.height() {
+            for x in 0..image.width() {
+                let pixel = image.pixel(x, y).unwrap_or(&[]);
+                bits.push(!is_mask(image.depth(), pixel, data.transparent));
+            }
+        }
+        self.spans = spans(&bits, width);
+        self.width = width;
+        self.height = height;
+        self.bits = bits;
+    }
+}
+
+/// Whether a pixel is the mask color of an image brush.
+fn is_mask(depth: Depth, pixel: &[u8], transparent: u8) -> bool {
+    match depth {
+        Depth::Indexed => pixel.first() == Some(&transparent),
+        _ => pixel.iter().all(|&channel| channel == 0),
+    }
+}
+
+/// A pixel as LibreSprite's packed `color_t`.
+fn pack(depth: Depth, pixel: &[u8]) -> u32 {
+    match depth {
+        Depth::Rgba => u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]),
+        Depth::Grayscale => u32::from(pixel[0]) | u32::from(pixel[1]) << 8,
+        Depth::Indexed => u32::from(pixel[0]),
+    }
+}
+
+/// Ports `replace_image_colors` and `replace_image_colors_indexed` from
+/// `src/doc/brush.cpp`.
+fn replace_image_colors(
+    image: &mut Image,
+    transparent: u8,
+    main: Option<Pixel>,
+    background: Option<Pixel>,
+) {
+    let depth = image.depth();
+    let channels = depth.channels();
+    let (width, height) = (image.width(), image.height());
+    let mut pixels: Vec<u32> = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .map(|(x, y)| pack(depth, image.pixel(x, y).expect("inside the image")))
+        .collect();
+    // The alpha bits and the color bits, or for indexed images the mask color.
+    let (alpha, value, unset) = match depth {
+        Depth::Rgba => (0xff00_0000, 0x00ff_ffff, 0),
+        Depth::Grayscale => (0xff00, 0xff, 0),
+        Depth::Indexed => (0, u32::MAX, u32::from(transparent)),
+    };
+    let transparent_pixel = |pixel: u32| match depth {
+        Depth::Indexed => pixel == unset,
+        _ => pixel & alpha != alpha,
+    };
+    let mut has_alpha = false;
+    let (mut src_main, mut src_bg) = (unset, unset);
+    for &pixel in &pixels {
+        if transparent_pixel(pixel) {
+            has_alpha = true;
+        } else if src_bg == unset {
+            src_main = pixel;
+            src_bg = pixel;
+        } else if pixel != src_bg && src_main == src_bg {
+            src_main = pixel;
+        }
+    }
+    let main = main.map(|color| pack(depth, &color) & value);
+    let background = background.map(|color| pack(depth, &color) & value);
+    let recolor = |pixel: u32, color: u32| (pixel & alpha) | color;
+    for pixel in &mut pixels {
+        let replaced = if has_alpha {
+            // Indexed images keep their mask color; others keep each alpha.
+            if depth == Depth::Indexed && *pixel == unset {
+                None
+            } else {
+                main.or(background)
+            }
+        } else if let Some(main) = main.filter(|_| *pixel != src_bg || src_main == src_bg) {
+            Some(main)
+        } else {
+            background.filter(|_| *pixel == src_bg)
+        };
+        if let Some(color) = replaced {
+            *pixel = recolor(*pixel, color);
+        }
+    }
+    for (index, pixel) in pixels.into_iter().enumerate() {
+        let (x, y) = (
+            (index % usize::from(width)) as u16,
+            (index / usize::from(width)) as u16,
+        );
+        image.set_pixel(x, y, &pixel.to_le_bytes()[..channels]);
     }
 }
 
@@ -125,6 +347,33 @@ fn rotation(radius: i32, angle: i32) -> (i32, i32) {
         (radius * radians.sin() + 0.5) as i32,
         (radius * radians.cos() + 0.5) as i32,
     )
+}
+
+/// The runs of set bits in rows of `width` bits.
+fn spans(bits: &[bool], width: i32) -> Vec<Span> {
+    let mut spans = Vec::new();
+    if width <= 0 {
+        return spans;
+    }
+    for (y, row) in bits.chunks(width as usize).enumerate() {
+        let mut x = 0;
+        while x < row.len() {
+            if row[x] {
+                let start = x;
+                while x < row.len() && row[x] {
+                    x += 1;
+                }
+                spans.push(Span {
+                    x: start as i32,
+                    y: y as i32,
+                    w: (x - start) as i32,
+                });
+            } else {
+                x += 1;
+            }
+        }
+    }
+    spans
 }
 
 struct Mask {
@@ -173,6 +422,7 @@ impl Mask {
                     |x, y| self.pixel(x, y),
                 );
             }
+            BrushType::Image => {}
         }
     }
 
@@ -189,29 +439,6 @@ impl Mask {
         }
         let row = (y * self.side) as usize;
         self.bits[row + x1.max(0) as usize..=row + x2.min(self.side - 1) as usize].fill(true);
-    }
-
-    fn spans(&self) -> Vec<Span> {
-        let mut spans = Vec::new();
-        for (y, row) in self.bits.chunks(self.side as usize).enumerate() {
-            let mut x = 0;
-            while x < row.len() {
-                if row[x] {
-                    let start = x;
-                    while x < row.len() && row[x] {
-                        x += 1;
-                    }
-                    spans.push(Span {
-                        x: start as i32,
-                        y: y as i32,
-                        w: (x - start) as i32,
-                    });
-                } else {
-                    x += 1;
-                }
-            }
-        }
-        spans
     }
 }
 
