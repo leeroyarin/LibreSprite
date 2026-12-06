@@ -5,12 +5,14 @@
 mod blend;
 pub mod brush;
 pub mod convert;
+pub mod fixmath;
 pub mod floodfill;
 mod image;
 pub mod ink;
 pub mod mask;
 mod model;
 mod render;
+pub mod rotate;
 mod tile;
 
 pub use brush::{Brush, BrushType, Freehand, FreehandAlgorithm};

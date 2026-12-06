@@ -99,7 +99,7 @@ fn mul(a: i32, b: i32) -> i32 {
     ((t >> 8) + t) >> 8
 }
 
-fn rgba_normal(backdrop: Rgba, src: Rgba, opacity: u8) -> Rgba {
+pub(crate) fn rgba_normal(backdrop: Rgba, src: Rgba, opacity: u8) -> Rgba {
     if backdrop[3] == 0 {
         return [
             src[0],
@@ -143,7 +143,7 @@ fn rgba_merge(backdrop: Rgba, src: Rgba, opacity: u8) -> Rgba {
 }
 
 /// Grayscale blenders work like the RGBA ones on a value and an alpha.
-fn gray_normal(backdrop: Pixel, src: Pixel, opacity: u8) -> Pixel {
+pub(crate) fn gray_normal(backdrop: Pixel, src: Pixel, opacity: u8) -> Pixel {
     let [v, _, _, a] = rgba_normal(gray(backdrop), gray(src), opacity);
     [v, a, 0, 0]
 }
