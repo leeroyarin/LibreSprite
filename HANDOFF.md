@@ -8,6 +8,8 @@ All Rust work follows [RULES.md](RULES.md). The [architecture review](#architect
 
 For parallel migration work, use the [four-agent plan and task queue](MIGRATION.md) to claim work, post progress, and coordinate integration.
 
+[U03](docs/migration/tasks/U03.md) is paused while A3 verifies peer worktree integration. The shared frame-move edits and recovery patch are recorded in the task card.
+
 The [C++ parity inventory](docs/migration/parity.md) maps the registered commands, tools, codecs, filters, script API and CLI options at `1e88802b4` to Rust source status and follow-up tasks. The [A06 reference matrix](docs/migration/fixtures.md#libresprite-13-capture-on-windows) records the Windows LibreSprite 1.3 captures. Tested pixels and normalized sheet JSON matched. ASE metadata differences remain tracked in A01 and A05. F12 reproduced the same five comparisons.
 
 ## Plan and implementation status
