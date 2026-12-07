@@ -1,0 +1,637 @@
+{
+  "schema_version": 1,
+  "spec_reference": "https://github.com/aseprite/aseprite/blob/main/docs/ase-file-specs.md",
+  "required_coverage": {
+    "header_flags": [
+      1,
+      2,
+      4
+    ],
+    "layer_types": [
+      0,
+      1,
+      2
+    ],
+    "cel_types": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "chunks": [
+      "0x0004",
+      "0x0011",
+      "0x2004",
+      "0x2005",
+      "0x2006",
+      "0x2007",
+      "0x2008",
+      "0x2016",
+      "0x2017",
+      "0x2018",
+      "0x2019",
+      "0x2020",
+      "0x2021",
+      "0x2022",
+      "0x2023"
+    ]
+  },
+  "valid": [
+    {
+      "file": "valid/header-flag-1-layer-opacity.aseprite",
+      "description": "Header flag 1 (layer opacity valid), 32bpp RGBA, image layer type 0, compressed cel type 2.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005"
+      ],
+      "round_trip_mode": "editable",
+      "sha256": "6af5b214a342543bd055e37ecdbd143ae99f9026fec48b55bd4ce7155dd1c6c8"
+    },
+    {
+      "file": "valid/header-flag-2-group-opacity-blend.aseprite",
+      "description": "Header flag 2 (group blend and opacity valid) combined with flag 1 on a group layer (type 1) and child layer (type 0).",
+      "header_flags": [
+        1,
+        2
+      ],
+      "layer_types": [
+        0,
+        1
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005"
+      ],
+      "round_trip_mode": "preserve_header_flag_only",
+      "sha256": "c9fc6b45ca8f008af0579ccf0d38be2e21612f9fab9a2911065a067e0eb94e51"
+    },
+    {
+      "file": "valid/header-flag-4-layer-uuid.aseprite",
+      "description": "Header flag 4 (layers have 16-byte UUID) appended to layer chunk 0x2004.",
+      "header_flags": [
+        1,
+        4
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005"
+      ],
+      "round_trip_mode": "preserve_header_flag_only",
+      "sha256": "4f31a938ff0da813c94119d348deaaa3fdfbccddad5c4bb88695051a01fd3793"
+    },
+    {
+      "file": "valid/layer-type-0-flags-and-blends.aseprite",
+      "description": "Layer type 0 exercising layer flags 1..64 (visible, editable, lock movement, background, prefer linked, collapsed, reference) and classic blend modes.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005"
+      ],
+      "round_trip_mode": "editable",
+      "sha256": "748c2f4db766e30b3165db25c4abedb676470ae61d30c60abcd96ba585f0bb5c"
+    },
+    {
+      "file": "valid/layer-type-1-nested-groups.aseprite",
+      "description": "Nested layer groups (layer type 1) at levels 0..2 including collapsed group flag 32 and child image layers (type 0).",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0,
+        1
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005"
+      ],
+      "round_trip_mode": "editable",
+      "sha256": "c08a7756d4d196447d8fff8e087891b34709cff095815fa9c997b6d2393631c4"
+    },
+    {
+      "file": "valid/layer-type-2-tilemap.aseprite",
+      "description": "Tilemap layer (0x2004 type 2) referencing a tileset chunk (0x2023); rejected as unsupported on open until tilemap model lands.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        2
+      ],
+      "cel_types": [],
+      "chunks": [
+        "0x2004",
+        "0x2023"
+      ],
+      "round_trip_mode": "unsupported_on_open",
+      "sha256": "3568f8da2539ba1a5649038bb0906753907e092b534b5aa15f92ef6fa769ce91"
+    },
+    {
+      "file": "valid/cel-type-0-raw-and-zindex.aseprite",
+      "description": "Cel type 0 (raw uncompressed pixels) with non-zero offsets and positive/negative z-index values.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        0
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005"
+      ],
+      "round_trip_mode": "editable",
+      "sha256": "661f9521aa4dc7f3534fbfe3c532f391c094f5dc5b3554cfca19c9223b2a6ed1"
+    },
+    {
+      "file": "valid/cel-type-1-linked.aseprite",
+      "description": "Cel type 1 (linked cel) on frame 1 pointing to compressed cel on frame 0.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        1,
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005"
+      ],
+      "round_trip_mode": "editable",
+      "sha256": "aacb11da966026e8331150fb37b3f695104f5376e3810923cf4c9ba145d5e501"
+    },
+    {
+      "file": "valid/cel-type-2-compressed-8bpp.aseprite",
+      "description": "Cel type 2 (zlib compressed) in 8bpp Indexed mode with modern 0x2019 palette.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2019"
+      ],
+      "round_trip_mode": "editable",
+      "sha256": "66d972f59c34a96a2dcc4572a2284947f4f677de36771fc090eab527861fc285"
+    },
+    {
+      "file": "valid/cel-type-2-compressed-16bpp.aseprite",
+      "description": "Cel type 2 (zlib compressed) in 16bpp Grayscale mode.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005"
+      ],
+      "round_trip_mode": "editable",
+      "sha256": "6f115f5b77640e2f03cb712950b8a62468101aca9cd0533b7fed42cd5174aa61"
+    },
+    {
+      "file": "valid/cel-type-3-compressed-tilemap.aseprite",
+      "description": "Cel type 3 (compressed tilemap) on tilemap layer with 0x2023 tileset; rejected as unsupported on open until tilemap support lands.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        2
+      ],
+      "cel_types": [
+        3
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2023"
+      ],
+      "round_trip_mode": "unsupported_on_open",
+      "sha256": "48b6c6a2b3e60fc6b7c573d2fba73117bc32620cac9d8800be14bbab43632ade"
+    },
+    {
+      "file": "valid/chunk-0004-old-palette-8bit.aseprite",
+      "description": "Legacy 0x0004 palette chunk (8-bit RGB packets) in 8bpp indexed sprite.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x0004",
+        "0x2004",
+        "0x2005"
+      ],
+      "round_trip_mode": "editable",
+      "sha256": "c1adcff8747f9f46b6d2a27e793082ae591b9c86d610e4f3d733b57cdd23eda9"
+    },
+    {
+      "file": "valid/chunk-0011-old-palette-6bit.aseprite",
+      "description": "Legacy 0x0011 palette chunk (6-bit VGA 0..63 RGB values) in 8bpp indexed sprite.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x0011",
+        "0x2004",
+        "0x2005"
+      ],
+      "round_trip_mode": "editable",
+      "sha256": "f817d16c0727bd2c341281d3e81e14fa820f630dde8acba9dc0dcf709db8999f"
+    },
+    {
+      "file": "valid/chunk-2006-cel-extra.aseprite",
+      "description": "Chunk 0x2006 (Cel Extra precise bounds) immediately following 0x2005 cel.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2006"
+      ],
+      "round_trip_mode": "preserve_unhandled_on_edit",
+      "sha256": "e359c92f242228ef379f6b05e7440177087915c513db10d2d036e0490ef7e1b6"
+    },
+    {
+      "file": "valid/chunk-2007-color-profile-srgb.aseprite",
+      "description": "Chunk 0x2007 (Color Profile) type 1 (sRGB) with flag 1 (fixed gamma 2.2).",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2007"
+      ],
+      "round_trip_mode": "preserve_unhandled_on_edit",
+      "sha256": "397f22ac4ae555993aa1be72184173c3e1e22a117fa712814954c8cd72ec86c7"
+    },
+    {
+      "file": "valid/chunk-2007-color-profile-icc.aseprite",
+      "description": "Chunk 0x2007 (Color Profile) type 2 with synthetic embedded ICC payload.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2007"
+      ],
+      "round_trip_mode": "preserve_unhandled_on_edit",
+      "sha256": "37aceb317b9a3b636bb5702ba25895d47a7a8a1e0a6eed2de883ed9460538e26"
+    },
+    {
+      "file": "valid/chunk-2008-external-files.aseprite",
+      "description": "Chunk 0x2008 (External Files) covering entry types 0 (palette), 1 (tileset), 2 (layer extension), and 3 (tile extension).",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2008"
+      ],
+      "round_trip_mode": "preserve_unhandled_on_edit",
+      "sha256": "ee5b10c8227935cbf301e9c809e09fa632d2cbe0e9996002c6038c3b7296592b"
+    },
+    {
+      "file": "valid/chunk-2016-mask-deprecated.aseprite",
+      "description": "Chunk 0x2016 (Deprecated Mask chunk) with 2x2 1bpp bitmap.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2016"
+      ],
+      "round_trip_mode": "preserve_unhandled_on_edit",
+      "sha256": "2c530bbe5db5cece715a7740eeb648fb8b8cb6ceb40d1b9cb6c8cd1bffe81c5f"
+    },
+    {
+      "file": "valid/chunk-2017-path-unused.aseprite",
+      "description": "Chunk 0x2017 (Path chunk, reserved/unused in specification) ensuring full 0x2004..=0x2023 chunk coverage.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2017"
+      ],
+      "round_trip_mode": "preserve_unhandled_on_edit",
+      "sha256": "10169ff1bdeef01d56feb9392668703fedb2fb59fac01f3e75757ba5e18a43f9"
+    },
+    {
+      "file": "valid/chunk-2018-tags-all-directions.aseprite",
+      "description": "Chunk 0x2018 (Tags) covering Forward (0), Reverse (1), PingPong (2), PingPongReverse (3), repeat counts, and per-tag 0x2020 user data.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2018",
+        "0x2020"
+      ],
+      "round_trip_mode": "editable",
+      "sha256": "bf3a4436fe8466388ed02f480602289158fb0db768000d1c3852274d3779070f"
+    },
+    {
+      "file": "valid/chunk-2019-palette-named-partial.aseprite",
+      "description": "Chunk 0x2019 (Palette) with entry names (flag 1) in frame 0 and partial from..to update in frame 1.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2019"
+      ],
+      "round_trip_mode": "editable",
+      "sha256": "320032ec6f20a65cd6a544db89d61cc9a80baab8cb08973670467cc5ca49cceb"
+    },
+    {
+      "file": "valid/chunk-2020-user-data-text-color.aseprite",
+      "description": "Chunk 0x2020 (User Data) with flag 1 (text), flag 2 (RGBA color), and flag 3 (both) attached to sprite, layer, cel, and tag.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2018",
+        "0x2020"
+      ],
+      "round_trip_mode": "editable",
+      "sha256": "c7bfbaf200560aa55351e2740e4f665a483ac719a4162c4c4951aba792ea130f"
+    },
+    {
+      "file": "valid/chunk-2020-user-data-properties.aseprite",
+      "description": "Chunk 0x2020 (User Data) with flag 4 (typed property maps) alongside text/color flags.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2020"
+      ],
+      "round_trip_mode": "preserve_unhandled_on_edit",
+      "sha256": "5e785c3a179099c386a975f6b7ff3b6ef7f0dc6a92a9ea4b5204f7acfd5fa142"
+    },
+    {
+      "file": "valid/chunk-2021-slice-deprecated.aseprite",
+      "description": "Chunk 0x2021 (Deprecated Slice chunk) handled as unsupported on edited save without silent drop.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2021"
+      ],
+      "round_trip_mode": "preserve_unhandled_on_edit",
+      "sha256": "3cd4868f29d1b70b4137479e268712942389c2bd8df8e071f3038645a6a44123"
+    },
+    {
+      "file": "valid/chunk-2022-slices.aseprite",
+      "description": "Chunk 0x2022 (Slice) with 9-patch center (flag 1) and pivot (flag 2) across two keyframes.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2022"
+      ],
+      "round_trip_mode": "preserve_unhandled_on_edit",
+      "sha256": "b39ea7795e3e860b8bf1ae56513abd906c6ad955c5e0f73912848f86efcaef6a"
+    },
+    {
+      "file": "valid/chunk-2023-tileset.aseprite",
+      "description": "Chunk 0x2023 (Tileset) with embedded compressed tile graphics (flags 2|4) alongside standard image layer.",
+      "header_flags": [
+        1
+      ],
+      "layer_types": [
+        0
+      ],
+      "cel_types": [
+        2
+      ],
+      "chunks": [
+        "0x2004",
+        "0x2005",
+        "0x2023"
+      ],
+      "round_trip_mode": "preserve_unhandled_on_edit",
+      "sha256": "ca2c820fc4b8ab3a1b6119470304c73914569b7e212facf453cc5fb9684e814a"
+    }
+  ],
+  "malformed": [
+    {
+      "file": "malformed/truncated-header.aseprite",
+      "description": "Truncated 64-byte header (< 128 bytes).",
+      "category": "truncated_header",
+      "sha256": "f7bbb13354781c3c60521445c9021d73ec0f5dabd95b35c795d7f5e92c34def8"
+    },
+    {
+      "file": "malformed/truncated-chunk.aseprite",
+      "description": "Truncated inside compressed cel chunk payload.",
+      "category": "truncated_chunk",
+      "sha256": "4169a379795cbbc47c8ab11598a18de8ad6bfd5ab59008847c19af4aa4e0184b"
+    },
+    {
+      "file": "malformed/chunk-size-underflow.aseprite",
+      "description": "Chunk size 5 (< 6-byte chunk header).",
+      "category": "invalid_chunk_size",
+      "sha256": "0ead28b5f81ffe80e0f4bdca12cbe4d351d5ab3ca2cca80792c51e7853d970aa"
+    },
+    {
+      "file": "malformed/chunk-size-beyond-file.aseprite",
+      "description": "Chunk size extends past frame and file end.",
+      "category": "size_beyond_file",
+      "sha256": "dd267be057339af8a6d3e306c1aca607c03ea50f6311db879e63d5acd41782c1"
+    },
+    {
+      "file": "malformed/frame-size-beyond-file.aseprite",
+      "description": "Frame size extends past EOF.",
+      "category": "size_beyond_file",
+      "sha256": "9eb8428206cfbb90add2094fe2561e3f462b4d19ffb21b75abef189dc65f824e"
+    },
+    {
+      "file": "malformed/out-of-range-cel-layer.aseprite",
+      "description": "Cel references layer index 5 when only 1 layer exists.",
+      "category": "out_of_range_index",
+      "sha256": "0eab1fa7150c8e45d2a2e5342dad3978b622bd5120674d931bcb3325293a863b"
+    },
+    {
+      "file": "malformed/out-of-range-tag-frame.aseprite",
+      "description": "Tag frame_to=4 in a 1-frame sprite.",
+      "category": "out_of_range_index",
+      "sha256": "d9f8987856334c0fe452433eafd3494137473bb1db8eecf9e40494aca3e5ec4b"
+    },
+    {
+      "file": "malformed/out-of-range-palette-index.aseprite",
+      "description": "Palette chunk last_index=5 exceeds palette size=2.",
+      "category": "out_of_range_index",
+      "sha256": "312e8921554529e78d3c19245f5ede7931f36dec40df92cbdcbb3747cb34ce72"
+    },
+    {
+      "file": "malformed/corrupt-zlib-cel.aseprite",
+      "description": "Compressed cel (type 2) containing corrupt zlib stream.",
+      "category": "corrupt_stream",
+      "sha256": "d66bb1e79efb319ba847a5c1324690c2795e28f66fa30892bf25db1e002f5ac9"
+    },
+    {
+      "file": "malformed/invalid-utf8-layer-name.aseprite",
+      "description": "Layer chunk with non-UTF-8 name bytes.",
+      "category": "invalid_utf8",
+      "sha256": "c454b0ebc8481a8b91d0f5efba8c567c2c9ab66f3aa1b797249b96582cf0217b"
+    },
+    {
+      "file": "malformed/unknown-layer-type.aseprite",
+      "description": "Layer chunk with unknown layer_type=99.",
+      "category": "unknown_subtype",
+      "sha256": "bdba642c3a68b8085e0ced880d07fce4c6b3bbab61bdeb27fa3e311b812907ed"
+    },
+    {
+      "file": "malformed/unknown-cel-type.aseprite",
+      "description": "Cel chunk with unknown cel_type=99.",
+      "category": "unknown_subtype",
+      "sha256": "9ccc1d89aae1c3df8a22937183a5800e81cb2f6a4576f6ef867d1ce3395edef1"
+    },
+    {
+      "file": "malformed/unknown-chunk-0x7fff.aseprite",
+      "description": "Unknown chunk type 0x7FFF; preserved on unchanged save and rejected with Error::Unsupported on edited save.",
+      "category": "unknown_chunk_type",
+      "sha256": "de67fb835b3b07c2b6d41e1fa7478c139e048a6ae25185035bacdebeac143cb1"
+    }
+  ]
+}

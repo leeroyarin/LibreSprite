@@ -12,9 +12,9 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Corpus | The generator writes one fixture per chunk type and flag in the specification: header flags 1, 2 and 4; layer types 0, 1 and 2; cel types 0, 1, 2 and 3; chunks 0x2004 to 0x2023. Each fixture states what it exercises. | `spec_corpus_covers_every_chunk_and_flag` | P01 | Ignored (awaiting P01) |
-| Round trip | Every fixture opens, saves and reopens with an equal document. A chunk the model does not hold yet is reported as unsupported, not dropped silently. | `spec_corpus_round_trips` | P01 | Ignored (awaiting P01) |
-| Malformed input | Truncated chunks, sizes beyond the file, unknown chunk types and out-of-range indexes return errors without panicking. | `spec_corpus_rejects_malformed_chunks` | P01 | Ignored (awaiting P01) |
+| Corpus | The generator writes one fixture per chunk type and flag in the specification: header flags 1, 2 and 4; layer types 0, 1 and 2; cel types 0, 1, 2 and 3; chunks 0x2004 to 0x2023. Each fixture states what it exercises. | `spec_corpus_covers_every_chunk_and_flag` | P01 | Covered |
+| Round trip | Every fixture opens, saves and reopens with an equal document. A chunk the model does not hold yet is reported as unsupported, not dropped silently. | `spec_corpus_round_trips` | P01 | Covered |
+| Malformed input | Truncated chunks, sizes beyond the file, unknown chunk types and out-of-range indexes return errors without panicking. | `spec_corpus_rejects_malformed_chunks` | P01 | Covered |
 
 ### [P02](../tasks/P02.md) · Unknown chunks, cel extra, uncompressed save
 
