@@ -259,16 +259,20 @@ fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
     let mut quad = [0_u8; 4];
     let mut count = 0usize;
     let mut pad = 0usize;
+    let mut seen_pad = false;
     for byte in input.bytes() {
         if byte.is_ascii_whitespace() {
             continue;
         }
         if byte == b'=' {
             pad += 1;
+            if pad > 2 {
+                return None;
+            }
             quad[count] = 0;
             count += 1;
         } else {
-            if pad > 0 {
+            if seen_pad || pad > 0 {
                 return None;
             }
             let val = match byte {
@@ -283,6 +287,9 @@ fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
             count += 1;
         }
         if count == 4 {
+            if pad > 0 {
+                seen_pad = true;
+            }
             out.push((quad[0] << 2) | (quad[1] >> 4));
             if pad < 2 {
                 out.push((quad[1] << 4) | (quad[2] >> 2));
@@ -295,6 +302,9 @@ fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
         }
     }
     if count != 0 {
+        if seen_pad || pad > 0 {
+            return None;
+        }
         // Accept unpadded trailing 2 or 3 base64 digits cleanly like standard decoders.
         if count == 2 {
             out.push((quad[0] << 2) | (quad[1] >> 4));

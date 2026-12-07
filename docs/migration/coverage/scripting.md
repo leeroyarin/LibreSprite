@@ -14,5 +14,6 @@
 | Bundled LibreSprite reference scripts (`Random.js`, `white_to_alpha.js`, `outline.js` on multi-frame RGBA and Indexed) | `api::reference_scripts_random_white_to_alpha_and_outline` |
 | Studio editor session bridge: one undo step per successful script, rollback on exception, CLI `--set`/`--script` parity | `pixelee_studio::scripting::tests::scripts_commit_once_and_failed_scripts_leave_the_session_intact`, `batch::scripts_receive_storage_and_edit_native_sprite_pixels` |
 | `Command::NewFile` initial cel, `"color-mode"`, `"background"` (`transparent`/`white`/`black`), and invalid parameter guards | `api::new_file_creates_initial_cel_and_supports_color_mode_and_background_options` |
-| Group layers, linked-cel read/write through source, indexed PNG encoding, boundary errors, and URL-safe/invalid/array `storage` cases | `api::group_layers_linked_cels_and_edge_cases` |
-| Script size limit, promise rejection/pending errors, no-sprite transaction guard, and structural (`NewLayer`/`NewFrame`) transaction rollback | `api::error_paths_limits_promises_and_transaction_rollback_of_structure` |
+| Group layers, linked-cel read/write through source, indexed PNG encoding, boundary errors, and URL-safe/invalid/malformed-padding/array `storage` cases | `api::group_layers_linked_cels_and_edge_cases` |
+| Script size limit, promise rejection/pending errors (including async `onEvent`), no-sprite transaction guard, and structural (`NewLayer`/`NewFrame`) transaction rollback | `api::error_paths_limits_promises_and_transaction_rollback_of_structure` |
+| `image.getPNGData()` CRC32/Adler-32/multi-block DEFLATE (>65KB) and RGBA/Indexed PNG round-trip decode via `pixelee-codecs` | `pixelee_studio::scripting::tests::image_get_png_data_decodes_pixel_exact_through_png_codec` |

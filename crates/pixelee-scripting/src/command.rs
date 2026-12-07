@@ -324,6 +324,9 @@ fn run_command_call(
             if transient.has_own_property(key.clone(), context)? {
                 let key_str = key.to_string();
                 let val = transient.get(JsString::from(key_str.as_str()), context)?;
+                if val.is_undefined() {
+                    continue;
+                }
                 let val_str = val.to_string(context)?.to_std_string_escaped();
                 bag.set(
                     JsString::from(key_str.as_str()),
@@ -335,12 +338,13 @@ fn run_command_call(
         }
     }
     let params = read_params_map(&bag, context)?;
-    let executed = execute_command(id, &params, context)?;
+    let result = execute_command(id, &params, context);
     if has_transient_params && let Some(obj) = this.as_object() {
         let sym = crate::host(context)?.borrow().command_params_sym.clone();
         let fresh = ObjectInitializer::new(context).build();
         obj.set(sym, fresh, false, context)?;
     }
+    let executed = result?;
     Ok(if executed { 1 } else { 0 }.into())
 }
 
@@ -352,17 +356,20 @@ fn execute_command(
     let mut state = crate::host(context)?.borrow_mut();
     match id {
         "NewFile" => {
-            let width = params
-                .get("width")
-                .and_then(|s| s.parse::<u16>().ok())
-                .unwrap_or(32);
-            let height = params
-                .get("height")
-                .and_then(|s| s.parse::<u16>().ok())
-                .unwrap_or(32);
-            if width == 0 || height == 0 {
-                return Ok(false);
-            }
+            let width = match params.get("width") {
+                Some(s) => match s.parse::<u16>() {
+                    Ok(w) if w > 0 => w,
+                    _ => return Ok(false),
+                },
+                None => 32,
+            };
+            let height = match params.get("height") {
+                Some(s) => match s.parse::<u16>() {
+                    Ok(h) if h > 0 => h,
+                    _ => return Ok(false),
+                },
+                None => 32,
+            };
             let depth = match params
                 .get("color-mode")
                 .or_else(|| params.get("colorMode"))
@@ -571,13 +578,21 @@ fn execute_command(
             let Some(sprite) = state.sprite.as_mut() else {
                 return Ok(false);
             };
-            let depth = match params.get("format").map(String::as_str) {
-                None | Some("rgb") => Depth::Rgba,
-                Some("grayscale") => Depth::Grayscale,
-                Some("indexed") => Depth::Indexed,
+            let depth = match params
+                .get("format")
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref()
+            {
+                None | Some("rgb") | Some("rgba") | Some("0") => Depth::Rgba,
+                Some("grayscale") | Some("gray") | Some("1") => Depth::Grayscale,
+                Some("indexed") | Some("2") => Depth::Indexed,
                 Some(_) => return Ok(false),
             };
-            let dithering = match params.get("dithering").map(String::as_str) {
+            let dithering = match params
+                .get("dithering")
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref()
+            {
                 Some("ordered") => Dithering::Ordered,
                 _ => Dithering::None,
             };

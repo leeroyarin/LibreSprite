@@ -119,12 +119,26 @@ pub fn run_with_events(
         ))
         .map_err(js_error)?;
 
-    dispatch_event(&mut context, &event_handler_sym, &[EventArg::Str("init")]).map_err(js_error)?;
+    let mut pending = Vec::with_capacity(1 + events.len());
+    pending.push(value);
+    pending.push(
+        dispatch_event(&mut context, &event_handler_sym, &[EventArg::Str("init")])
+            .map_err(js_error)?,
+    );
     for event in events {
-        dispatch_event(&mut context, &event_handler_sym, event).map_err(js_error)?;
+        pending.push(dispatch_event(&mut context, &event_handler_sym, event).map_err(js_error)?);
     }
 
     context.run_jobs().map_err(js_error)?;
+    for item in pending {
+        check_settled_promise(&item)?;
+    }
+    Ok(context
+        .remove_data::<RefCell<Host>>()
+        .and_then(|state| state.into_inner().sprite))
+}
+
+fn check_settled_promise(value: &JsValue) -> Result<(), Error> {
     if value.is_promise()
         && let Some(object) = value.as_object()
     {
@@ -138,22 +152,20 @@ pub fn run_with_events(
             PromiseState::Fulfilled(_) => {}
         }
     }
-    Ok(context
-        .remove_data::<RefCell<Host>>()
-        .and_then(|state| state.into_inner().sprite))
+    Ok(())
 }
 
 fn dispatch_event(
     context: &mut Context,
     handler_sym: &JsSymbol,
     args: &[EventArg<'_>],
-) -> JsResult<()> {
+) -> JsResult<JsValue> {
     let handler_val = context.global_object().get(handler_sym.clone(), context)?;
     let Some(handler_obj) = handler_val.as_object() else {
-        return Ok(());
+        return Ok(JsValue::undefined());
     };
     if !handler_obj.is_callable() {
-        return Ok(());
+        return Ok(JsValue::undefined());
     }
     let js_args: Vec<JsValue> = args
         .iter()
@@ -163,8 +175,7 @@ fn dispatch_event(
             EventArg::Bool(b) => b.into(),
         })
         .collect();
-    handler_obj.call(&JsValue::undefined(), &js_args, context)?;
-    Ok(())
+    handler_obj.call(&JsValue::undefined(), &js_args, context)
 }
 
 fn install_api(context: &mut Context) -> JsResult<()> {

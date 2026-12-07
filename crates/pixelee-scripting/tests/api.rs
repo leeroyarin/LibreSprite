@@ -590,12 +590,25 @@ fn new_file_creates_initial_cel_and_supports_color_mode_and_background_options()
         }
 
         if (command.NewFile({ width: 0, height: 2 }) !== 0 ||
+            command.NewFile({ width: -5, height: 2 }) !== 0 ||
+            command.NewFile({ width: "bad", height: 2 }) !== 0 ||
+            command.NewFile({ width: 70000, height: 2 }) !== 0 ||
+            command.NewFile({ width: 2, height: -1 }) !== 0 ||
             command.NewFile({ width: 2, height: 2, "color-mode": "cmyk" }) !== 0 ||
             command.NewFile({ width: 2, height: 2, background: "checker" }) !== 0) {
             throw new Error("invalid NewFile should return 0");
         }
         if (sprite.width !== 3 || sprite.height !== 2) {
             throw new Error("failed NewFile mutated active sprite");
+        }
+        if (command.NewLayer({ name: undefined }) !== 1 || sprite.layer(1).name !== "Layer 2") {
+            throw new Error("undefined NewLayer name should fall back to generated name");
+        }
+        if (command.ChangePixelFormat({ format: "GRAY" }) !== 1 || sprite.colorMode !== ColorMode.GRAYSCALE) {
+            throw new Error("case-insensitive ChangePixelFormat failed");
+        }
+        if (command.ChangePixelFormat({ format: "RGB" }) !== 1 || sprite.colorMode !== ColorMode.RGB) {
+            throw new Error("case-insensitive ChangePixelFormat RGB failed");
         }
 
         if (command.NewFile({ width: 2, height: 2, "color-mode": "grayscale", background: "white" }) !== 1) {
@@ -703,6 +716,12 @@ fn group_layers_linked_cels_and_edge_cases() {
         }
         storage.set("%%%", "badb64");
         if (storage.decodeBase64("badb64")) throw new Error("invalid base64 should return false");
+        for (const badPad of ["====", "AA===", "AA=", "AA==AA=="]) {
+            storage.set(badPad, "badpad");
+            if (storage.decodeBase64("badpad") || storage.get("badpad") !== badPad) {
+                throw new Error("malformed padding should fail without mutating storage: " + badPad);
+            }
+        }
         storage.set(null, "nullval");
         if (storage.decodeBase64("nullval")) throw new Error("null base64 should return false");
         storage.set([1, "two", { nested: true }], "arr");
@@ -766,6 +785,22 @@ fn error_paths_limits_promises_and_structural_transaction_rollback() {
     );
 
     let sprite = base_rgba_sprite(2, 2);
+    assert!(
+        run(input_for(
+            br#"
+            async function onEvent(name) {
+                app.activeImage.putPixel(0, 0, 1);
+                throw new Error("async event failed");
+            }
+            "#,
+            Some(&sprite),
+            "async_event.js",
+            BTreeMap::new(),
+        ))
+        .unwrap_err()
+        .to_string()
+        .contains("async event failed")
+    );
     let edited = run(input_for(
         br#"
         try {
