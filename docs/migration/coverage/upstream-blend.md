@@ -38,7 +38,7 @@ Division by zero in Divide: `s = 0` gives 255 when `b > 0` and 0 when `b = 0`. T
 | Background | Each mode over a background layer; a background layer ignores its own mode. | `blend_new_modes_over_a_background_layer` | Covered |
 | Non-RGB | Grayscale: each mode on the value, with alpha kept. | `blend_new_modes_in_grayscale_and_indexed_sprites` | Covered |
 | Non-RGB | Indexed: each mode on the palette colors; the transparent index leaves the bottom unchanged. | `blend_new_modes_in_grayscale_and_indexed_sprites` | Covered |
-| File | Blend values 16, 17 and 18 round-trip through the ASE codec. | `blend_new_modes_round_trip` | Awaiting the codec change: `ASE_BLEND_MODES` in `crates/pixelee-codecs/src/ase.rs` still stops at 15, so the writer rejects the new modes and the reader rejects values 16 to 18. |
+| File | Blend values 16, 17 and 18 round-trip through the ASE codec. | `blend_new_modes_round_trip` | Covered |
 
 ## Assumptions
 

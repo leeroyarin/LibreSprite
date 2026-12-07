@@ -686,3 +686,67 @@ fn stray_user_data_is_not_silently_dropped_on_edited_save() {
     frame1_project.sprite.set_frame_duration(0, 120).unwrap();
     assert!(frame1_project.to_bytes("ase").is_err());
 }
+
+#[test]
+fn blend_new_modes_round_trip() {
+    // 1. Model -> ASE -> Model round-trip for Addition (16), Subtract (17), and Divide (18).
+    let mut sprite =
+        Sprite::from_image(Image::from_bytes(1, 1, Depth::Rgba, vec![100, 150, 200, 255]).unwrap())
+            .unwrap();
+    for (name, mode) in [
+        ("Add", BlendMode::Addition),
+        ("Sub", BlendMode::Subtract),
+        ("Div", BlendMode::Divide),
+    ] {
+        let mut layer = Layer::image(name);
+        layer.set_blend(mode);
+        let id = sprite.add_layer(layer, 0).unwrap();
+        sprite
+            .set_cel(
+                0,
+                id,
+                Cel::image(Image::from_bytes(1, 1, Depth::Rgba, vec![50, 100, 200, 255]).unwrap()),
+            )
+            .unwrap();
+    }
+    let encoded = Project::new(sprite.clone()).to_bytes("ase").unwrap();
+    let decoded = Project::from_bytes("ase", encoded.primary).unwrap();
+    assert_eq!(decoded.sprite, sprite);
+    assert_eq!(
+        decoded.sprite.render(0, None, false).unwrap(),
+        sprite.render(0, None, false).unwrap()
+    );
+
+    // 2. Raw ASE layer blend values 16, 17, 18 decode to Addition, Subtract, Divide and round-trip.
+    let raw = ase_file_from_frames(
+        AseFileHeaderSpec {
+            width: 1,
+            height: 1,
+            depth_bpp: 32,
+            flags: 1,
+            ncolors: 0,
+            pixel_ratio: [1, 1],
+            grid: [0; 4],
+        },
+        &[(
+            100,
+            vec![
+                ase_layer_chunk(0x0003, 0, 0, 16, 255, "Addition"),
+                ase_layer_chunk(0x0003, 0, 0, 17, 255, "Subtract"),
+                ase_layer_chunk(0x0003, 0, 0, 18, 255, "Divide"),
+                ase_cel_chunk(0, [0, 0], 255, 0, [1, 1], false, &[10, 20, 30, 255]),
+            ],
+        )],
+    );
+    let opened = Project::from_bytes("ase", raw).unwrap();
+    let modes: Vec<_> = opened.sprite.layers().iter().map(Layer::blend).collect();
+    assert_eq!(
+        modes,
+        vec![BlendMode::Addition, BlendMode::Subtract, BlendMode::Divide]
+    );
+    let mut edited = opened.sprite.clone();
+    edited.set_frame_duration(0, 120).unwrap();
+    let resaved = opened.to_bytes_sprite(&edited, "ase").unwrap();
+    let reopened = Project::from_bytes("ase", resaved.primary).unwrap();
+    assert_eq!(reopened.sprite, edited);
+}

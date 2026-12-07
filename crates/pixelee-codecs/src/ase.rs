@@ -20,7 +20,7 @@ const USER_DATA: u16 = 0x2020;
 const MAX_PALETTE: usize = 65_536;
 const MAX_DECODED_BYTES: usize = 256 * 1024 * 1024;
 
-const ASE_BLEND_MODES: [BlendMode; 16] = [
+const ASE_BLEND_MODES: [BlendMode; 19] = [
     BlendMode::Normal,
     BlendMode::Multiply,
     BlendMode::Screen,
@@ -37,6 +37,9 @@ const ASE_BLEND_MODES: [BlendMode; 16] = [
     BlendMode::Saturation,
     BlendMode::Color,
     BlendMode::Luminosity,
+    BlendMode::Addition,
+    BlendMode::Subtract,
+    BlendMode::Divide,
 ];
 const ASE_DIRECTIONS: [TagDirection; 4] = [
     TagDirection::Forward,

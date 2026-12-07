@@ -66,7 +66,7 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 | --- | --- | --- | --- | --- |
 | Formulas | Each mode gives its standard result on opaque pixels, including clamping at 0 and 255 and division by zero in Divide. | `blend_addition_subtract_divide_values` | P07 | Covered |
 | Opacity | Each mode with layer and cel opacity, and over a transparent bottom. | `blend_new_modes_with_opacity` | P07 | Covered |
-| File | Blend values 16, 17 and 18 round-trip. | `blend_new_modes_round_trip` | P07 | Ignored (awaiting P07) |
+| File | Blend values 16, 17 and 18 round-trip. | `blend_new_modes_round_trip` | P07 | Covered |
 
 ### [P08](../tasks/P08.md) and [P09](../tasks/P09.md) · Layer groups
 
