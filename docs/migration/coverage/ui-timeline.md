@@ -19,3 +19,5 @@ The timeline and floating preview share playback. The onion controls cover previ
 On Windows x86_64 with Rust 1.95.0, a clean export of a5eac2281 with the U03 source files passed 544 all-feature workspace tests, with one existing Pixly child-process harness ignored. Workspace formatting, scoped all-target Clippy and the editor and UI browser library build checks passed. The run also independently checked A07 with 11 scripting API tests and P07 with the ASE blend round-trip.
 
 The texture upload benchmark smoke ran in the dev profile at 256 × 256 on AMD Radeon graphics. The median of three synchronized OpenGL full uploads was 610.8 µs, and the 64 × 64 partial upload median was 336.7 µs. The egui staging medians were 5.195 ms and 327 µs. The smoke measures the existing texture upload path. The canvas tests check ghost-cache reuse and partial updates.
+
+On committed 2c35d1c6d, 37 editor unit tests, 10 frame command tests, 34 desktop UI tests, and browser WebAssembly library checks passed.
