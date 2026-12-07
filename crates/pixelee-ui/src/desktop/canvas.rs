@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+use std::collections::BTreeMap;
+
 use egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions};
 use pixelee_core::{Image, Rect, Result, Sprite};
 use pixelee_editor::{Edit, Region};
 
-/// Keeps the current frame and the most recent onion frame for the active tab.
+use crate::timeline::OnionSkin;
+
+/// Caches the active frame and visible onion frames by frame number.
 #[derive(Default)]
 pub(super) struct Canvas {
     current: FrameCache,
-    onion: FrameCache,
-    show_onion: bool,
+    onion: BTreeMap<u16, FrameCache>,
+    visible_onion: Vec<(u16, u8)>,
     revision: Option<u64>,
 }
 
@@ -17,7 +21,9 @@ impl Canvas {
     pub(super) fn record(&mut self, edit: Edit) {
         if self.revision.and_then(|revision| revision.checked_add(1)) == Some(edit.revision) {
             self.current.invalidate(edit.region);
-            self.onion.invalidate(edit.region);
+            for cache in self.onion.values_mut() {
+                cache.invalidate(edit.region);
+            }
         } else {
             self.invalidate_all();
         }
@@ -30,26 +36,47 @@ impl Canvas {
         sprite: &Sprite,
         frame: u16,
         revision: u64,
-        onion: bool,
+        onion: OnionSkin,
     ) -> Result<()> {
         if self.revision != Some(revision) {
             self.invalidate_all();
         }
         self.revision = Some(revision);
-        self.show_onion = onion && frame > 0;
         let current = self.current.refresh(ctx, sprite, frame, "sprite");
-        if self.show_onion {
-            // An invalid previous frame should not obscure a valid current frame.
-            let _ = self.onion.refresh(ctx, sprite, frame - 1, "onion");
+        self.visible_onion.clear();
+        self.visible_onion
+            .extend(onion.frames(frame, (sprite.frames().len() - 1) as u16));
+        if onion.enabled {
+            self.onion.retain(|frame, _| {
+                self.visible_onion
+                    .iter()
+                    .any(|(visible, _)| frame == visible)
+            });
+            for &(frame, _) in &self.visible_onion {
+                // A missing ghost should not obscure the current frame.
+                let _ = self
+                    .onion
+                    .entry(frame)
+                    .or_default()
+                    .refresh(ctx, sprite, frame, "onion");
+            }
         }
         current
     }
 
-    pub(super) fn textures(&self) -> (Option<TextureId>, Option<TextureId>) {
-        (
-            self.current.texture(),
-            self.show_onion.then(|| self.onion.texture()).flatten(),
-        )
+    pub(super) fn texture(&self) -> Option<TextureId> {
+        self.current.texture()
+    }
+
+    pub(super) fn onion_textures(&self) -> impl Iterator<Item = (TextureId, u8)> + '_ {
+        self.visible_onion.iter().filter_map(|(frame, opacity)| {
+            let cache = self.onion.get(frame)?;
+            if cache.damage == Damage::Clean {
+                Some((cache.texture()?, *opacity))
+            } else {
+                None
+            }
+        })
     }
 
     pub(super) fn rendered(&self, frame: u16, revision: u64) -> Option<&Image> {
@@ -65,12 +92,17 @@ impl Canvas {
     pub(super) fn needs_repaint(&self, revision: u64) -> bool {
         self.revision != Some(revision)
             || self.current.damage != Damage::Clean
-            || (self.show_onion && self.onion.damage != Damage::Clean)
+            || self
+                .visible_onion
+                .iter()
+                .any(|(frame, _)| self.onion[frame].damage != Damage::Clean)
     }
 
     fn invalidate_all(&mut self) {
         self.current.damage = Damage::Full;
-        self.onion.damage = Damage::Full;
+        for cache in self.onion.values_mut() {
+            cache.damage = Damage::Full;
+        }
     }
 }
 
@@ -238,7 +270,7 @@ mod tests {
                 document.sprite(),
                 document.frame(),
                 document.session().revision(),
-                onion,
+                OnionSkin::with_enabled(onion),
             )
             .unwrap();
     }
@@ -249,7 +281,10 @@ mod tests {
         let mut canvas = Canvas::default();
         let mut document = document(false);
         refresh(&mut canvas, &ctx, &document, true);
-        let (current, onion) = canvas.textures();
+        let (current, onion) = (
+            canvas.texture(),
+            canvas.onion_textures().next().map(|(texture, _)| texture),
+        );
         assert!(current.is_some() && onion.is_some());
         let initial = texture_updates(&ctx);
         assert_eq!(initial.len(), 2);
@@ -274,7 +309,13 @@ mod tests {
         assert_eq!(Some(*id), current);
         assert_eq!(patch.pos, Some([31, 35]));
         assert_eq!(patch.image.resolution(), [4, 3]);
-        assert_eq!(canvas.textures(), (current, onion));
+        assert_eq!(
+            (
+                canvas.texture(),
+                canvas.onion_textures().next().map(|(texture, _)| texture)
+            ),
+            (current, onion)
+        );
         assert_eq!(
             canvas.rendered(1, document.session().revision()).unwrap(),
             &document.sprite().render(1, None, false).unwrap()
@@ -292,9 +333,21 @@ mod tests {
         assert_eq!(sampled.picked, Some(RED));
 
         refresh(&mut canvas, &ctx, &document, false);
-        assert_eq!(canvas.textures(), (current, None));
+        assert_eq!(
+            (
+                canvas.texture(),
+                canvas.onion_textures().next().map(|(texture, _)| texture)
+            ),
+            (current, None)
+        );
         refresh(&mut canvas, &ctx, &document, true);
-        assert_eq!(canvas.textures(), (current, onion));
+        assert_eq!(
+            (
+                canvas.texture(),
+                canvas.onion_textures().next().map(|(texture, _)| texture)
+            ),
+            (current, onion)
+        );
         assert!(texture_updates(&ctx).is_empty());
     }
 
@@ -335,7 +388,7 @@ mod tests {
                 &document.sprite().render(1, None, false).unwrap()
             );
             assert_eq!(
-                canvas.onion.rendered.as_ref().unwrap().image,
+                canvas.onion[&0].rendered.as_ref().unwrap().image,
                 document.sprite().render(0, None, false).unwrap()
             );
         }

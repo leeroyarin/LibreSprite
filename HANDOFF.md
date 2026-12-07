@@ -8,7 +8,7 @@ All Rust work follows [RULES.md](RULES.md). The [architecture review](#architect
 
 For parallel migration work, use the [four-agent plan and task queue](MIGRATION.md) to claim work, post progress, and coordinate integration.
 
-[U03](docs/migration/tasks/U03.md) is paused while A3 verifies peer worktree integration. The shared frame-move edits and recovery patch are recorded in the task card.
+[U03](docs/migration/tasks/U03.md) adds the scrollable desktop cel grid with link controls, animation tag editing, undoable drag reorder, tag-directed playback in the timeline and preview, and onion-skin settings with cached ghost frames. On Windows x86_64 with Rust 1.95.0, the export of a5eac2281 with U03 passed 544 all-feature workspace tests with one existing ignored harness, formatting, scoped Clippy, browser library checks, and the texture upload benchmark smoke. Live desktop input remains with U12. [Timeline coverage](docs/migration/coverage/ui-timeline.md)
 
 The [C++ parity inventory](docs/migration/parity.md) maps the registered commands, tools, codecs, filters, script API and CLI options at `1e88802b4` to Rust source status and follow-up tasks. The [A06 reference matrix](docs/migration/fixtures.md#libresprite-13-capture-on-windows) records the Windows LibreSprite 1.3 captures. Tested pixels and normalized sheet JSON matched. ASE metadata differences remain tracked in A01 and A05. F12 reproduced the same five comparisons.
 

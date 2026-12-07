@@ -3,6 +3,7 @@
 mod canvas;
 
 use crate::command::{COMMANDS, Command, Group, Modifiers as ShortcutModifiers};
+use crate::timeline::{self, OnionSkin, Playback, TagDialog, TagDraft};
 use crate::view::{
     FullscreenPreviewState, GridSettings, MAX_ZOOM, MIN_ZOOM, PIXEL_GRID_MIN_ZOOM, PreviewState,
     TiledAxis, ViewState, grid_line_coords, visible_tile_ranges,
@@ -1023,12 +1024,13 @@ struct Editor {
     tools: Vec<Box<dyn Tool>>,
     tool: usize,
     color: Rgba,
-    onion: bool,
-    playback: Option<Instant>,
+    onion: OnionSkin,
+    playback: Option<Playback>,
+    tag_dialog: Option<(usize, u64, TagDraft)>,
     space_pan_armed: bool,
     space_panned: bool,
     preview: PreviewState,
-    preview_playback: Option<Instant>,
+    preview_playback: Option<Playback>,
     fullscreen_preview: FullscreenPreviewState,
     grid_dialog: Option<GridSettings>,
     pending_close_view: Option<usize>,
@@ -1068,8 +1070,9 @@ impl Editor {
             tools: pixelee_editor::tools::all(),
             tool: 0,
             color: COLORS[4],
-            onion,
+            onion: OnionSkin::with_enabled(onion),
             playback: None,
+            tag_dialog: None,
             space_pan_armed: false,
             space_panned: false,
             preview: PreviewState::default(),
@@ -1753,25 +1756,18 @@ impl Editor {
 
     fn toggle_play(&mut self) {
         self.finish_gesture();
+        self.preview_playback = None;
         self.playback = if self.playback.is_some() {
             None
         } else {
-            Some(Instant::now() + frame_delay(self.doc()))
+            Some(Playback::start(&self.doc().editor, Instant::now()))
         };
     }
 
     fn advance(&mut self, ctx: &egui::Context) {
-        if let Some(next) = self.playback {
-            let now = Instant::now();
-            if now >= next {
-                let editor = &mut self.doc_mut().editor;
-                let next = (usize::from(editor.frame()) + 1) % editor.sprite().frames().len();
-                editor.set_frame(next as u16);
-                self.playback = Some(now + frame_delay(self.doc()));
-            }
-            if let Some(next) = self.playback {
-                ctx.request_repaint_after(next.saturating_duration_since(now));
-            }
+        let index = self.doc_index(self.views[self.active_view].doc_id);
+        if let Some(playback) = &mut self.playback {
+            playback.tick(&mut self.documents[index].doc.editor, ctx, Instant::now());
         }
     }
 
@@ -1973,7 +1969,10 @@ impl Editor {
             if ui.button("+ Frame").clicked() {
                 self.dispatch(Command::AddFrame, None);
             }
-            ui.checkbox(&mut self.onion, "Onion skin");
+            if ui.button("+ Tag").clicked() {
+                self.open_tag_dialog(TagDraft::new(self.doc().editor.frame()));
+            }
+            self.onion.controls(ui);
             ui.separator();
             let editor = &self.doc().editor;
             let mut ms = editor.sprite().frames()[usize::from(editor.frame())].duration();
@@ -2001,29 +2000,61 @@ impl Editor {
                 Err(error) => self.status = error.to_string(),
             }
         });
-        let mut clicked = None;
-        egui::ScrollArea::horizontal()
-            .id_salt("frames")
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let doc = self.doc();
-                    for frame in 0..doc.editor.sprite().frames().len() {
-                        if ui
-                            .selectable_label(
-                                usize::from(doc.editor.frame()) == frame,
-                                format!("{:02}", frame + 1),
-                            )
-                            .clicked()
-                        {
-                            clicked = Some(frame as u16);
-                        }
-                    }
-                });
-            });
-        if let Some(frame) = clicked {
-            self.finish_gesture();
-            self.doc_mut().editor.set_frame(frame);
-            self.playback = None;
+        let doc_id = self.views[self.active_view].doc_id;
+        if let Some(action) = timeline::grid(ui, doc_id, &self.doc().editor) {
+            self.apply_timeline_action(action);
+        }
+    }
+
+    fn open_tag_dialog(&mut self, draft: TagDraft) {
+        self.finish_gesture();
+        self.playback = None;
+        self.preview_playback = None;
+        self.tag_dialog = Some((
+            self.views[self.active_view].doc_id,
+            self.doc().editor.session().revision(),
+            draft,
+        ));
+    }
+
+    fn apply_timeline_action(&mut self, action: timeline::Action) {
+        self.finish_gesture();
+        self.playback = None;
+        self.preview_playback = None;
+        match action {
+            timeline::Action::SelectFrame(frame) => self.doc_mut().editor.set_frame(frame),
+            timeline::Action::SelectCel(at) => {
+                let editor = &mut self.doc_mut().editor;
+                editor.set_frame(at.frame);
+                editor.set_layer(at.layer);
+            }
+            timeline::Action::Edit(command) => match self.doc_mut().editor.edit_frame(command) {
+                Ok(Some(edit)) => self.record_active_doc_edit(edit),
+                Ok(None) => {}
+                Err(error) => self.status = error.to_string(),
+            },
+            timeline::Action::Tag(index) => {
+                let draft = TagDraft::edit(index, &self.doc().editor.sprite().tags()[index]);
+                self.open_tag_dialog(draft);
+            }
+        }
+    }
+
+    fn tag_editor(&mut self, ctx: &egui::Context) {
+        let Some((id, revision, mut draft)) = self.tag_dialog.take() else {
+            return;
+        };
+        let doc = &self.doc().editor;
+        if id != self.views[self.active_view].doc_id || revision != doc.session().revision() {
+            return;
+        }
+        match draft.show(ctx, doc.sprite().frames().len() as u16) {
+            TagDialog::Pending => self.tag_dialog = Some((id, revision, draft)),
+            TagDialog::Closed => {}
+            TagDialog::Submit(Ok(command)) => {
+                self.apply_timeline_action(timeline::Action::Edit(command))
+            }
+            TagDialog::Submit(Err(error)) => self.status = error.to_string(),
         }
     }
 
@@ -2187,7 +2218,8 @@ impl Editor {
         let size = Vec2::new(f32::from(sprite_w), f32::from(sprite_h)) * view_state.zoom;
         let center = viewport_rect.center() + Vec2::from(view_state.scroll);
         let rect = Rect::from_center_size(center, size);
-        let (texture, previous) = self.view().canvas_cache.textures();
+        let canvas = &self.view().canvas_cache;
+        let texture = canvas.texture();
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         let (tx_range, ty_range) = visible_tile_ranges(
             size.x,
@@ -2208,11 +2240,19 @@ impl Editor {
                     tile_rect,
                     (view_state.zoom * 4.0).clamp(12.0, 28.0),
                 );
-                if let Some(previous) = previous {
-                    painter.image(previous, tile_rect, uv, Color32::from_white_alpha(70));
+                let draw_onion = || {
+                    for (ghost, opacity) in canvas.onion_textures() {
+                        painter.image(ghost, tile_rect, uv, Color32::from_white_alpha(opacity));
+                    }
+                };
+                if !self.onion.front {
+                    draw_onion();
                 }
                 if let Some(texture) = texture {
                     painter.image(texture, tile_rect, uv, Color32::WHITE);
+                }
+                if self.onion.front {
+                    draw_onion();
                 }
             }
         }
@@ -2471,25 +2511,20 @@ impl Editor {
     }
 
     fn advance_preview(&mut self, ctx: &egui::Context) {
-        if self.home_open || self.fullscreen_preview.active {
+        if self.home_open
+            || self.fullscreen_preview.active
+            || !self.preview.open
+            || !self.preview.playing
+            || self.playback.is_some()
+        {
             return;
         }
-        if self.preview.open && self.preview.playing && self.playback.is_none() {
-            let now = Instant::now();
-            let default_delay = frame_delay(self.doc());
-            let due = self
-                .preview_playback
-                .get_or_insert_with(|| now + default_delay);
-            if now >= *due {
-                let editor = &mut self.doc_mut().editor;
-                let next = (usize::from(editor.frame()) + 1) % editor.sprite().frames().len();
-                editor.set_frame(next as u16);
-                self.preview_playback = Some(now + frame_delay(self.doc()));
-            }
-            if let Some(next) = self.preview_playback {
-                ctx.request_repaint_after(next.saturating_duration_since(now));
-            }
-        }
+        let now = Instant::now();
+        let index = self.doc_index(self.views[self.active_view].doc_id);
+        let editor = &mut self.documents[index].doc.editor;
+        self.preview_playback
+            .get_or_insert_with(|| Playback::start(editor, now))
+            .tick(editor, ctx, now);
     }
 
     fn preview_window(&mut self, ctx: &egui::Context) {
@@ -2502,7 +2537,7 @@ impl Editor {
             let sprite = self.doc().editor.sprite();
             (sprite.width, sprite.height)
         };
-        let texture = self.view().canvas_cache.textures().0;
+        let texture = self.view().canvas_cache.texture();
         let tiled = self.view().view.tiled;
         let preview = &mut self.preview;
         egui::Window::new("Preview")
@@ -2624,7 +2659,7 @@ impl Editor {
                 .map(|entry| to_color(entry.color));
             (sprite.width, sprite.height, bg)
         };
-        let texture = self.view().canvas_cache.textures().0;
+        let texture = self.view().canvas_cache.texture();
         let tiled = self.view().view.tiled;
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::NULL.with("fullscreen_preview"))
@@ -2791,11 +2826,12 @@ impl Editor {
             .resizable(true)
             .show(ui, |ui| self.inspector(ui));
         egui::Panel::bottom("timeline")
-            .default_size(92.0)
+            .default_size(142.0)
             .resizable(true)
             .show(ui, |ui| self.timeline(ui));
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
         self.grid_settings_dialog(&ctx);
+        self.tag_editor(&ctx);
         self.preview_window(&ctx);
         self.fullscreen_preview_overlay(&ctx);
     }
@@ -2808,7 +2844,7 @@ impl Drop for Editor {
                 self.views
                     .get(self.active_view)
                     .map_or(8.0, |tab| tab.view.zoom),
-                self.onion,
+                self.onion.enabled,
             )
         {
             eprintln!("pixelee-studio: could not save the editor view: {error}");
@@ -2861,14 +2897,6 @@ fn save_picker_format() -> &'static Format {
 
 fn export_picker_format() -> &'static Format {
     format_by_id(FormatId::Png)
-}
-
-fn frame_delay(doc: &Document) -> Duration {
-    Duration::from_millis(u64::from(
-        doc.editor.sprite().frames()[usize::from(doc.editor.frame())]
-            .duration()
-            .max(1),
-    ))
 }
 
 fn to_color([r, g, b, a]: Rgba) -> Color32 {

@@ -72,6 +72,24 @@ impl Sprite {
         Ok(true)
     }
 
+    /// Moves one frame to its final timeline index, preserving linked cels.
+    pub fn move_timeline_frame(&mut self, from: u16, to: u16) -> Result<bool> {
+        if self.frame(from).is_none() || self.frame(to).is_none() {
+            return Err(Error::Invalid("invalid frame move"));
+        }
+        if from == to {
+            return Ok(false);
+        }
+        let mut order = self.existing_frames();
+        let frame = order.remove(usize::from(from));
+        order.insert(usize::from(to), frame);
+        self.rebuild_frames(order);
+        // LibreSprite adjusts tags with the original insertion boundary.
+        self.adjust_tags_for_removal(from);
+        self.adjust_tags_for_insertion(to + u16::from(from < to));
+        Ok(true)
+    }
+
     fn validate_frame_range(&self, range: &RangeInclusive<u16>) -> Result<()> {
         if range.is_empty() || self.frame(*range.end()).is_none() {
             return Err(Error::Invalid("invalid frame range"));

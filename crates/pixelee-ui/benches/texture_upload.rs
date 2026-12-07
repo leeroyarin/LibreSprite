@@ -139,7 +139,7 @@ fn run_benchmarks(smoke: bool) {
         TextureOptions::NEAREST,
     );
     let tex_id = handle.id();
-    let _ = ctx.tex_manager().write().take_delta();
+    ctx.tex_manager().write().take_delta().clear();
 
     let mut egui_samples = Vec::with_capacity(iters);
     for i in 0..iters {
@@ -149,7 +149,7 @@ fn run_benchmarks(smoke: bool) {
         handle.set(pixels, TextureOptions::NEAREST);
         let delta = ctx.tex_manager().write().take_delta();
         egui_samples.push(start.elapsed().as_nanos());
-        let _ = black_box(delta);
+        black_box(delta).clear();
     }
     report(
         "egui_color_image_stage_and_delta_full",
@@ -171,7 +171,7 @@ fn run_benchmarks(smoke: bool) {
         let delta = manager.take_delta();
         drop(manager);
         egui_partial_samples.push(start.elapsed().as_nanos());
-        let _ = black_box(delta);
+        black_box(delta).clear();
     }
     report(
         "egui_stage_and_delta_partial_64x64",

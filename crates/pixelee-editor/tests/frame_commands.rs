@@ -451,3 +451,61 @@ fn duplicating_a_continuous_frame_before_itself_keeps_both_cels_linked() {
         CelData::Link(0)
     ));
 }
+
+#[test]
+fn moving_a_frame_preserves_palette_links_and_one_undo_step() {
+    let mut sprite = Sprite::blank(2, 1, Depth::Indexed).unwrap();
+    let layer = sprite.layer_id_at(0).unwrap();
+    sprite.append_frame(210).unwrap();
+    sprite.append_frame(320).unwrap();
+    let base = Cel::image(Image::blank(1, 1, Depth::Indexed, 1).unwrap());
+    let mut link = base.clone();
+    link.x = 1;
+    link.data = CelData::Link(0);
+    sprite.set_cel(0, layer, base).unwrap();
+    sprite.set_cel(2, layer, link).unwrap();
+    for (frame, name) in ["red", "green", "blue"].into_iter().enumerate() {
+        sprite.palettes.insert(
+            frame as u16,
+            vec![PaletteEntry {
+                color: [255, 40, 20, 255],
+                name: Some(name.into()),
+            }],
+        );
+    }
+    sprite
+        .add_tag(Tag::new("Loop", 0, 2, TagDirection::Forward, 0, [50; 3]).unwrap())
+        .unwrap();
+    let mut doc = Document::new(Project::new(sprite.clone()));
+    let edit = doc
+        .edit_frame(FrameCommand::Move { from: 0, to: 2 })
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(edit.region, Region::Document);
+    assert_eq!(doc.frame(), 2);
+    assert_eq!(doc.sprite().frame(0).unwrap().duration(), 210);
+    assert_eq!(doc.sprite().frame(1).unwrap().duration(), 320);
+    assert_eq!(doc.sprite().palette(1)[0].name.as_deref(), Some("blue"));
+    assert_eq!(doc.sprite().palette(2)[0].name.as_deref(), Some("red"));
+    assert_eq!(doc.sprite().cel(1, layer).unwrap().x, 1);
+    assert!(matches!(
+        doc.sprite().cel(2, layer).unwrap().data,
+        CelData::Link(1)
+    ));
+    let tag = &doc.sprite().tags()[0];
+    assert_eq!((tag.from(), tag.to()), (0, 1));
+    assert!(
+        doc.edit_frame(FrameCommand::Move { from: 2, to: 2 })
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        doc.edit_frame(FrameCommand::Move { from: 2, to: 3 })
+            .is_err()
+    );
+
+    doc.undo().unwrap();
+    assert_eq!(doc.sprite(), &sprite);
+    assert!(doc.undo().is_none());
+}

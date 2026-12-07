@@ -29,6 +29,10 @@ pub enum FrameCommand {
         at: u16,
     },
     Remove(RangeInclusive<u16>),
+    Move {
+        from: u16,
+        to: u16,
+    },
     Reverse(RangeInclusive<u16>),
     Duration {
         frames: RangeInclusive<u16>,
@@ -89,6 +93,13 @@ impl Session {
                     let first = *frames.start();
                     sprite.delete_frame_range(frames)?;
                     selected = Some(first.min((sprite.frames().len() - 1) as u16));
+                    Region::Document
+                }
+                FrameCommand::Move { from, to } => {
+                    if !sprite.move_timeline_frame(from, to)? {
+                        return Ok(None);
+                    }
+                    selected = Some(to);
                     Region::Document
                 }
                 FrameCommand::Reverse(frames) => {

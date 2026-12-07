@@ -10,6 +10,8 @@ mod desktop;
 #[cfg(feature = "desktop")]
 mod profile;
 #[cfg(feature = "desktop")]
+mod timeline;
+#[cfg(feature = "desktop")]
 mod toolbox;
 pub mod view;
 
