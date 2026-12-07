@@ -2,28 +2,39 @@
 
 #![forbid(unsafe_code)]
 
+mod command;
+mod sprite;
+mod storage;
+
 use boa_engine::builtins::promise::PromiseState;
 use boa_engine::{
-    Context, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Source, js_string,
+    Context, JsNativeError, JsResult, JsString, JsSymbol, JsValue, NativeFunction, Source,
+    js_string,
     module::IdleModuleLoader,
     object::{
-        FunctionObjectBuilder, JsObject, ObjectInitializer,
-        builtins::{JsPromise, JsUint8Array},
+        FunctionObjectBuilder,
+        builtins::{JsFunction, JsPromise},
     },
     property::Attribute,
     vm::RuntimeLimits,
 };
-use pixelee_core::{Cel, Depth, Image, Layer, LayerId, Rect, Sprite};
+use pixelee_core::{Depth, Layer, LayerId, Sprite};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
-type Site = (u16, LayerId);
 
-struct Host {
-    sprite: Option<Sprite>,
-    layer: Option<LayerId>,
-    frame: u16,
-    storage: BTreeMap<String, String>,
+pub(crate) struct Host {
+    pub(crate) sprite: Option<Sprite>,
+    pub(crate) filename: String,
+    pub(crate) layer: Option<LayerId>,
+    pub(crate) frame: u16,
+    pub(crate) version: String,
+    pub(crate) headless: bool,
+    pub(crate) storage: storage::StorageStore,
+    pub(crate) command_params_sym: JsSymbol,
+    pub(crate) event_handler_sym: JsSymbol,
+    pub(crate) transaction_depth: usize,
+    pub(crate) critical_depth: usize,
 }
 
 pub struct Input<'a> {
@@ -37,16 +48,30 @@ pub struct Input<'a> {
     pub storage: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum EventArg<'a> {
+    Str(&'a str),
+    Num(f64),
+    Bool(bool),
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct Error(String);
 
 /// Returns the edited document only if the script and its queued jobs finish successfully.
 pub fn run(input: Input<'_>) -> Result<Option<Sprite>, Error> {
+    run_with_events(input, &[])
+}
+
+/// Runs a script, delivers `"init"` if an event handler was registered, and dispatches extra events.
+pub fn run_with_events(
+    input: Input<'_>,
+    events: &[&[EventArg<'_>]],
+) -> Result<Option<Sprite>, Error> {
     if input.source.len() > MAX_SCRIPT_BYTES {
         return Err(Error("script exceeds the size limit".into()));
     }
-    let source = input.source;
     let layer = input.layer.or_else(|| {
         let sprite = input.sprite?;
         sprite
@@ -64,15 +89,41 @@ pub fn run(input: Input<'_>) -> Result<Option<Sprite>, Error> {
     limits.set_loop_iteration_limit(10_000_000);
     limits.set_recursion_limit(128);
     context.set_runtime_limits(limits);
-    let host = Host {
+
+    let event_handler_sym = JsSymbol::new(Some(js_string!("pixelee.eventHandler")))
+        .ok_or_else(|| Error("failed to allocate event handler symbol".to_owned()))?;
+    let command_params_sym = JsSymbol::new(Some(js_string!("pixelee.commandParams")))
+        .ok_or_else(|| Error("failed to allocate command params symbol".to_owned()))?;
+    let host_state = Host {
         sprite: input.sprite.cloned(),
+        filename: input.filename.to_owned(),
         layer,
         frame: input.frame,
-        storage: input.storage,
+        version: input.version.to_owned(),
+        headless: input.headless,
+        storage: storage::StorageStore::new(input.filename, input.storage),
+        command_params_sym,
+        event_handler_sym: event_handler_sym.clone(),
+        transaction_depth: 0,
+        critical_depth: 0,
     };
-    context.insert_data(RefCell::new(host));
-    install_api(&mut context, input.filename, input.version, input.headless).map_err(js_error)?;
-    let value = context.eval(Source::from_bytes(source)).map_err(js_error)?;
+    context.insert_data(RefCell::new(host_state));
+    install_api(&mut context).map_err(js_error)?;
+
+    let value = context
+        .eval(Source::from_bytes(input.source))
+        .map_err(js_error)?;
+    context
+        .eval(Source::from_bytes(
+            br#"if (typeof onEvent === "function") setEventHandler(onEvent, true);"#,
+        ))
+        .map_err(js_error)?;
+
+    dispatch_event(&mut context, &event_handler_sym, &[EventArg::Str("init")]).map_err(js_error)?;
+    for event in events {
+        dispatch_event(&mut context, &event_handler_sym, event).map_err(js_error)?;
+    }
+
     context.run_jobs().map_err(js_error)?;
     if value.is_promise()
         && let Some(object) = value.as_object()
@@ -92,501 +143,138 @@ pub fn run(input: Input<'_>) -> Result<Option<Sprite>, Error> {
         .and_then(|state| state.into_inner().sprite))
 }
 
-fn install_api(
+fn dispatch_event(
     context: &mut Context,
-    filename: &str,
-    version: &str,
-    headless: bool,
+    handler_sym: &JsSymbol,
+    args: &[EventArg<'_>],
 ) -> JsResult<()> {
-    let color_mode = ObjectInitializer::new(context)
-        .property(js_string!("RGB"), 0, Attribute::READONLY)
-        .property(js_string!("GRAYSCALE"), 1, Attribute::READONLY)
-        .property(js_string!("INDEXED"), 2, Attribute::READONLY)
-        .property(js_string!("BITMAP"), 3, Attribute::READONLY)
+    let handler_val = context.global_object().get(handler_sym.clone(), context)?;
+    let Some(handler_obj) = handler_val.as_object() else {
+        return Ok(());
+    };
+    if !handler_obj.is_callable() {
+        return Ok(());
+    }
+    let js_args: Vec<JsValue> = args
+        .iter()
+        .map(|arg| match *arg {
+            EventArg::Str(s) => JsString::from(s).into(),
+            EventArg::Num(n) => n.into(),
+            EventArg::Bool(b) => b.into(),
+        })
+        .collect();
+    handler_obj.call(&JsValue::undefined(), &js_args, context)?;
+    Ok(())
+}
+
+fn install_api(context: &mut Context) -> JsResult<()> {
+    let color_mode = boa_engine::object::ObjectInitializer::new(context)
+        .property(js_string!("RGB"), 0, Attribute::ENUMERABLE)
+        .property(js_string!("GRAYSCALE"), 1, Attribute::ENUMERABLE)
+        .property(js_string!("INDEXED"), 2, Attribute::ENUMERABLE)
+        .property(js_string!("BITMAP"), 3, Attribute::ENUMERABLE)
         .build();
     context.register_global_property(js_string!("ColorMode"), color_mode, Attribute::READONLY)?;
-    let console = ObjectInitializer::new(context)
+    context.eval(Source::from_bytes(b"Object.freeze(ColorMode);"))?;
+
+    let console = boa_engine::object::ObjectInitializer::new(context)
         .function(NativeFunction::from_fn_ptr(log), js_string!("log"), 1)
         .function(NativeFunction::from_fn_ptr(log), js_string!("error"), 1)
         .function(NativeFunction::from_fn_ptr(log), js_string!("warn"), 1)
         .build();
     context.register_global_property(js_string!("console"), console, Attribute::READONLY)?;
 
-    let storage = ObjectInitializer::new(context)
-        .function(
-            NativeFunction::from_fn_ptr(|_, args, context| {
-                let key = as_string(args, 0, context)?;
-                Ok(host(context)?
-                    .borrow()
-                    .storage
-                    .get(&key)
-                    .map_or(JsValue::undefined(), |value| {
-                        JsString::from(value.as_str()).into()
-                    }))
-            }),
-            js_string!("get"),
-            1,
-        )
-        .function(
-            NativeFunction::from_fn_ptr(|_, args, context| {
-                let key = as_string(args, 0, context)?;
-                let value = as_string(args, 1, context)?;
-                host(context)?.borrow_mut().storage.insert(key, value);
-                Ok(JsValue::undefined())
-            }),
-            js_string!("set"),
-            2,
-        )
-        .build();
-    context.register_global_property(js_string!("storage"), storage, Attribute::READONLY)?;
+    let storage_obj = storage::build_storage_object(context);
+    context.register_global_property(js_string!("storage"), storage_obj, Attribute::READONLY)?;
 
-    let command = ObjectInitializer::new(context)
-        .function(
-            NativeFunction::from_fn_ptr(new_layer),
-            js_string!("NewLayer"),
-            0,
-        )
-        .build();
-    context.register_global_property(
-        js_string!("command"),
-        command.clone(),
-        Attribute::READONLY,
+    context.register_global_callable(
+        js_string!("setEventHandler"),
+        2,
+        NativeFunction::from_fn_ptr(set_event_handler),
     )?;
-    let pixel_color = pixel_color(context);
-    let active_sprite = sprite_object(context, filename)?;
-    let active_document = if active_sprite.is_null() {
-        JsValue::null()
-    } else {
-        ObjectInitializer::new(context)
-            .property(
-                js_string!("sprite"),
-                active_sprite.clone(),
-                Attribute::READONLY,
-            )
-            .build()
-            .into()
-    };
-    let active_layer = getter(context, |_, _, context| {
-        let state = host(context)?.borrow();
-        let index = state
-            .sprite
-            .as_ref()
-            .and_then(|sprite| {
-                sprite
-                    .layers()
-                    .iter()
-                    .position(|layer| Some(layer.id()) == state.layer)
-            })
-            .unwrap_or(0);
-        Ok((index as u32).into())
-    });
-    let active_frame = getter(context, |_, _, context| {
-        Ok(host(context)?.borrow().frame.into())
-    });
-    let active_image = getter(context, |_, _, context| {
-        let site = {
-            let host = host(context)?.borrow();
-            host.layer.map(|layer| (host.frame, layer))
-        };
-        match site {
-            Some(site) => image_object(context, site),
-            None => Ok(JsValue::null()),
-        }
-    });
-    let app = ObjectInitializer::new(context)
-        .property(js_string!("isHeadless"), headless, Attribute::READONLY)
-        .property(
-            js_string!("version"),
-            JsString::from(version),
-            Attribute::READONLY,
-        )
-        .property(
-            js_string!("platform"),
-            JsString::from(platform()),
-            Attribute::READONLY,
-        )
-        .property(
-            js_string!("activeSprite"),
-            active_sprite,
-            Attribute::READONLY,
-        )
-        .property(
-            js_string!("activeDocument"),
-            active_document,
-            Attribute::READONLY,
-        )
-        .property(js_string!("command"), command, Attribute::READONLY)
-        .property(js_string!("pixelColor"), pixel_color, Attribute::READONLY)
-        .accessor(
-            js_string!("activeLayerNumber"),
-            Some(active_layer),
-            None,
-            Attribute::READONLY,
-        )
-        .accessor(
-            js_string!("activeFrameNumber"),
-            Some(active_frame),
-            None,
-            Attribute::READONLY,
-        )
-        .accessor(
-            js_string!("activeImage"),
-            Some(active_image),
-            None,
-            Attribute::READONLY,
-        )
-        .function(
-            NativeFunction::from_fn_ptr(transaction),
-            js_string!("transaction"),
-            1,
-        )
-        .build();
+
+    let app_ctor = sprite::build_app_constructor(context)?;
+    let doc_ctor = sprite::build_document_constructor(context)?;
+    let sprite_ctor = sprite::build_sprite_constructor(context)?;
+    let layer_ctor = sprite::build_layer_constructor(context)?;
+    let cel_ctor = sprite::build_cel_constructor(context)?;
+    let frame_ctor = sprite::build_frame_constructor(context)?;
+    let image_ctor = sprite::build_image_constructor(context)?;
+    let palette_ctor = sprite::build_palette_constructor(context)?;
+    let pixel_color_ctor = sprite::build_pixel_color_constructor(context)?;
+    let selection_ctor = sprite::build_selection_constructor(context)?;
+    let command_ctor = command::build_command_constructor(context)?;
+
+    for (name, ctor) in [
+        ("App", app_ctor),
+        ("Document", doc_ctor),
+        ("Sprite", sprite_ctor),
+        ("Layer", layer_ctor),
+        ("Cel", cel_ctor),
+        ("Frame", frame_ctor),
+        ("Image", image_ctor),
+        ("Palette", palette_ctor),
+        ("PixelColor", pixel_color_ctor),
+        ("Selection", selection_ctor),
+        ("Command", command_ctor),
+    ] {
+        context.register_global_property(js_string!(name), ctor, Attribute::READONLY)?;
+    }
+
+    let pixel_color = sprite::pixel_color_object(context);
+    context.register_global_property(js_string!("pixelColor"), pixel_color, Attribute::READONLY)?;
+
+    let command_obj = command::build_command_object(context)?;
+    context.register_global_property(js_string!("command"), command_obj, Attribute::READONLY)?;
+
+    let sprite_global = sprite::sprite_object(context)?;
+    context.register_global_property(js_string!("sprite"), sprite_global, Attribute::READONLY)?;
+
+    let app = sprite::build_app_object(context)?;
     context.register_global_property(js_string!("app"), app, Attribute::READONLY)?;
     Ok(())
 }
 
-fn sprite_object(context: &mut Context, filename: &str) -> JsResult<JsValue> {
-    let details = {
-        let state = host(context)?.borrow();
-        state.sprite.as_ref().map(|sprite| {
-            (
-                sprite.width,
-                sprite.height,
-                mode(sprite.depth),
-                sprite.frames().len() as u32,
-            )
-        })
-    };
-    let Some((width, height, mode, frames)) = details else {
-        return Ok(JsValue::null());
-    };
-    let palette_length = host(context)?
-        .borrow()
-        .sprite
-        .as_ref()
-        .map_or(0, |sprite| sprite.palette(0).len() as u32);
-    let palette = ObjectInitializer::new(context)
-        .property(js_string!("length"), palette_length, Attribute::READONLY)
-        .function(
-            NativeFunction::from_fn_ptr(|_, args, context| {
-                let index = number(args, 0, context)? as usize;
-                let state = host(context)?.borrow();
-                let sprite = state.sprite.as_ref().ok_or_else(no_sprite)?;
-                let color = sprite
-                    .palette(state.frame)
-                    .get(index)
-                    .map(|entry| entry.color)
-                    .ok_or_else(|| script_error("palette index is out of range"))?;
-                Ok(u32::from_le_bytes(color).into())
-            }),
-            js_string!("get"),
-            1,
-        )
-        .build();
-    let layers = getter(context, |_, _, context| {
-        let state = host(context)?.borrow();
-        Ok((state.sprite.as_ref().ok_or_else(no_sprite)?.layers().len() as u32).into())
-    });
-    Ok(ObjectInitializer::new(context)
-        .property(js_string!("width"), width, Attribute::READONLY)
-        .property(js_string!("height"), height, Attribute::READONLY)
-        .property(js_string!("colorMode"), mode, Attribute::READONLY)
-        .property(js_string!("totalFrames"), frames, Attribute::READONLY)
-        .property(
-            js_string!("filename"),
-            JsString::from(filename),
-            Attribute::READONLY,
-        )
-        .property(js_string!("palette"), palette, Attribute::READONLY)
-        .accessor(
-            js_string!("layerCount"),
-            Some(layers),
-            None,
-            Attribute::READONLY,
-        )
-        .function(
-            NativeFunction::from_fn_ptr(|_, args, context| {
-                let layer = index(args, 0, context)?;
-                layer_object(context, layer)
-            }),
-            js_string!("layer"),
-            1,
-        )
-        .function(
-            NativeFunction::from_fn_ptr(|_, args, context| {
-                let x = number(args, 0, context)? as i32;
-                let y = number(args, 1, context)? as i32;
-                let w = index(args, 2, context)?;
-                let h = index(args, 3, context)?;
-                host(context)?
-                    .borrow_mut()
-                    .sprite
-                    .as_mut()
-                    .ok_or_else(no_sprite)?
-                    .crop(Rect { x, y, w, h })
-                    .map_err(core_error)?;
-                Ok(JsValue::undefined())
-            }),
-            js_string!("crop"),
-            4,
-        )
-        .function(
-            NativeFunction::from_fn_ptr(|_, _, _| Ok(JsValue::undefined())),
-            js_string!("commit"),
-            0,
-        )
-        .build()
-        .into())
-}
-
-fn layer_object(context: &mut Context, position: u16) -> JsResult<JsValue> {
-    let details = host(context)?
-        .borrow()
-        .sprite
-        .as_ref()
-        .and_then(|sprite| sprite.layers().get(usize::from(position)))
-        .map(|layer| {
-            (
-                layer.id(),
-                layer.flags().bits(),
-                layer.is_group(),
-                layer.background(),
-            )
-        });
-    let Some((layer, flags, group, background)) = details else {
-        return Ok(JsValue::null());
-    };
-    let get_name = getter(context, move |_, _, context| {
-        let state = host(context)?.borrow();
-        let layer = state
-            .sprite
-            .as_ref()
-            .ok_or_else(no_sprite)?
-            .layer(layer)
-            .ok_or_else(|| script_error("layer was removed"))?;
-        Ok(JsString::from(layer.name()).into())
-    });
-    let set_name = FunctionObjectBuilder::new(
-        context.realm(),
-        NativeFunction::from_copy_closure(move |_, args, context| {
-            let name = as_string(args, 0, context)?;
-            let mut state = host(context)?.borrow_mut();
-            state
-                .sprite
-                .as_mut()
-                .ok_or_else(no_sprite)?
-                .edit_layer(layer, |layer| layer.set_name(name))
-                .map_err(core_error)?;
-            Ok(JsValue::undefined())
-        }),
-    )
-    .length(1)
-    .build();
-    Ok(ObjectInitializer::new(context)
-        .property(js_string!("flags"), flags, Attribute::READONLY)
-        .property(js_string!("isImage"), !group, Attribute::READONLY)
-        .property(js_string!("isBackground"), background, Attribute::READONLY)
-        .accessor(
-            js_string!("name"),
-            Some(get_name),
-            Some(set_name),
-            Attribute::default(),
-        )
-        .function(
-            NativeFunction::from_copy_closure(move |_, args, context| {
-                let frame = index(args, 0, context)?;
-                cel_object(context, (frame, layer))
-            }),
-            js_string!("cel"),
-            1,
-        )
-        .function(
-            NativeFunction::from_copy_closure(move |_, args, context| {
-                let frame = index(args, 0, context)?;
-                create_cel(context, (frame, layer))?;
-                cel_object(context, (frame, layer))
-            }),
-            js_string!("createCel"),
-            1,
-        )
-        .build()
-        .into())
-}
-
-fn cel_object(context: &mut Context, site: Site) -> JsResult<JsValue> {
-    let (frame, layer) = site;
-    let location = host(context)?
-        .borrow()
-        .sprite
-        .as_ref()
-        .and_then(|sprite| sprite.cel(frame, layer))
-        .map(|cel| (cel.x, cel.y));
-    let Some((x, y)) = location else {
-        return Ok(JsValue::null());
-    };
-    let image = image_object(context, site)?;
-    Ok(ObjectInitializer::new(context)
-        .property(js_string!("x"), x, Attribute::READONLY)
-        .property(js_string!("y"), y, Attribute::READONLY)
-        .property(js_string!("frame"), frame, Attribute::READONLY)
-        .property(js_string!("image"), image, Attribute::READONLY)
-        .build()
-        .into())
-}
-
-fn image_object(context: &mut Context, site: Site) -> JsResult<JsValue> {
-    let details = host(context)?
-        .borrow()
-        .sprite
-        .as_ref()
-        .and_then(|sprite| sprite.image(site.0, site.1))
-        .map(|image| (image.width(), image.height(), image.depth()));
-    let Some((width, height, depth)) = details else {
-        return Ok(JsValue::null());
-    };
-    Ok(ObjectInitializer::new(context)
-        .property(js_string!("width"), width, Attribute::READONLY)
-        .property(js_string!("height"), height, Attribute::READONLY)
-        .property(
-            js_string!("stride"),
-            u32::from(width) * depth.channels() as u32,
-            Attribute::READONLY,
-        )
-        .property(js_string!("format"), mode(depth), Attribute::READONLY)
-        .function(
-            NativeFunction::from_copy_closure(move |_, args, context| {
-                let x = index(args, 0, context)?;
-                let y = index(args, 1, context)?;
-                let image = image_at(context, site)?;
-                let mut pixel = [0; 4];
-                if let Some(value) = image.pixel(x, y) {
-                    pixel[..value.len()].copy_from_slice(value);
-                }
-                Ok(u32::from_le_bytes(pixel).into())
-            }),
-            js_string!("getPixel"),
-            2,
-        )
-        .function(
-            NativeFunction::from_copy_closure(move |_, args, context| {
-                let x = index(args, 0, context)?;
-                let y = index(args, 1, context)?;
-                let color = number(args, 2, context)?.to_le_bytes();
-                edit_image(context, site, |image| {
-                    image.set_pixel(x, y, &color[..image.depth().channels()]);
-                    Ok(())
-                })?;
-                Ok(JsValue::undefined())
-            }),
-            js_string!("putPixel"),
-            3,
-        )
-        .function(
-            NativeFunction::from_copy_closure(move |_, _, context| {
-                let image = image_at(context, site)?;
-                Ok(JsUint8Array::from_iter(image.to_bytes(), context)?.into())
-            }),
-            js_string!("getImageData"),
-            0,
-        )
-        .function(
-            NativeFunction::from_copy_closure(move |_, args, context| {
-                let object = args
-                    .first()
-                    .and_then(JsValue::as_object)
-                    .ok_or_else(|| script_error("expected Uint8Array"))?;
-                let data = JsUint8Array::from_object(object)?.to_vec(context)?;
-                edit_image(context, site, |image| {
-                    image
-                        .replace_bytes(&data)
-                        .map_err(|_| script_error("incorrect image data length").into())
-                })?;
-                Ok(JsValue::undefined())
-            }),
-            js_string!("putImageData"),
-            1,
-        )
-        .function(
-            NativeFunction::from_copy_closure(move |_, args, context| {
-                let color = number(args, 0, context)?.to_le_bytes();
-                edit_image(context, site, |image| {
-                    let channels = image.depth().channels();
-                    image.fill_pixel(&color[..channels]);
-                    Ok(())
-                })?;
-                Ok(JsValue::undefined())
-            }),
-            js_string!("clear"),
-            1,
-        )
-        .build()
-        .into())
-}
-
-fn edit_image(
-    context: &Context,
-    (frame, layer): Site,
-    edit: impl FnOnce(&mut Image) -> JsResult<()>,
-) -> JsResult<()> {
-    let mut state = host(context)?.borrow_mut();
-    let sprite = state.sprite.as_mut().ok_or_else(no_sprite)?;
-    if !sprite.edit_image(frame, layer, edit)? {
-        return Err(script_error("cel has no editable image").into());
-    }
-    Ok(())
-}
-
-fn image_at(context: &Context, (frame, layer): Site) -> JsResult<Image> {
-    host(context)?
-        .borrow()
-        .sprite
-        .as_ref()
-        .and_then(|sprite| sprite.image(frame, layer))
+fn set_event_handler(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let Some(handler) = args
+        .first()
+        .filter(|val| val.as_object().is_some_and(|obj| obj.is_callable()))
         .cloned()
-        .ok_or_else(|| script_error("cel has no image").into())
-}
-
-fn create_cel(context: &Context, (frame, layer): Site) -> JsResult<()> {
-    let mut state = host(context)?.borrow_mut();
-    let sprite = state.sprite.as_mut().ok_or_else(no_sprite)?;
-    if sprite.layer(layer).is_none_or(Layer::is_group) {
-        return Err(script_error("createCel requires an image layer").into());
-    }
-    let slot = sprite
-        .frame(frame)
-        .ok_or_else(|| script_error("missing frame"))?;
-    if slot.cel(layer).is_some() {
-        return Err(script_error("a cel already exists at this frame").into());
-    }
-    let fill = if sprite.depth == Depth::Indexed {
-        sprite.transparent
-    } else {
-        0
+    else {
+        return Ok(JsValue::undefined());
     };
-    let image =
-        Image::blank(sprite.width, sprite.height, sprite.depth, fill).map_err(core_error)?;
-    sprite
-        .set_cel(frame, layer, Cel::image(image))
-        .map_err(core_error)?;
-    Ok(())
-}
-
-fn new_layer(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let mut state = host(context)?.borrow_mut();
-    let sprite = state.sprite.as_mut().ok_or_else(no_sprite)?;
-    let layer = sprite.add_image_layer().map_err(core_error)?;
-    state.layer = Some(layer);
+    let if_empty = args.get(1).is_some_and(JsValue::to_boolean);
+    let sym = host(context)?.borrow().event_handler_sym.clone();
+    if if_empty {
+        let existing = context.global_object().get(sym.clone(), context)?;
+        if !existing.is_undefined() {
+            return Ok(JsValue::undefined());
+        }
+    }
+    context.global_object().set(sym, handler, false, context)?;
     Ok(JsValue::undefined())
 }
 
-fn transaction(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let callback = args
-        .first()
-        .and_then(JsValue::as_callable)
-        .ok_or_else(|| script_error("transaction requires a function"))?;
+pub(crate) fn transaction(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let callback = args.first().and_then(JsValue::as_callable).ok_or_else(|| {
+        JsNativeError::typ().with_message("app.transaction: fn must be a function")
+    })?;
     let before = {
-        let state = host(context)?.borrow();
-        (state.sprite.clone(), state.layer, state.frame)
+        let mut state = host(context)?.borrow_mut();
+        if state.sprite.is_none() {
+            return Err(no_sprite().into());
+        }
+        state.transaction_depth += 1;
+        (
+            state.sprite.clone(),
+            state.layer,
+            state.frame,
+            state.filename.clone(),
+        )
     };
     let result = callback
         .call(&JsValue::undefined(), &[], context)
@@ -597,63 +285,40 @@ fn transaction(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult
                 Ok(value)
             }
         });
+    let mut state = host(context)?.borrow_mut();
+    state.transaction_depth = state.transaction_depth.saturating_sub(1);
     if result.is_err() {
-        let mut state = host(context)?.borrow_mut();
-        (state.sprite, state.layer, state.frame) = before;
+        (state.sprite, state.layer, state.frame, state.filename) = before;
     }
     result
 }
 
-fn pixel_color(context: &mut Context) -> JsObject {
-    let mut builder = ObjectInitializer::new(context);
-    builder.function(
-        NativeFunction::from_fn_ptr(|_, args, context| {
-            let channels = [
-                number(args, 0, context)? as u8,
-                number(args, 1, context)? as u8,
-                number(args, 2, context)? as u8,
-                number(args, 3, context)? as u8,
-            ];
-            Ok(u32::from_le_bytes(channels).into())
-        }),
-        js_string!("rgba"),
-        4,
-    );
-    builder.function(
-        NativeFunction::from_fn_ptr(|_, args, context| {
-            let channels = [
-                number(args, 0, context)? as u8,
-                number(args, 1, context)? as u8,
-            ];
-            Ok(u16::from_le_bytes(channels).into())
-        }),
-        js_string!("graya"),
-        2,
-    );
-    for (name, index) in [
-        ("rgbaR", 0),
-        ("rgbaG", 1),
-        ("rgbaB", 2),
-        ("rgbaA", 3),
-        ("grayaV", 0),
-        ("grayaA", 1),
-    ] {
-        builder.function(
-            NativeFunction::from_copy_closure(move |_, args, context| {
-                Ok(number(args, 0, context)?.to_le_bytes()[index].into())
-            }),
-            JsString::from(name),
-            1,
-        );
-    }
-    builder.build()
+pub(crate) fn critical(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let callback = args
+        .first()
+        .and_then(JsValue::as_callable)
+        .ok_or_else(|| JsNativeError::typ().with_message("app.critical: fn must be a function"))?;
+    host(context)?.borrow_mut().critical_depth += 1;
+    let result = callback.call(&JsValue::undefined(), &[], context);
+    let mut state = host(context)?.borrow_mut();
+    state.critical_depth = state.critical_depth.saturating_sub(1);
+    result
 }
 
-fn getter(
+pub(crate) fn getter(
     context: &Context,
     callback: impl Fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue> + Copy + 'static,
-) -> boa_engine::object::builtins::JsFunction {
+) -> JsFunction {
     FunctionObjectBuilder::new(context.realm(), NativeFunction::from_copy_closure(callback)).build()
+}
+
+pub(crate) fn setter(
+    context: &Context,
+    callback: impl Fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue> + Copy + 'static,
+) -> JsFunction {
+    FunctionObjectBuilder::new(context.realm(), NativeFunction::from_copy_closure(callback))
+        .length(1)
+        .build()
 }
 
 fn log(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -670,7 +335,11 @@ fn log(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue
     Ok(JsValue::undefined())
 }
 
-fn as_string(args: &[JsValue], position: usize, context: &mut Context) -> JsResult<String> {
+pub(crate) fn as_string(
+    args: &[JsValue],
+    position: usize,
+    context: &mut Context,
+) -> JsResult<String> {
     Ok(args
         .get(position)
         .cloned()
@@ -679,24 +348,27 @@ fn as_string(args: &[JsValue], position: usize, context: &mut Context) -> JsResu
         .to_std_string_escaped())
 }
 
-fn number(args: &[JsValue], position: usize, context: &mut Context) -> JsResult<u32> {
+pub(crate) fn u32_arg(args: &[JsValue], position: usize, context: &mut Context) -> JsResult<u32> {
     args.get(position)
         .cloned()
         .unwrap_or_default()
         .to_u32(context)
 }
 
-fn index(args: &[JsValue], position: usize, context: &mut Context) -> JsResult<u16> {
-    Ok(u16::try_from(number(args, position, context)?).unwrap_or(u16::MAX))
+pub(crate) fn i32_arg(args: &[JsValue], position: usize, context: &mut Context) -> JsResult<i32> {
+    args.get(position)
+        .cloned()
+        .unwrap_or_default()
+        .to_i32(context)
 }
 
-fn host(context: &Context) -> JsResult<&RefCell<Host>> {
+pub(crate) fn host(context: &Context) -> JsResult<&RefCell<Host>> {
     context
         .get_data::<RefCell<Host>>()
         .ok_or_else(|| script_error("missing Pixelee Studio host").into())
 }
 
-fn mode(depth: Depth) -> u8 {
+pub(crate) fn mode(depth: Depth) -> u8 {
     match depth {
         Depth::Rgba => 0,
         Depth::Grayscale => 1,
@@ -704,7 +376,7 @@ fn mode(depth: Depth) -> u8 {
     }
 }
 
-fn platform() -> &'static str {
+pub(crate) fn platform() -> &'static str {
     if cfg!(target_arch = "wasm32") {
         "emscripten"
     } else {
@@ -712,15 +384,18 @@ fn platform() -> &'static str {
     }
 }
 
-fn no_sprite() -> JsNativeError {
+pub(crate) fn no_sprite() -> JsNativeError {
     script_error("no active sprite")
 }
-fn script_error(message: &str) -> JsNativeError {
+
+pub(crate) fn script_error(message: &str) -> JsNativeError {
     JsNativeError::error().with_message(message.to_owned())
 }
-fn core_error(error: pixelee_core::Error) -> JsNativeError {
+
+pub(crate) fn core_error(error: pixelee_core::Error) -> JsNativeError {
     script_error(&error.to_string())
 }
+
 fn js_error(error: boa_engine::JsError) -> Error {
     Error(error.to_string())
 }
