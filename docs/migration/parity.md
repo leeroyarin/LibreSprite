@@ -42,12 +42,14 @@ The command set comes from the `FOR_EACH_COMMAND` entries. Each has a matching `
 | `Flip`, `Rotate` | Missing | [E06](tasks/E06.md), [E09](tasks/E09.md) |
 | `FrameProperties`, `GotoFrame`, `NewFrame` | Partial | [E08](tasks/E08.md), [U03](tasks/U03.md) |
 | `GotoFirstFrame`, `GotoLastFrame`, `GotoNextFrame`, `GotoNextFrameWithSameTag`, `GotoPreviousFrame`, `GotoPreviousFrameWithSameTag` | Missing | [E08](tasks/E08.md), [U03](tasks/U03.md) |
-| `GotoNextLayer`, `GotoPreviousLayer`, `LayerProperties` | Missing | [U04](tasks/U04.md) |
+| `GotoNextLayer`, `GotoPreviousLayer` | Partial | [U04](tasks/U04.md), wrapping selection works; reference canvas flash and status feedback remain open |
+| `LayerProperties` | Partial | [U04](tasks/U04.md), name, opacity and blend mode use Apply/Cancel; legacy user data and live preview remain open |
 | `ImportSpriteSheet` | Missing | [A04](tasks/A04.md), [U06](tasks/U06.md) |
 | `InstallScript`, `OpenScriptsFolder`, `RescanScripts` | Missing | [A08](tasks/A08.md) |
 | `InvertMask`, `LoadMask`, `MaskAll`, `MaskByColor`, `MaskContent`, `ModifySelection`, `ReselectMask`, `SaveMask` | Missing | [E05](tasks/E05.md) |
 | `KeyboardShortcuts` | Partial | [U08](tasks/U08.md) |
-| `LayerVisibility`, `NewLayer` | Partial | [E07](tasks/E07.md), [U04](tasks/U04.md) |
+| `LayerVisibility` | Present | [U04](tasks/U04.md) |
+| `NewLayer` | Partial | [E07](tasks/E07.md), [U04](tasks/U04.md), image and group creation are wired; legacy shortcut and named creation dialog remain open |
 | `LoadPalette`, `SavePalette` | Missing | [A03](tasks/A03.md), [E11](tasks/E11.md) |
 | `MoveMask` | Missing | [E06](tasks/E06.md) |
 | `NewFile` | Partial | [U06](tasks/U06.md) |

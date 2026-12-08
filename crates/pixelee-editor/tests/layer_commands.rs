@@ -115,6 +115,55 @@ fn properties_distinguish_rename_and_render_changes() {
 }
 
 #[test]
+fn layer_lock_is_a_metadata_edit_that_blocks_paint_and_supports_undo() {
+    let mut sprite = Sprite::blank(2, 1, Depth::Rgba).unwrap();
+    let layer = sprite.layer_id_at(0).unwrap();
+    sprite
+        .edit_layer(layer, |target| {
+            target.set_flag(LayerFlag::PreferLinkedCels, true);
+            target.set_flag(LayerFlag::LockMovement, true);
+        })
+        .unwrap();
+    let original = sprite.layer(layer).unwrap().flags();
+    let mut doc = Document::new(Project::new(sprite));
+    let lock = |locked| LayerCommand::SetLocked { layer, locked };
+
+    let initial_revision = doc.session().revision();
+    assert!(doc.edit_layer(lock(false)).unwrap().is_none());
+    assert_eq!(doc.session().revision(), initial_revision);
+    assert!(!doc.session().dirty());
+
+    let edit = doc.edit_layer(lock(true)).unwrap().unwrap();
+    assert_eq!(edit.region, Region::Metadata);
+    assert!(doc.session().dirty());
+    let mut expected = original;
+    expected.set(LayerFlag::Editable, false);
+    assert_eq!(doc.sprite().layer(layer).unwrap().flags(), expected);
+    assert!(doc.edit_layer(lock(true)).unwrap().is_none());
+    assert!(
+        doc.session_mut()
+            .paint(0, layer, &[(0, 0)], [255; 4])
+            .is_err()
+    );
+    assert!(doc.sprite().cel(0, layer).is_none());
+    assert_eq!(doc.session().revision(), edit.revision);
+
+    assert_eq!(doc.undo().unwrap().region, Region::Metadata);
+    assert_eq!(doc.sprite().layer(layer).unwrap().flags(), original);
+    assert!(!doc.session().dirty());
+    assert!(doc.undo().is_none());
+    assert_eq!(doc.redo().unwrap().region, Region::Metadata);
+    assert_eq!(doc.sprite().layer(layer).unwrap().flags(), expected);
+    assert!(doc.edit_layer(lock(false)).unwrap().is_some());
+    assert!(
+        doc.session_mut()
+            .paint(0, layer, &[(0, 0)], [255; 4])
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
 fn merge_down_preserves_frames_with_no_upper_cel() {
     let mut sprite = Sprite::blank(4, 1, Depth::Rgba).unwrap();
     let group = sprite.add_layer(Layer::group("Group"), 0).unwrap();

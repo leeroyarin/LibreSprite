@@ -3,6 +3,7 @@
 mod canvas;
 
 use crate::command::{COMMANDS, Command, Group, Modifiers as ShortcutModifiers};
+use crate::layers;
 use crate::timeline::{self, OnionSkin, Playback, TagDialog, TagDraft};
 use crate::view::{
     FullscreenPreviewState, GridSettings, MAX_ZOOM, MIN_ZOOM, PIXEL_GRID_MIN_ZOOM, PreviewState,
@@ -18,6 +19,7 @@ use pixelee_codecs::{
     Format, FormatId, Project, encode_frame_bytes, extension, format_by_id, read_extensions,
 };
 use pixelee_core::{Depth, Image, Rgba, Sprite, TiledMode};
+use pixelee_editor::commands::layer::LayerCommand;
 use pixelee_editor::{Feedback, Point, Tool, tools::Symmetry};
 use sdl3::VideoSubsystem;
 use sdl3::event::{Event, WindowEvent};
@@ -1026,6 +1028,7 @@ struct Editor {
     color: Rgba,
     onion: OnionSkin,
     playback: Option<Playback>,
+    layers: layers::Panel,
     tag_dialog: Option<(usize, u64, TagDraft)>,
     space_pan_armed: bool,
     space_panned: bool,
@@ -1072,6 +1075,7 @@ impl Editor {
             color: COLORS[4],
             onion: OnionSkin::with_enabled(onion),
             playback: None,
+            layers: layers::Panel::default(),
             tag_dialog: None,
             space_pan_armed: false,
             space_panned: false,
@@ -1292,6 +1296,7 @@ impl Editor {
         if self.view_count_for_doc(removed.doc_id) == 0 {
             let doc_idx = self.doc_index(removed.doc_id);
             self.documents.remove(doc_idx);
+            self.layers.forget_document(removed.doc_id);
         }
         if self.views.is_empty() {
             self.new_document();
@@ -1442,12 +1447,11 @@ impl Editor {
     }
 
     fn add_layer(&mut self) {
-        self.finish_gesture();
-        let result = self.doc_mut().editor.add_layer();
-        match result {
-            Ok(edit) => self.record_active_doc_edit(edit),
-            Err(error) => self.status = error.to_string(),
-        }
+        self.apply_layer_action(layers::Action::Edit(LayerCommand::New {
+            name: None,
+            group: false,
+            after: self.doc().editor.layer(),
+        }));
     }
 
     fn add_frame(&mut self) {
@@ -1511,6 +1515,9 @@ impl Editor {
         match command {
             Command::Script => self.script_runner.is_some(),
             Command::SelectionAsGrid => self.doc().editor.selection().is_some(),
+            Command::LayerProperties | Command::LayerVisibility => {
+                self.doc().editor.layer().is_some()
+            }
             _ => true,
         }
     }
@@ -1519,6 +1526,7 @@ impl Editor {
         let view = &self.view().view;
         match command {
             Command::Home => self.home_open,
+            Command::LayerVisibility => self.current_layer().is_some_and(|layer| layer.visible()),
             Command::ShowGrid => view.show_grid,
             Command::ShowPixelGrid => view.show_pixel_grid,
             Command::SnapToGrid => view.snap_to_grid,
@@ -1547,6 +1555,20 @@ impl Editor {
             Command::Deselect => self.doc_mut().editor.set_selection(None),
             Command::Playback => self.toggle_play(),
             Command::AddLayer => self.add_layer(),
+            Command::NextLayer => self.goto_layer(true),
+            Command::PreviousLayer => self.goto_layer(false),
+            Command::LayerProperties => {
+                self.finish_gesture();
+                let doc_id = self.views[self.active_view].doc_id;
+                let doc = self.doc_index(doc_id);
+                self.layers
+                    .open_properties(doc_id, &self.documents[doc].doc.editor);
+            }
+            Command::LayerVisibility => {
+                if let Some(layer) = self.current_layer() {
+                    self.apply_layer_action(layers::Action::Visible(layer.id(), !layer.visible()));
+                }
+            }
             Command::AddFrame => self.add_frame(),
             Command::ZoomIn => self.view_mut().view.zoom_in(),
             Command::ZoomOut => self.view_mut().view.zoom_out(),
@@ -1902,56 +1924,68 @@ impl Editor {
                 }
             });
         ui.add_space(15.0);
-        ui.horizontal(|ui| {
-            ui.heading("Layers");
-            if ui.button("+").on_hover_text("Add layer").clicked() {
-                self.dispatch(Command::AddLayer, None);
-            }
-        });
         let doc_id = self.views[self.active_view].doc_id;
         let doc_idx = self.doc_index(doc_id);
-        let mut status = None;
-        let mut visibility_edits = Vec::new();
+        if let Some(action) = self
+            .layers
+            .show(ui, doc_id, &self.documents[doc_idx].doc.editor)
         {
-            let doc = &mut self.documents[doc_idx].doc;
-            egui::ScrollArea::vertical()
-                .id_salt("layers")
-                .show(ui, |ui| {
-                    for index in (0..doc.editor.sprite().layers().len()).rev() {
-                        let item = &doc.editor.sprite().layers()[index];
-                        let id = item.id();
-                        let mut visible = item.visible();
-                        let was_visible = visible;
-                        let label = item.name().to_owned();
-                        let level = item.level();
-                        let group = item.is_group();
-                        ui.horizontal(|ui| {
-                            ui.add_space(f32::from(level.min(8)) * 7.0);
-                            ui.checkbox(&mut visible, "")
-                                .on_hover_text("Layer visibility");
-                            let label = if group { format!("▸ {label}") } else { label };
-                            if ui
-                                .selectable_label(doc.editor.layer() == Some(id), label)
-                                .clicked()
-                            {
-                                doc.editor.set_layer(id);
-                            }
-                        });
-                        if visible != was_visible {
-                            match doc.editor.set_layer_visible(id, visible) {
-                                Ok(Some(edit)) => visibility_edits.push(edit),
-                                Ok(None) => {}
-                                Err(error) => status = Some(error.to_string()),
-                            }
-                        }
-                    }
-                });
+            self.apply_layer_action(action);
         }
-        for edit in visibility_edits {
-            self.record_doc_edit(doc_id, edit);
+    }
+
+    fn apply_layer_action(&mut self, action: layers::Action) {
+        self.finish_gesture();
+        self.playback = None;
+        self.preview_playback = None;
+        let editor = &mut self.doc_mut().editor;
+        let result = match action {
+            layers::Action::Select(layer) => {
+                editor.set_layer(layer);
+                return;
+            }
+            layers::Action::Visible(layer, visible) => editor.set_layer_visible(layer, visible),
+            layers::Action::Edit(command) => editor.edit_layer(command),
+        };
+        match result {
+            Ok(Some(edit)) => self.record_active_doc_edit(edit),
+            Ok(None) => {}
+            Err(error) => self.status = error.to_string(),
         }
-        if let Some(status) = status {
-            self.status = status;
+    }
+
+    fn current_layer(&self) -> Option<&pixelee_core::Layer> {
+        let editor = &self.doc().editor;
+        editor.sprite().layer(editor.layer()?)
+    }
+
+    fn goto_layer(&mut self, next: bool) {
+        let editor = &self.doc().editor;
+        let layers = editor.sprite().layers();
+        let Some(index) = layers
+            .iter()
+            .position(|layer| Some(layer.id()) == editor.layer())
+        else {
+            return;
+        };
+        let index = if next {
+            (index + 1) % layers.len()
+        } else if index == 0 {
+            layers.len() - 1
+        } else {
+            index - 1
+        };
+        self.apply_layer_action(layers::Action::Select(layers[index].id()));
+    }
+
+    fn layer_properties(&mut self, ctx: &egui::Context) {
+        let doc_id = self.views[self.active_view].doc_id;
+        let doc_idx = self.doc_index(doc_id);
+        if let Some(action) =
+            self.layers
+                .properties(ctx, doc_id, &self.documents[doc_idx].doc.editor)
+        {
+            self.apply_layer_action(action);
         }
     }
 
@@ -2799,7 +2833,7 @@ impl Editor {
                         }
                     });
                 });
-        } else if self.fullscreen_preview.active {
+        } else if self.fullscreen_preview.active || self.layers.properties_open() {
             self.space_pan_armed = false;
             self.space_panned = false;
         } else {
@@ -2832,6 +2866,7 @@ impl Editor {
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
         self.grid_settings_dialog(&ctx);
         self.tag_editor(&ctx);
+        self.layer_properties(&ctx);
         self.preview_window(&ctx);
         self.fullscreen_preview_overlay(&ctx);
     }
@@ -2938,6 +2973,28 @@ mod tests {
         assert_eq!(editor.doc().editor.sprite().frames().len(), 2);
         editor.dispatch(Command::Undo, None);
         assert_eq!(editor.doc().editor.sprite().frames().len(), 1);
+    }
+
+    #[test]
+    fn layer_menu_navigation_wraps_and_visibility_undoes() {
+        let mut editor = Editor::new(Vec::new(), None, None);
+        let bottom = editor.current_layer().unwrap().id();
+        editor.dispatch(Command::AddLayer, None);
+        let top = editor.current_layer().unwrap().id();
+        assert_ne!(bottom, top);
+
+        editor.dispatch(Command::NextLayer, None);
+        assert_eq!(editor.current_layer().unwrap().id(), bottom);
+        editor.dispatch(Command::PreviousLayer, None);
+        assert_eq!(editor.current_layer().unwrap().id(), top);
+
+        editor.dispatch(Command::LayerVisibility, None);
+        assert!(!editor.command_checked(Command::LayerVisibility));
+        editor.dispatch(Command::Undo, None);
+        assert!(editor.command_checked(Command::LayerVisibility));
+
+        editor.dispatch(Command::LayerProperties, None);
+        assert!(editor.layers.properties_open());
     }
 
     #[test]

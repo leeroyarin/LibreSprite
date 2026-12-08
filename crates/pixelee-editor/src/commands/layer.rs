@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use pixelee_codecs::{Error, Result};
-use pixelee_core::{BlendMode, Layer, LayerId, Sprite};
+use pixelee_core::{BlendMode, Layer, LayerFlag, LayerId, Sprite};
 
 use crate::{Edit, Region, Session};
 
@@ -20,6 +20,10 @@ pub enum LayerCommand {
         name: String,
         opacity: u8,
         blend: BlendMode,
+    },
+    SetLocked {
+        layer: LayerId,
+        locked: bool,
     },
     ToBackground {
         layer: LayerId,
@@ -88,6 +92,17 @@ impl Session {
                     } else {
                         Region::Metadata
                     }
+                }
+                LayerCommand::SetLocked { layer, locked } => {
+                    let current = sprite.layer(layer).ok_or(Error::Invalid("missing layer"))?;
+                    let editable = !locked;
+                    if current.editable() == editable {
+                        return Ok(None);
+                    }
+                    sprite.edit_layer(layer, |target| {
+                        target.set_flag(LayerFlag::Editable, editable);
+                    })?;
+                    Region::Metadata
                 }
                 LayerCommand::ToBackground { layer, fill } => {
                     sprite.convert_to_background(layer, &fill)?;
