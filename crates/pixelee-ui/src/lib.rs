@@ -8,6 +8,8 @@ pub mod command;
 #[cfg(feature = "desktop")]
 mod desktop;
 #[cfg(feature = "desktop")]
+mod layers;
+#[cfg(feature = "desktop")]
 mod profile;
 #[cfg(feature = "desktop")]
 mod timeline;
