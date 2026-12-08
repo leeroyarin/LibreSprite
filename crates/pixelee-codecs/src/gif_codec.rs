@@ -13,6 +13,7 @@ const GIF87A: &[u8; 6] = b"GIF87a";
 const GIF89A: &[u8; 6] = b"GIF89a";
 const INTERLACE_PASSES: [(usize, usize); 4] = [(0, 8), (4, 8), (2, 4), (1, 2)];
 const MAX_LZW_CODES: usize = 4096;
+const MAX_GIF_ANIMATION_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Default)]
 struct GraphicControl {
@@ -222,12 +223,16 @@ pub fn decode(bytes: &[u8]) -> Result<Sprite> {
     if width == 0 || height == 0 {
         return Err(Error::Invalid("GIF dimensions must be positive"));
     }
+    if width > pixelee_core::MAX_IMAGE_DIMENSION || height > pixelee_core::MAX_IMAGE_DIMENSION {
+        return Err(Error::Sprite(pixelee_core::Error::ImageTooLarge));
+    }
     let lsd_packed = reader.read_u8()?;
     let _bg_index = reader.read_u8()?;
     let _aspect = reader.read_u8()?;
 
     let pixel_count = usize::from(width) * usize::from(height);
-    if pixel_count.saturating_mul(4) > MAX_IMAGE_BYTES {
+    let frame_rgba_bytes = pixel_count.saturating_mul(4);
+    if frame_rgba_bytes > MAX_IMAGE_BYTES {
         return Err(Error::Sprite(pixelee_core::Error::ImageTooLarge));
     }
 
@@ -309,6 +314,22 @@ pub fn decode(bytes: &[u8]) -> Result<Sprite> {
                 if img_w == 0 || img_h == 0 {
                     return Err(Error::Invalid("GIF frame dimensions must be positive"));
                 }
+                if img_w > pixelee_core::MAX_IMAGE_DIMENSION
+                    || img_h > pixelee_core::MAX_IMAGE_DIMENSION
+                    || usize::from(img_w)
+                        .saturating_mul(usize::from(img_h))
+                        .saturating_mul(4)
+                        > MAX_IMAGE_BYTES
+                {
+                    return Err(Error::Sprite(pixelee_core::Error::ImageTooLarge));
+                }
+                let frame_idx = indexed_frames.len() + rgba_frames.len();
+                if frame_idx >= usize::from(u16::MAX)
+                    || frame_idx.saturating_add(1).saturating_mul(frame_rgba_bytes)
+                        > MAX_GIF_ANIMATION_BYTES
+                {
+                    return Err(Error::Invalid("GIF exceeds animation limits"));
+                }
                 let local_ct = if packed & 0x80 != 0 {
                     let count = 1usize << ((packed & 0x07) + 1);
                     Some(read_color_table(&mut reader, count)?)
@@ -330,8 +351,7 @@ pub fn decode(bytes: &[u8]) -> Result<Sprite> {
                     raw_indices
                 };
 
-                let frame_idx = indexed_frames.len() + rgba_frames.len();
-                let covers_screen = left == 0 && top == 0 && img_w == width && img_h == height;
+                let covers_screen = left == 0 && top == 0 && img_w >= width && img_h >= height;
 
                 // Determine if frame pixels actually use the GCE transparent index.
                 let mut frame_uses_transparency = !covers_screen && frame_idx == 0;
@@ -492,9 +512,33 @@ pub fn decode(bytes: &[u8]) -> Result<Sprite> {
                         }
                     }
                     3 => {
-                        rgba_canvas.copy_from_slice(&prev_rgba_canvas);
-                        if is_indexed {
-                            idx_canvas.copy_from_slice(&prev_idx_canvas);
+                        if frame_idx == 0 {
+                            if is_indexed && is_background {
+                                if palette.len() < 256 {
+                                    let slot = palette.len() as u8;
+                                    palette.push([0, 0, 0, 0]);
+                                    transparent_idx = Some(slot);
+                                    is_background = false;
+                                } else {
+                                    is_indexed = false;
+                                    promote_to_rgba(
+                                        &mut indexed_frames,
+                                        &mut rgba_frames,
+                                        &palette,
+                                        transparent_idx,
+                                        is_background,
+                                    );
+                                }
+                            }
+                            rgba_canvas.fill(0);
+                            if is_indexed {
+                                idx_canvas.fill(transparent_idx.unwrap_or(0));
+                            }
+                        } else {
+                            rgba_canvas.copy_from_slice(&prev_rgba_canvas);
+                            if is_indexed {
+                                idx_canvas.copy_from_slice(&prev_idx_canvas);
+                            }
                         }
                     }
                     _ => {}
@@ -556,11 +600,18 @@ fn can_preserve_indexed(sprite: &Sprite) -> bool {
     if sprite.depth != Depth::Indexed || sprite.palettes.len() > 1 {
         return false;
     }
-    sprite.layers().iter().all(|layer| {
-        !layer.visible()
-            || layer.is_group()
-            || (layer.blend() == BlendMode::Normal && layer.opacity() == 255)
-    })
+    let visible = sprite.visible_layers(None, false);
+    sprite
+        .layers()
+        .iter()
+        .zip(visible)
+        .all(|(layer, is_visible)| {
+            layer.is_group()
+                || !is_visible
+                || layer.background()
+                || (layer.blend() == BlendMode::Normal
+                    && sprite.effective_layer_opacity(layer) == 255)
+        })
 }
 
 fn composite_indexed_frame(sprite: &Sprite, frame_index: u16) -> Result<Vec<Option<u8>>> {
@@ -571,13 +622,22 @@ fn composite_indexed_frame(sprite: &Sprite, frame_index: u16) -> Result<Vec<Opti
         .frame(frame_index)
         .ok_or(Error::Invalid("missing frame"))?;
 
-    for layer in sprite.layers() {
-        if !layer.visible() || layer.is_group() {
-            continue;
-        }
-        let Some(cel) = frame.cel(layer.id()) else {
-            continue;
-        };
+    let visible = sprite.visible_layers(None, false);
+    let mut draw_order: Vec<_> = sprite
+        .layers()
+        .iter()
+        .zip(visible)
+        .enumerate()
+        .filter_map(|(index, (layer, is_visible))| {
+            if layer.is_group() || !is_visible {
+                return None;
+            }
+            Some((index, layer, frame.cel(layer.id())?))
+        })
+        .collect();
+    draw_order.sort_by_key(|(index, _, cel)| (*index as i64 + i64::from(cel.z), cel.z));
+
+    for (_, layer, cel) in draw_order {
         if cel.opacity < 255 {
             return Err(Error::Invalid("cel opacity requires RGBA compositing"));
         }
@@ -682,7 +742,11 @@ fn build_frames_and_palette(sprite: &Sprite) -> Result<EncodedGifFrames> {
     let mask = has_transparent.then_some(0u8);
     let mut optimizer = PaletteOptimizer::new();
     for img in &rendered {
-        optimizer.feed_image(img, false);
+        for px in img.to_bytes().chunks_exact(4) {
+            if px[3] >= 128 {
+                optimizer.feed_color([px[0], px[1], px[2], 255]);
+            }
+        }
     }
     let mut palette = optimizer.calculate(256, mask);
     if palette.is_empty() {

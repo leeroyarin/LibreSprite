@@ -868,12 +868,20 @@ def main() -> int:
                     assert c_img["rgba"] == r_img["rgba"], f"LibreSprite C++ vs Rust {ext} RGBA mismatch"
 
             # Cross-decode checks: LibreSprite C++ opens Rust outputs and Rust opens LibreSprite C++ outputs
-            for ext in ("gif", "bmp", "tga", "qoi", "jpg"):
+            for ext in ("gif", "bmp", "tga", "qoi", "jpg", "webp"):
                 with reference_case(f"codec-cross-{ext}-live", failures):
-                    rust_file = tmp_dir / f"codec_out.{ext}" if ext == "gif" else tmp_dir / f"still_out.{ext}"
+                    if ext == "gif":
+                        rust_file = tmp_dir / "codec_out.gif"
+                        src_for_cpp = idx_opaque
+                    elif ext == "webp":
+                        rust_file = tmp_dir / "still_out.webp"
+                        run_cli(args.pixelee, ["--batch", str(opaque_still), "--save-as", str(rust_file)])
+                        src_for_cpp = opaque_still
+                    else:
+                        rust_file = tmp_dir / f"still_out.{ext}"
+                        src_for_cpp = opaque_still
                     cpp_decodes_rust = tmp_dir / f"cpp_dec_rust_{ext}.png"
                     run_cli(args.libresprite, ["--batch", str(rust_file), "--save-as", str(cpp_decodes_rust)])
-                    src_for_cpp = idx_opaque if ext == "gif" else opaque_still
                     cpp_file = tmp_dir / f"cpp_still.{ext}"
                     run_cli(args.libresprite, ["--batch", str(src_for_cpp), "--save-as", str(cpp_file)])
                     rust_decodes_cpp = tmp_dir / f"rust_dec_cpp_{ext}.png"
@@ -882,6 +890,21 @@ def main() -> int:
                         c_path = tmp_dir / f"cpp_dec_rust_{ext}1.png" if ext == "gif" else cpp_decodes_rust
                         r_path = tmp_dir / f"rust_dec_cpp_{ext}1.png" if ext == "gif" else rust_decodes_cpp
                         assert decode_png(c_path)["rgba"] == decode_png(r_path)["rgba"], f"cross-decode RGBA mismatch for {ext}"
+
+            with reference_case("codec-cross-rgba-flc-live", failures):
+                rust_flc = tmp_dir / "codec_rgba_out.flc"
+                cpp_flc_png = tmp_dir / "cpp_dec_rust_rgba_flc.png"
+                run_cli(args.libresprite, ["--batch", str(rust_flc), "--save-as", str(cpp_flc_png)])
+                c_f1 = decode_png(tmp_dir / "cpp_dec_rust_rgba_flc1.png")
+                r_f1 = decode_png(tmp_dir / "codec_rgba_reopen_flc1.png")
+                assert c_f1["rgba"] == r_f1["rgba"], "LibreSprite C++ vs Rust quantized RGBA->FLC frame 1 mismatch"
+
+            with reference_case("codec-cross-ico-cpp-to-rust-live", failures):
+                cpp_ico = tmp_dir / "cpp_still.ico"
+                run_cli(args.libresprite, ["--batch", str(opaque_still), "--save-as", str(cpp_ico)])
+                rust_ico_png = tmp_dir / "rust_dec_cpp_ico.png"
+                run_cli(args.pixelee, ["--batch", str(cpp_ico), "--save-as", str(rust_ico_png)])
+                assert decode_png(rust_ico_png)["rgba"] == bytes([200, 80, 40, 255] * 12)
 
             if failures:
                 print(f"{len(failures)} live codec comparison(s) differed.")

@@ -1096,6 +1096,56 @@ fn ico_multi_size_and_24bpp_entries_decode() {
     let rendered = decoded24[0].sprite.render(0, None, false).unwrap();
     assert_eq!(rendered.pixel(0, 0), Some([70, 80, 90, 255].as_slice()));
     assert_eq!(rendered.pixel(1, 1), Some([0, 0, 0, 0].as_slice()));
+    let via_project = Project::from_bytes("ico", ico24).unwrap();
+    assert_eq!(via_project.sprite.render(0, None, false).unwrap(), rendered);
+
+    // Non-RGBA (indexed) PNG embedded in an ICO container decodes via png_codec fallback.
+    let mut idx_img = Sprite::blank(2, 2, Depth::Indexed).unwrap();
+    idx_img.palettes.insert(
+        0,
+        vec![
+            PaletteEntry {
+                color: [0, 0, 0, 0],
+                name: None,
+            },
+            PaletteEntry {
+                color: [10, 200, 30, 255],
+                name: None,
+            },
+        ],
+    );
+    let il = idx_img.layer_id_at(0).unwrap();
+    idx_img
+        .set_cel(
+            0,
+            il,
+            Cel::image(Image::from_bytes(2, 2, Depth::Indexed, vec![1, 0, 0, 1]).unwrap()),
+        )
+        .unwrap();
+    let idx_png = Project::new(idx_img).to_bytes("png").unwrap().primary;
+    let mut ico_idx_png = vec![0, 0, 1, 0, 1, 0, 2, 2, 0, 0, 1, 0, 8, 0];
+    ico_idx_png.extend_from_slice(&(idx_png.len() as u32).to_le_bytes());
+    ico_idx_png.extend_from_slice(&22u32.to_le_bytes());
+    ico_idx_png.extend_from_slice(&idx_png);
+    let decoded_idx_ico = Project::from_bytes("ico", ico_idx_png).unwrap();
+    let idx_rendered = decoded_idx_ico.sprite.render(0, None, false).unwrap();
+    assert_eq!(
+        idx_rendered.pixel(0, 0),
+        Some([10, 200, 30, 255].as_slice())
+    );
+    assert_eq!(idx_rendered.pixel(1, 0), Some([0, 0, 0, 0].as_slice()));
+
+    // Crafted multi-entry ICO claiming >256 MiB total decoded pixels fails before OOM.
+    let mut huge_ico = Vec::new();
+    let fake_entries: u16 = 2000; // 2000 * 256 * 256 * 4 = 500 MiB > 256 MiB
+    huge_ico.extend_from_slice(&[0, 0, 1, 0]);
+    huge_ico.extend_from_slice(&fake_entries.to_le_bytes());
+    for _ in 0..fake_entries {
+        huge_ico.extend_from_slice(&[0, 0, 0, 0, 1, 0, 32, 0]);
+        huge_ico.extend_from_slice(&0u32.to_le_bytes());
+        huge_ico.extend_from_slice(&0u32.to_le_bytes());
+    }
+    assert!(decode_ico_entries(&huge_ico).is_err());
 }
 
 #[test]
@@ -1170,4 +1220,185 @@ fn jpeg_quality_grayscale_and_bmp_tga_encoding_match_parity() {
     assert_eq!(u16::from_le_bytes(bmp[28..30].try_into().unwrap()), 24);
     let tga = Project::new(opaque).to_bytes("tga").unwrap().primary;
     assert_eq!(tga[2], 2);
+}
+
+fn push_uncompressed_lzw(out: &mut Vec<u8>, min_code_size: u8, pixels: &[u8]) {
+    out.push(min_code_size);
+    let clear = 1u16 << min_code_size;
+    let eoi = clear + 1;
+    let bits = u32::from(min_code_size) + 1;
+    let period = (1usize << bits) - usize::from(eoi) - 1;
+    let mut bit_buf = 0u32;
+    let mut bit_len = 0u32;
+    let mut stream = Vec::new();
+    let mut push_code = |code: u16| {
+        bit_buf |= u32::from(code) << bit_len;
+        bit_len += bits;
+        while bit_len >= 8 {
+            stream.push((bit_buf & 0xFF) as u8);
+            bit_buf >>= 8;
+            bit_len -= 8;
+        }
+    };
+    push_code(clear);
+    let mut since_clear = 0usize;
+    for &px in pixels {
+        if since_clear >= period {
+            push_code(clear);
+            since_clear = 0;
+        }
+        push_code(u16::from(px));
+        since_clear += 1;
+    }
+    push_code(eoi);
+    if bit_len > 0 {
+        stream.push((bit_buf & 0xFF) as u8);
+    }
+    for chunk in stream.chunks(255) {
+        out.push(chunk.len() as u8);
+        out.extend_from_slice(chunk);
+    }
+    out.push(0);
+}
+
+#[test]
+fn gif_disposal_restore_to_previous_clipping_hidden_groups_and_oom_bounds() {
+    // 1. Disposal 3 (RestoreToPrevious) on Frame 0 (opaque) + Frame 1 (partial) + Frame 2 (>256 colors).
+    let mut gif_d3 = Vec::new();
+    gif_d3.extend_from_slice(b"GIF89a");
+    gif_d3.extend_from_slice(&16u16.to_le_bytes());
+    gif_d3.extend_from_slice(&16u16.to_le_bytes());
+    gif_d3.extend_from_slice(&[0x70, 0, 0]);
+    // Frame 0: 16x16 opaque Red with disposal = 3 (0x0C)
+    gif_d3.extend_from_slice(&[0x21, 0xF9, 0x04, 0x0C, 0x0A, 0x00, 0x00, 0x00]);
+    gif_d3.push(0x2C);
+    gif_d3.extend_from_slice(&[0, 0, 0, 0, 16, 0, 16, 0, 0x80]);
+    gif_d3.extend_from_slice(&[255, 0, 0, 0, 255, 0]);
+    push_uncompressed_lzw(&mut gif_d3, 2, &vec![0; 256]);
+    // Frame 1: 1x1 Blue at (0,0) with disposal = 1
+    gif_d3.extend_from_slice(&[0x21, 0xF9, 0x04, 0x04, 0x0A, 0x00, 0x00, 0x00]);
+    gif_d3.push(0x2C);
+    gif_d3.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0, 0x80]);
+    gif_d3.extend_from_slice(&[0, 0, 255, 0, 0, 0]);
+    push_uncompressed_lzw(&mut gif_d3, 2, &[0]);
+    // Frame 2: 256 distinct colors -> forces RGBA promotion
+    gif_d3.extend_from_slice(&[0x21, 0xF9, 0x04, 0x04, 0x0A, 0x00, 0x00, 0x00]);
+    gif_d3.push(0x2C);
+    gif_d3.extend_from_slice(&[0, 0, 0, 0, 16, 0, 16, 0, 0x87]);
+    for i in 0..256usize {
+        gif_d3.extend_from_slice(&[i as u8, ((i * 3) % 256) as u8, 200]);
+    }
+    let indices: Vec<u8> = (0..=255).collect();
+    push_uncompressed_lzw(&mut gif_d3, 8, &indices);
+    gif_d3.push(0x3B);
+
+    let decoded_d3 = Project::from_bytes("gif", gif_d3).unwrap();
+    let f1_img = decoded_d3.sprite.render(1, None, false).unwrap();
+    assert_eq!(f1_img.pixel(0, 0), Some([0, 0, 255, 255].as_slice()));
+    assert_eq!(f1_img.pixel(1, 0), Some([0, 0, 0, 0].as_slice()));
+
+    // 2. Indexed-only disposal 3 (RestoreToPrevious) on middle frame + out-of-bounds clipping.
+    let mut gif_clip = Vec::new();
+    gif_clip.extend_from_slice(b"GIF89a");
+    gif_clip.extend_from_slice(&4u16.to_le_bytes());
+    gif_clip.extend_from_slice(&4u16.to_le_bytes());
+    gif_clip.extend_from_slice(&[0x81, 0, 0]); // 4-color GCT
+    gif_clip.extend_from_slice(&[0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]);
+    // Frame 0: 4x4 all Red (index 1), disposal = 1
+    gif_clip.extend_from_slice(&[0x21, 0xF9, 0x04, 0x04, 0x05, 0x00, 0x00, 0x00]);
+    gif_clip.push(0x2C);
+    gif_clip.extend_from_slice(&[0, 0, 0, 0, 4, 0, 4, 0, 0x00]);
+    push_uncompressed_lzw(&mut gif_clip, 2, &[1; 16]);
+    // Frame 1: 4x4 Green (index 2) placed at (2,2) extending outside 4x4 screen, disposal = 3
+    gif_clip.extend_from_slice(&[0x21, 0xF9, 0x04, 0x0C, 0x05, 0x00, 0x00, 0x00]);
+    gif_clip.push(0x2C);
+    gif_clip.extend_from_slice(&[2, 0, 2, 0, 4, 0, 4, 0, 0x00]);
+    push_uncompressed_lzw(&mut gif_clip, 2, &[2; 16]);
+    // Frame 2: 1x1 Blue (index 3) at (0,0) -> (2,2) must be restored to Frame 0's Red
+    gif_clip.extend_from_slice(&[0x21, 0xF9, 0x04, 0x04, 0x05, 0x00, 0x00, 0x00]);
+    gif_clip.push(0x2C);
+    gif_clip.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0, 0x00]);
+    push_uncompressed_lzw(&mut gif_clip, 2, &[3]);
+    gif_clip.push(0x3B);
+
+    let decoded_clip = Project::from_bytes("gif", gif_clip).unwrap();
+    assert_eq!(decoded_clip.sprite.depth, Depth::Indexed);
+    assert_eq!(
+        decoded_clip
+            .sprite
+            .render(1, None, false)
+            .unwrap()
+            .pixel(3, 3),
+        Some([0, 255, 0, 255].as_slice())
+    );
+    let f2_clip = decoded_clip.sprite.render(2, None, false).unwrap();
+    assert_eq!(f2_clip.pixel(0, 0), Some([0, 0, 255, 255].as_slice()));
+    assert_eq!(f2_clip.pixel(3, 3), Some([255, 0, 0, 255].as_slice()));
+
+    // 3. Hidden group with visible child must NOT leak into indexed GIF export.
+    let mut grp_sprite = Sprite::blank(2, 2, Depth::Indexed).unwrap();
+    grp_sprite.palettes.insert(
+        0,
+        vec![
+            PaletteEntry {
+                color: [0, 0, 0, 0],
+                name: None,
+            },
+            PaletteEntry {
+                color: [220, 20, 20, 255],
+                name: None,
+            },
+            PaletteEntry {
+                color: [20, 40, 220, 255],
+                name: None,
+            },
+        ],
+    );
+    let base = grp_sprite.layer_id_at(0).unwrap();
+    grp_sprite
+        .set_cel(
+            0,
+            base,
+            Cel::image(Image::from_bytes(2, 2, Depth::Indexed, vec![1; 4]).unwrap()),
+        )
+        .unwrap();
+    let mut hidden_group = Layer::group("Hidden");
+    hidden_group.set_visible(false);
+    grp_sprite.add_layer(hidden_group, 0).unwrap();
+    let child = grp_sprite.add_layer(Layer::image("Child"), 1).unwrap();
+    grp_sprite
+        .set_cel(
+            0,
+            child,
+            Cel::image(Image::from_bytes(2, 2, Depth::Indexed, vec![2; 4]).unwrap()),
+        )
+        .unwrap();
+    let grp_gif = Project::new(grp_sprite.clone())
+        .to_bytes("gif")
+        .unwrap()
+        .primary;
+    let grp_reopened = Project::from_bytes("gif", grp_gif).unwrap();
+    assert_eq!(
+        grp_reopened.sprite.render(0, None, false).unwrap(),
+        grp_sprite.render(0, None, false).unwrap()
+    );
+
+    // 4. OOM / dimension guards on malformed GIF screen and frame descriptors.
+    let mut oom_frame = Vec::from(*b"GIF89a");
+    oom_frame.extend_from_slice(&1u16.to_le_bytes());
+    oom_frame.extend_from_slice(&1u16.to_le_bytes());
+    oom_frame.extend_from_slice(&[0x80, 0, 0, 0, 0, 0, 255, 0, 0]);
+    oom_frame.push(0x2C);
+    oom_frame.extend_from_slice(&0u16.to_le_bytes());
+    oom_frame.extend_from_slice(&0u16.to_le_bytes());
+    oom_frame.extend_from_slice(&u16::MAX.to_le_bytes());
+    oom_frame.extend_from_slice(&u16::MAX.to_le_bytes());
+    oom_frame.extend_from_slice(&[0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3B]);
+    assert!(Project::from_bytes("gif", oom_frame).is_err());
+
+    let mut huge_screen = Vec::from(*b"GIF89a");
+    huge_screen.extend_from_slice(&u16::MAX.to_le_bytes());
+    huge_screen.extend_from_slice(&10u16.to_le_bytes());
+    huge_screen.extend_from_slice(&[0x80, 0, 0, 0, 0, 0, 255, 0, 0, 0x3B]);
+    assert!(Project::from_bytes("gif", huge_screen).is_err());
 }

@@ -27,6 +27,7 @@ pub fn decode(id: FormatId, bytes: &[u8]) -> Result<Sprite> {
         FormatId::Pcx => pcx::decode(bytes),
         FormatId::Flic => flic::decode(bytes),
         FormatId::Jpeg => decode_jpeg(bytes),
+        FormatId::Ico => decode_ico(bytes),
         _ => {
             let format = still_format(id)?;
             let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
@@ -52,14 +53,18 @@ pub fn decode_ico_entries(bytes: &[u8]) -> Result<Vec<IcoEntry>> {
     if reserved != 0 || image_type != 1 || count == 0 {
         return Err(Error::Invalid("invalid ICO header"));
     }
+    let dir_size = count
+        .checked_mul(16)
+        .ok_or(Error::Invalid("ICO directory overflow"))?;
     let dir_end = 6usize
-        .checked_add(count * 16)
+        .checked_add(dir_size)
         .ok_or(Error::Invalid("ICO directory overflow"))?;
     if bytes.len() < dir_end {
         return Err(Error::Invalid("truncated ICO directory"));
     }
 
-    let mut entries = Vec::with_capacity(count);
+    let mut entries = Vec::with_capacity(count.min(256));
+    let mut total_decoded_bytes = 0usize;
     for index in 0..count {
         let entry = &bytes[6 + index * 16..6 + (index + 1) * 16];
         let dir_w = if entry[0] == 0 {
@@ -72,6 +77,13 @@ pub fn decode_ico_entries(bytes: &[u8]) -> Result<Vec<IcoEntry>> {
         } else {
             u16::from(entry[1])
         };
+        let dir_bytes = usize::from(dir_w)
+            .saturating_mul(usize::from(dir_h))
+            .saturating_mul(4);
+        total_decoded_bytes = total_decoded_bytes.saturating_add(dir_bytes);
+        if total_decoded_bytes > MAX_ANIMATION_BYTES {
+            return Err(Error::Invalid("ICO entries exceed memory limit"));
+        }
         let dir_bpp = u16::from_le_bytes([entry[6], entry[7]]);
         let data_size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
         let data_offset = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
@@ -83,6 +95,15 @@ pub fn decode_ico_entries(bytes: &[u8]) -> Result<Vec<IcoEntry>> {
             .ok_or(Error::Invalid("truncated ICO entry payload"))?;
 
         let sprite = decode_single_ico_payload(entry, payload)?;
+        let actual_bytes = usize::from(sprite.width)
+            .saturating_mul(usize::from(sprite.height))
+            .saturating_mul(4);
+        total_decoded_bytes = total_decoded_bytes
+            .saturating_sub(dir_bytes)
+            .saturating_add(actual_bytes);
+        if total_decoded_bytes > MAX_ANIMATION_BYTES {
+            return Err(Error::Invalid("ICO entries exceed memory limit"));
+        }
         let bpp = if dir_bpp != 0 {
             dir_bpp
         } else if !payload.starts_with(PNG_MAGIC) && payload.len() >= 16 {
@@ -108,6 +129,29 @@ pub fn decode_ico_entries(bytes: &[u8]) -> Result<Vec<IcoEntry>> {
     Ok(entries)
 }
 
+fn decode_ico(bytes: &[u8]) -> Result<Sprite> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Ico);
+    reader.limits(limits());
+    if let Ok(decoder) = reader.into_decoder() {
+        let (width, height) = decoder.dimensions();
+        if dimensions(width, height).is_ok()
+            && let Ok(image) = DynamicImage::from_decoder(decoder)
+        {
+            return Ok(Sprite::from_image(from_rgba(image.into_rgba8())?)?);
+        }
+    }
+    decode_ico_entries(bytes)?
+        .into_iter()
+        .max_by_key(|entry| {
+            (
+                entry.bits_per_pixel,
+                u32::from(entry.width) * u32::from(entry.height),
+            )
+        })
+        .map(|entry| entry.sprite)
+        .ok_or(Error::Invalid("ICO contains no images"))
+}
+
 fn decode_single_ico_payload(entry: &[u8], payload: &[u8]) -> Result<Sprite> {
     let mut single = Vec::with_capacity(22 + payload.len());
     single.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
@@ -124,6 +168,12 @@ fn decode_single_ico_payload(entry: &[u8], payload: &[u8]) -> Result<Sprite> {
         {
             return Ok(Sprite::from_image(from_rgba(image.into_rgba8())?)?);
         }
+    }
+
+    if payload.starts_with(PNG_MAGIC)
+        && let Ok(sprite) = png_codec::decode(payload)
+    {
+        return Ok(sprite);
     }
 
     if !payload.starts_with(PNG_MAGIC)
