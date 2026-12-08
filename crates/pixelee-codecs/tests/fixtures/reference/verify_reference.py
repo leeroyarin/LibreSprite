@@ -729,7 +729,7 @@ def main() -> int:
         assert a01_6bit_meta["palettes"][0][2]["color"] == [0, 255, 125, 255]
         print("[PASS] codec-ase-edited-libresprite-chunks (0x0004, 0x000b, 0x2004, 0x2005, 0x2018, 0x2019, 0x2020)")
 
-        # 4. PCX, FLC, WebP (still), Pixly (.anim) offline round-trips
+        # 4. PCX, FLC, GIF, animated WebP, Pixly (.anim), BMP/QOI/TGA/JPG/ICO offline round-trips
         idx_opaque = tmp_dir / "sample_indexed_opaque.ase"
         idx_opaque.write_bytes(build_compatibility_sample_ase(8, layer_opacity=255))
         rgba_src = tmp_dir / "sample_rgba_opaque.ase"
@@ -738,12 +738,19 @@ def main() -> int:
         run_cli(args.pixelee, ["--batch", str(rgba_src), "--save-as", str(tmp_dir / "ref_rgba_opaque.png")])
         ref_idx_f1 = decode_png(tmp_dir / "ref_idx_opaque1.png")
         ref_rgba_f1 = decode_png(tmp_dir / "ref_rgba_opaque1.png")
+        ref_rgba_f2 = decode_png(tmp_dir / "ref_rgba_opaque2.png")
 
-        for ext, src in (("pcx", idx_opaque), ("flc", idx_opaque), ("webp", rgba_src), ("anim", rgba_src)):
+        for ext, src in (
+            ("pcx", idx_opaque),
+            ("flc", idx_opaque),
+            ("gif", idx_opaque),
+            ("webp", rgba_src),
+            ("anim", rgba_src),
+        ):
             saved = tmp_dir / f"codec_out.{ext}"
             reopened = tmp_dir / f"codec_reopen_{ext}.png"
             run_cli(args.pixelee, ["--batch", str(src), "--save-as", str(saved)])
-            open_target = tmp_dir / f"codec_out1.{ext}" if ext in ("pcx", "webp") else saved
+            open_target = tmp_dir / f"codec_out1.{ext}" if ext == "pcx" else saved
             assert open_target.exists(), f"missing expected output {open_target}"
             run_cli(args.pixelee, ["--batch", str(open_target), "--save-as", str(reopened)])
             re_f1_path = tmp_dir / f"codec_reopen_{ext}1.png"
@@ -752,13 +759,64 @@ def main() -> int:
             if ext in ("pcx", "flc"):
                 assert re_f1["rows"] == ref_idx_f1["rows"], f"{ext} indexed rows mismatch"
                 assert re_f1["plte"][:3] == ref_idx_f1["plte"][:3], f"{ext} RGB palette mismatch"
+            elif ext == "gif":
+                assert re_f1["rgba"] == ref_idx_f1["rgba"], "gif frame 1 RGBA mismatch"
+                re_f2 = decode_png(tmp_dir / f"codec_reopen_{ext}2.png")
+                assert re_f2["rgba"] == decode_png(tmp_dir / "ref_idx_opaque2.png")["rgba"], "gif frame 2 RGBA mismatch"
             else:
                 assert re_f1["rgba"] == ref_rgba_f1["rgba"], f"{ext} frame 1 RGBA mismatch"
-            if ext in ("pcx", "webp"):
+                if ext == "webp":
+                    re_f2 = decode_png(tmp_dir / f"codec_reopen_{ext}2.png")
+                    assert re_f2["rgba"] == ref_rgba_f2["rgba"], "webp frame 2 RGBA mismatch"
+            if ext == "pcx":
                 assert (tmp_dir / f"codec_out2.{ext}").exists(), f"missing sequence frame 2 for {ext}"
             if ext == "anim":
                 assert (tmp_dir / "codec_out.png").exists(), "Pixly sidecar PNG missing"
-        print("[PASS] codec-raster-pcx/flc/webp & codec-pixly-anim offline round-trips")
+
+        # RGBA -> FLC & RGBA -> GIF offline quantization/animation checks
+        for ext in ("flc", "gif"):
+            rgba_anim = tmp_dir / f"codec_rgba_out.{ext}"
+            rgba_reopen = tmp_dir / f"codec_rgba_reopen_{ext}.png"
+            run_cli(args.pixelee, ["--batch", str(rgba_src), "--save-as", str(rgba_anim)])
+            run_cli(args.pixelee, ["--batch", str(rgba_anim), "--save-as", str(rgba_reopen)])
+            f1_png = decode_png(tmp_dir / f"codec_rgba_reopen_{ext}1.png")
+            f2_png = decode_png(tmp_dir / f"codec_rgba_reopen_{ext}2.png")
+            assert (f1_png["width"], f1_png["height"]) == (5, 4)
+            assert (f2_png["width"], f2_png["height"]) == (5, 4)
+            if ext == "gif":
+                assert f1_png["rgba"] == ref_rgba_f1["rgba"]
+                assert f2_png["rgba"] == ref_rgba_f2["rgba"]
+
+        # Opaque still raster formats (BMP, QOI, TGA, JPG, ICO) & tracked icons
+        opaque_still = tmp_dir / "opaque_still.ase"
+        still_chunks = b"".join([
+            _ase_chunk(0x2004, struct.pack("<HHHHHHB3x", 3, 0, 0, 0, 0, 0, 255) + _ase_str("Layer 1")),
+            _ase_chunk(0x2005, struct.pack("<HhhBHh5xHH", 0, 0, 0, 255, 0, 0, 4, 3) + bytes([200, 80, 40, 255] * 12)),
+        ])
+        still_frame = struct.pack("<IHHH2xI", len(still_chunks) + 16, 0xF1FA, 2, 100, 2) + still_chunks
+        still_hdr = bytearray(128)
+        struct.pack_into("<IHHHHHIH", still_hdr, 0, 128 + len(still_frame), 0xA5E0, 1, 4, 3, 32, 1, 100)
+        still_hdr[34] = 1
+        still_hdr[35] = 1
+        opaque_still.write_bytes(bytes(still_hdr) + still_frame)
+        for ext in ("bmp", "qoi", "tga", "jpg", "ico"):
+            still_out = tmp_dir / f"still_out.{ext}"
+            still_re = tmp_dir / f"still_re_{ext}.png"
+            run_cli(args.pixelee, ["--batch", str(opaque_still), "--save-as", str(still_out)])
+            run_cli(args.pixelee, ["--batch", str(still_out), "--save-as", str(still_re)])
+            dec = decode_png(still_re)
+            assert (dec["width"], dec["height"]) == (4, 3), f"{ext} dimension mismatch"
+            if ext != "jpg":
+                assert dec["rgba"] == bytes([200, 80, 40, 255] * 12), f"{ext} RGBA mismatch"
+
+        for icon_name in ("ase.ico", "doc.ico"):
+            icon_path = root / "data" / "icons" / icon_name
+            icon_png = tmp_dir / f"icon_{icon_name}.png"
+            run_cli(args.pixelee, ["--batch", str(icon_path), "--save-as", str(icon_png)])
+            dec = decode_png(icon_png)
+            assert dec["width"] > 0 and dec["height"] > 0, f"failed decoding {icon_name}"
+
+        print("[PASS] codec-raster-pcx/flc/gif/webp/bmp/qoi/tga/jpg/ico & codec-pixly-anim offline round-trips")
 
         # 5. Live LibreSprite C++ comparisons when --libresprite is supplied
         if args.libresprite:
@@ -793,7 +851,12 @@ def main() -> int:
                         if bpp == 8:
                             assert c_png["rows"] == r_png["rows"] and c_png["plte"] == r_png["plte"]
 
-            for ext, src in (("pcx", idx_opaque), ("flc", idx_opaque), ("anim", rgba_src)):
+            for ext, src in (
+                ("pcx", idx_opaque),
+                ("flc", idx_opaque),
+                ("gif", idx_opaque),
+                ("anim", rgba_src),
+            ):
                 with reference_case(f"codec-{ext}-live", failures):
                     cpp_saved = tmp_dir / f"cpp_out.{ext}"
                     cpp_reopen = tmp_dir / f"cpp_reopen_{ext}.png"
@@ -803,6 +866,22 @@ def main() -> int:
                     c_img = decode_png(tmp_dir / f"cpp_reopen_{ext}1.png") if (tmp_dir / f"cpp_reopen_{ext}1.png").exists() else decode_png(cpp_reopen)
                     r_img = decode_png(tmp_dir / f"codec_reopen_{ext}1.png") if (tmp_dir / f"codec_reopen_{ext}1.png").exists() else decode_png(tmp_dir / f"codec_reopen_{ext}.png")
                     assert c_img["rgba"] == r_img["rgba"], f"LibreSprite C++ vs Rust {ext} RGBA mismatch"
+
+            # Cross-decode checks: LibreSprite C++ opens Rust outputs and Rust opens LibreSprite C++ outputs
+            for ext in ("gif", "bmp", "tga", "qoi", "jpg"):
+                with reference_case(f"codec-cross-{ext}-live", failures):
+                    rust_file = tmp_dir / f"codec_out.{ext}" if ext == "gif" else tmp_dir / f"still_out.{ext}"
+                    cpp_decodes_rust = tmp_dir / f"cpp_dec_rust_{ext}.png"
+                    run_cli(args.libresprite, ["--batch", str(rust_file), "--save-as", str(cpp_decodes_rust)])
+                    src_for_cpp = idx_opaque if ext == "gif" else opaque_still
+                    cpp_file = tmp_dir / f"cpp_still.{ext}"
+                    run_cli(args.libresprite, ["--batch", str(src_for_cpp), "--save-as", str(cpp_file)])
+                    rust_decodes_cpp = tmp_dir / f"rust_dec_cpp_{ext}.png"
+                    run_cli(args.pixelee, ["--batch", str(cpp_file), "--save-as", str(rust_decodes_cpp)])
+                    if ext != "jpg":
+                        c_path = tmp_dir / f"cpp_dec_rust_{ext}1.png" if ext == "gif" else cpp_decodes_rust
+                        r_path = tmp_dir / f"rust_dec_cpp_{ext}1.png" if ext == "gif" else rust_decodes_cpp
+                        assert decode_png(c_path)["rgba"] == decode_png(r_path)["rgba"], f"cross-decode RGBA mismatch for {ext}"
 
             if failures:
                 print(f"{len(failures)} live codec comparison(s) differed.")

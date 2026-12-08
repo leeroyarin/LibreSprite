@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use pixelee_codecs::{
-    Capabilities, EncodedFile, Error, FormatId, Project, encode_frame_bytes, format_by_extension,
+    Capabilities, EncodedFile, Error, ExportOptions, FormatId, GifOptions, IcoOptions, JpegOptions,
+    Project, WebpOptions, encode_frame_bytes, encode_frame_bytes_with_options, format_by_extension,
     format_by_id, format_for_path, formats, frame_export_extensions, pixly, read_extensions,
     save_frame, write_extensions,
 };
@@ -166,8 +167,8 @@ fn capabilities_reflect_format_constraints() {
     assert!(!pixly.capabilities().contains(Capabilities::FRAME_EXPORT));
 
     let flic = format_by_id(FormatId::Flic);
-    assert!(!flic.capabilities().supports_depth(Depth::Rgba));
-    assert!(!flic.capabilities().supports_depth(Depth::Grayscale));
+    assert!(flic.capabilities().supports_depth(Depth::Rgba));
+    assert!(flic.capabilities().supports_depth(Depth::Grayscale));
     assert!(flic.capabilities().supports_depth(Depth::Indexed));
     assert!(flic.capabilities().contains(Capabilities::FRAMES));
     assert!(!flic.capabilities().contains(Capabilities::SEQUENCES));
@@ -180,8 +181,9 @@ fn capabilities_reflect_format_constraints() {
 
     let webp = format_by_id(FormatId::Webp);
     assert!(webp.capabilities().contains(Capabilities::ANIMATED_READ));
-    assert!(!webp.capabilities().contains(Capabilities::FRAMES));
-    assert!(webp.capabilities().contains(Capabilities::SEQUENCES));
+    assert!(webp.capabilities().contains(Capabilities::FRAMES));
+    assert!(!webp.capabilities().contains(Capabilities::SEQUENCES));
+    assert!(webp.capabilities().contains(Capabilities::FRAME_EXPORT));
 
     let jpeg = format_by_id(FormatId::Jpeg);
     assert!(!jpeg.capabilities().contains(Capabilities::ALPHA));
@@ -220,8 +222,19 @@ fn every_registered_format_round_trips_through_bytes() {
         );
         if format.id() == FormatId::Flic {
             assert_eq!(
-                reopened.sprite.render_indexed(0, None, false).unwrap(),
-                source.render_indexed(0, None, false).unwrap(),
+                reopened.sprite.render(0, None, false).unwrap(),
+                source.render(0, None, false).unwrap(),
+                "RGBA pixel mismatch for quantized {}",
+                format.name()
+            );
+            let indexed_encoded = format.write_sprite(&indexed).unwrap();
+            let indexed_reopened = Project::from_bytes("flc", indexed_encoded.primary).unwrap();
+            assert_eq!(
+                indexed_reopened
+                    .sprite
+                    .render_indexed(0, None, false)
+                    .unwrap(),
+                indexed.render_indexed(0, None, false).unwrap(),
                 "indexed pixel mismatch for {}",
                 format.name()
             );
@@ -384,11 +397,8 @@ fn unsupported_data_fails_with_clear_errors() {
         Err(Error::Unsupported(_))
     ));
 
-    // FLIC refuses non-indexed sprites and >256-entry palettes.
-    assert!(matches!(
-        Project::new(transparent.clone()).to_bytes("flc"),
-        Err(Error::Invalid(_))
-    ));
+    // FLIC allows RGBA/grayscale via quantization, and still refuses >256-entry indexed palettes.
+    assert!(Project::new(transparent.clone()).to_bytes("flc").is_ok());
     let mut big_palette = indexed_sprite();
     let entries = vec![
         PaletteEntry {
@@ -580,4 +590,81 @@ fn registered_extensions_stay_authoritative_for_bad_or_mismatched_data() {
     }
     assert!(sprite.to_bytes("new-extension").is_err());
     assert!(sprite.save(&tmp.path().join("new.unknown")).is_err());
+}
+
+#[test]
+fn export_options_validate_bounds_and_reject_mismatched_formats() {
+    assert!(matches!(JpegOptions::new(101), Err(Error::Invalid(_))));
+    assert!(matches!(
+        WebpOptions::default().with_quality(101),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        WebpOptions::default().with_method(7),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        IcoOptions::with_sizes(vec![(0, 16)]),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        IcoOptions::with_sizes(vec![(257, 16)]),
+        Err(Error::Invalid(_))
+    ));
+
+    let mut multi_frame = opaque_rgba_sprite();
+    let f1 = multi_frame.append_frame(120).unwrap();
+    let layer = multi_frame.layer_id_at(0).unwrap();
+    multi_frame
+        .paint(f1, layer, &[(0, 0)], [20, 220, 40, 255])
+        .unwrap();
+    let project = Project::new(multi_frame.clone());
+
+    // Mismatched options must never be silently ignored.
+    let gif_opts = ExportOptions::Gif(GifOptions::default());
+    let webp_opts = ExportOptions::Webp(WebpOptions::default());
+    let jpg_opts = ExportOptions::Jpeg(JpegOptions::default());
+    let ico_opts = ExportOptions::Ico(IcoOptions::default());
+
+    for (ext, wrong) in [
+        ("png", &gif_opts),
+        ("bmp", &ico_opts),
+        ("tga", &jpg_opts),
+        ("qoi", &webp_opts),
+        ("flc", &gif_opts),
+        ("ase", &gif_opts),
+        ("gif", &jpg_opts),
+        ("webp", &gif_opts),
+        ("jpg", &ico_opts),
+        ("ico", &webp_opts),
+    ] {
+        assert!(
+            matches!(
+                project.to_bytes_with_options(ext, wrong),
+                Err(Error::Invalid(_))
+            ),
+            "expected error for mismatched options on {ext}"
+        );
+    }
+
+    assert!(matches!(
+        encode_frame_bytes_with_options(&multi_frame, 0, "png", &gif_opts),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        encode_frame_bytes_with_options(&multi_frame, 0, "webp", &jpg_opts),
+        Err(Error::Invalid(_))
+    ));
+
+    // Multi-frame WebP rejects lossy mode clearly, while single-frame export accepts it.
+    let lossy_webp = ExportOptions::Webp(WebpOptions {
+        lossless: false,
+        quality: 50,
+        ..WebpOptions::default()
+    });
+    assert!(matches!(
+        project.to_bytes_with_options("webp", &lossy_webp),
+        Err(Error::Unsupported(_))
+    ));
+    assert!(encode_frame_bytes_with_options(&multi_frame, 1, "webp", &lossy_webp).is_ok());
 }

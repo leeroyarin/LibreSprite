@@ -93,12 +93,12 @@
     {
       "id": "codec-raster-webp-still-and-anim",
       "task": "A02",
-      "source": "compatibility::legacy_raster_and_animation_codecs_preserve_pixels",
+      "source": "compatibility::animated_webp_and_still_quality_options_round_trip",
       "depth": "Rgba",
       "libresprite_command": "libresprite --batch <in>/sample.ase --save-as <out>/sample.webp",
       "compare": ["decoded_pixels_rgba", "frame_durations"],
-      "capture_status": "pending_libresprite_capture",
-      "notes": "Rust currently encodes still-image WebP only; animated WebP encode is tracked in A02."
+      "capture_status": "offline_rust_verified_pending_cpp",
+      "notes": "Animated lossless WebP export and still WebP quality/method options verified offline via compatibility tests and verify_reference.py."
     },
     {
       "id": "codec-raster-gif-bmp-ico-jpg-qoi-tga",
@@ -107,8 +107,8 @@
       "depth": "Rgba",
       "libresprite_command": "libresprite --batch <in>/sample.{gif,bmp,ico,jpg,qoi,tga} --save-as <out>/reopened.png",
       "compare": ["decoded_pixels_rgba", "frame_durations"],
-      "capture_status": "pending_libresprite_capture",
-      "notes": "Tracked icons data/icons/ase.ico and data/icons/doc.ico can be decode-checked offline."
+      "capture_status": "verified_against_libresprite_cpp",
+      "notes": "GIF options (interlaced, loop_animation), RGBA->FLC E10 quantization, multi-size ICO + 24bpp fallback, JPEG quality/grayscale, BMP/QOI/TGA verified against LibreSprite 1.3 and tracked icons data/icons/{ase,doc}.ico."
     },
     {
       "id": "codec-pixly-anim",

@@ -2,6 +2,7 @@
 // FLIC format references include the MIT-licensed library by David Capello and Igara Studio S.A.
 
 use crate::{Error, Result};
+use pixelee_core::ink::RgbMap;
 use pixelee_core::{Cel, CelData, Depth, Image, Layer, LayerFlag, PaletteEntry, Sprite};
 use std::io::{Seek, SeekFrom, Write};
 
@@ -249,9 +250,9 @@ fn delta(data: &mut Input<'_>, pixels: &mut [u8], width: usize) -> Result<()> {
 }
 
 pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
-    if sprite.depth != Depth::Indexed || sprite.frames().is_empty() {
+    if sprite.frames().is_empty() {
         return Err(Error::Invalid(
-            "FLI/FLC requires an indexed sprite with at least one frame",
+            "FLI/FLC requires a sprite with at least one frame",
         ));
     }
     let delay = sprite
@@ -270,6 +271,39 @@ pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
     {
         return Err(Error::Invalid("FLIC exceeds animation limits"));
     }
+
+    let quantized = if sprite.depth == Depth::Indexed {
+        None
+    } else {
+        let last_frame = u16::try_from(sprite.frames().len() - 1)
+            .map_err(|_| Error::Invalid("FLIC exceeds animation limits"))?;
+        let mut colors = sprite.create_palette(0..=last_frame, 256, false)?;
+        if colors.is_empty() {
+            colors.push([0, 0, 0, 255]);
+        }
+        let entries: Vec<PaletteEntry> = colors
+            .into_iter()
+            .map(|color| PaletteEntry { color, name: None })
+            .collect();
+        let mut rgbmap = RgbMap::new(&entries, None);
+        let mut images = Vec::with_capacity(sprite.frames().len());
+        for index in 0..sprite.frames().len() {
+            let rgba = sprite.render(index as u16, None, false)?;
+            let indices: Vec<u8> = rgba
+                .to_bytes()
+                .chunks_exact(4)
+                .map(|px| rgbmap.map_color([px[0], px[1], px[2], px[3]]))
+                .collect();
+            images.push(Image::from_bytes(
+                rgba.width(),
+                rgba.height(),
+                Depth::Indexed,
+                indices,
+            )?);
+        }
+        Some((entries, images))
+    };
+
     let origin = writer.stream_position()?;
     let mut header = [0; 128];
     header[4..6].copy_from_slice(&FLC.to_le_bytes());
@@ -282,7 +316,10 @@ pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
     writer.write_all(&header)?;
     let mut written = 0;
     for (index, frame) in sprite.frames().iter().enumerate() {
-        let bytes = frame_pixels(sprite, index as u16)?;
+        let bytes = match &quantized {
+            Some((entries, images)) => frame_pixels_from_image(&images[index], entries)?,
+            None => frame_pixels(sprite, index as u16)?,
+        };
         for _ in 0..frame.duration().max(1) / delay {
             if written == 1 {
                 let offset = (writer.stream_position()? - origin) as u32;
@@ -292,7 +329,11 @@ pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
             written += 1;
         }
     }
-    writer.write_all(&frame_pixels(sprite, 0)?)?;
+    let ring_bytes = match &quantized {
+        Some((entries, images)) => frame_pixels_from_image(&images[0], entries)?,
+        None => frame_pixels(sprite, 0)?,
+    };
+    writer.write_all(&ring_bytes)?;
     let end = writer.stream_position()?;
     header[..4].copy_from_slice(&((end - origin) as u32).to_le_bytes());
     writer.seek(SeekFrom::Start(origin))?;
@@ -304,6 +345,10 @@ pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
 fn frame_pixels(sprite: &Sprite, frame: u16) -> Result<Vec<u8>> {
     let image = sprite.render_indexed(frame, None, false)?;
     let palette = sprite.palette(frame);
+    frame_pixels_from_image(&image, palette)
+}
+
+fn frame_pixels_from_image(image: &Image, palette: &[PaletteEntry]) -> Result<Vec<u8>> {
     if palette.len() > 256 {
         return Err(Error::Unsupported(
             "FLI/FLC supports at most 256 palette entries".into(),
@@ -325,7 +370,7 @@ fn frame_pixels(sprite: &Sprite, frame: u16) -> Result<Vec<u8>> {
     bytes.extend_from_slice(&[0; 4]);
     bytes.extend_from_slice(&15_u16.to_le_bytes());
     for row in image.to_bytes().chunks_exact(usize::from(image.width())) {
-        bytes.push(row.len().div_ceil(127) as u8);
+        bytes.push(row.len().div_ceil(127).min(255) as u8);
         for packet in row.chunks(127) {
             bytes.push((-(packet.len() as i8)) as u8);
             bytes.extend_from_slice(packet);

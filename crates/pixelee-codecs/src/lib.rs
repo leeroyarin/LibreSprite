@@ -4,7 +4,9 @@
 
 pub mod ase;
 mod flic;
+mod gif_codec;
 pub mod msk;
+pub mod options;
 pub mod palette;
 mod pcx;
 pub mod pixly;
@@ -12,6 +14,8 @@ pub mod png_codec;
 mod raster;
 pub mod registry;
 
+pub use options::{ExportOptions, GifOptions, IcoEntry, IcoOptions, JpegOptions, WebpOptions};
+pub use raster::decode_ico_entries;
 pub use registry::{
     Capabilities, EncodedFile, Format, FormatId, format_by_extension, format_by_id,
     format_for_path, formats, frame_export_extensions, read_extensions, write_extensions,
@@ -104,25 +108,58 @@ impl Project {
         self.to_bytes_sprite(&self.sprite, extension)
     }
 
+    pub fn to_bytes_with_options(
+        &self,
+        extension: &str,
+        options: &ExportOptions,
+    ) -> Result<EncodedFile> {
+        self.to_bytes_sprite_with_options(&self.sprite, extension, options)
+    }
+
     pub fn to_bytes_sprite(&self, sprite: &Sprite, extension: &str) -> Result<EncodedFile> {
+        self.to_bytes_sprite_with_options(sprite, extension, &ExportOptions::None)
+    }
+
+    pub fn to_bytes_sprite_with_options(
+        &self,
+        sprite: &Sprite,
+        extension: &str,
+        options: &ExportOptions,
+    ) -> Result<EncodedFile> {
         let format = format_by_extension(extension)
             .ok_or_else(|| Error::Unsupported(format!("unsupported file format: {extension}")))?;
-        format.write(Some(self), sprite)
+        format.write_with_options(Some(self), sprite, options)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
         self.save_sprite(&self.sprite, path)
     }
 
+    pub fn save_with_options(&self, path: &Path, options: &ExportOptions) -> Result<()> {
+        self.save_sprite_with_options(&self.sprite, path, options)
+    }
+
     pub fn save_sprite(&self, sprite: &Sprite, path: &Path) -> Result<()> {
+        self.save_sprite_with_options(sprite, path, &ExportOptions::None)
+    }
+
+    pub fn save_sprite_with_options(
+        &self,
+        sprite: &Sprite,
+        path: &Path,
+        options: &ExportOptions,
+    ) -> Result<()> {
         let format = format_for_path(path).ok_or_else(|| unsupported_format(path))?;
         if !format.capabilities().can_write() {
             return Err(unsupported_format(path));
         }
         if format.id() == FormatId::Ase {
+            if !matches!(options, ExportOptions::None) {
+                return Err(Error::Invalid("ASE format does not accept export options"));
+            }
             return self.save_ase(sprite, path);
         }
-        let encoded = format.write(Some(self), sprite)?;
+        let encoded = format.write_with_options(Some(self), sprite, options)?;
         if let Some(sidecar_ext) = format.sidecar_extension() {
             let (_, sheet) = encoded
                 .sidecar
@@ -184,15 +221,33 @@ fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
 }
 
 pub fn save_frame(sprite: &Sprite, frame: u16, path: &Path) -> Result<()> {
+    save_frame_with_options(sprite, frame, path, &ExportOptions::None)
+}
+
+pub fn save_frame_with_options(
+    sprite: &Sprite,
+    frame: u16,
+    path: &Path,
+    options: &ExportOptions,
+) -> Result<()> {
     let format = format_for_path(path).ok_or_else(|| unsupported_format(path))?;
-    let bytes = format.write_frame(sprite, frame)?;
+    let bytes = format.write_frame_with_options(sprite, frame, options)?;
     atomic_write(path, |file| Ok(file.write_all(&bytes)?))
 }
 
 pub fn encode_frame_bytes(sprite: &Sprite, frame: u16, extension: &str) -> Result<Vec<u8>> {
+    encode_frame_bytes_with_options(sprite, frame, extension, &ExportOptions::None)
+}
+
+pub fn encode_frame_bytes_with_options(
+    sprite: &Sprite,
+    frame: u16,
+    extension: &str,
+    options: &ExportOptions,
+) -> Result<Vec<u8>> {
     let format = format_by_extension(extension)
         .ok_or_else(|| Error::Unsupported(format!("unsupported file format: {extension}")))?;
-    format.write_frame(sprite, frame)
+    format.write_frame_with_options(sprite, frame, options)
 }
 
 pub fn atomic_write(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {

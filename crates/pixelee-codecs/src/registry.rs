@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+use crate::options::ExportOptions;
 use crate::{Error, Project, Result, ase, pixly, png_codec, raster};
 use pixelee_core::{Depth, Sprite};
 use std::io::Cursor;
@@ -185,8 +186,44 @@ impl Format {
         (self.write)(project, sprite)
     }
 
+    pub fn write_with_options(
+        &self,
+        project: Option<&Project>,
+        sprite: &Sprite,
+        options: &ExportOptions,
+    ) -> Result<EncodedFile> {
+        if matches!(options, ExportOptions::None) {
+            return self.write(project, sprite);
+        }
+        if !self.capabilities.can_write() {
+            return Err(Error::Unsupported(format!(
+                "{} does not support writing",
+                self.name
+            )));
+        }
+        match self.id {
+            FormatId::Gif | FormatId::Webp | FormatId::Jpeg | FormatId::Ico => {
+                let mut buffer = Cursor::new(Vec::new());
+                raster::encode_sprite_with_options(self.id, sprite, options, &mut buffer)?;
+                Ok(EncodedFile {
+                    primary: buffer.into_inner(),
+                    sidecar: None,
+                })
+            }
+            _ => Err(Error::Invalid("format does not accept export options")),
+        }
+    }
+
     pub fn write_sprite(&self, sprite: &Sprite) -> Result<EncodedFile> {
         self.write(None, sprite)
+    }
+
+    pub fn write_sprite_with_options(
+        &self,
+        sprite: &Sprite,
+        options: &ExportOptions,
+    ) -> Result<EncodedFile> {
+        self.write_with_options(None, sprite, options)
     }
 
     pub fn write_frame(&self, sprite: &Sprite, frame: u16) -> Result<Vec<u8>> {
@@ -203,6 +240,32 @@ impl Format {
             )));
         }
         write_frame(sprite, frame)
+    }
+
+    pub fn write_frame_with_options(
+        &self,
+        sprite: &Sprite,
+        frame: u16,
+        options: &ExportOptions,
+    ) -> Result<Vec<u8>> {
+        if matches!(options, ExportOptions::None) {
+            return self.write_frame(sprite, frame);
+        }
+        if self.write_frame.is_none() {
+            return Err(Error::Unsupported(format!(
+                "{} does not support single-frame export",
+                self.name
+            )));
+        }
+        if !self.capabilities.can_write() {
+            return Err(Error::Unsupported(format!(
+                "{} does not support writing",
+                self.name
+            )));
+        }
+        let mut buffer = Cursor::new(Vec::new());
+        raster::encode_frame_with_options(self.id, sprite, frame, options, &mut buffer)?;
+        Ok(buffer.into_inner())
     }
 }
 
@@ -269,7 +332,7 @@ static FORMATS: [Format; 12] = [
             .union(Capabilities::PALETTES),
         max_read_bytes: crate::MAX_FILE_BYTES,
         read: |bytes, _| raster::decode(FormatId::Gif, &bytes).map(Project::new),
-        write: |_, sprite| encode_single_file_raster(FormatId::Gif, sprite, 0),
+        write: |_, sprite| encode_sprite_raster(FormatId::Gif, sprite),
         write_frame: None,
     },
     Format {
@@ -277,10 +340,16 @@ static FORMATS: [Format; 12] = [
         name: "WebP",
         extensions: &["webp"],
         sidecar_extension: None,
-        capabilities: STILL_ALPHA_RASTER.union(Capabilities::ANIMATED_READ),
+        capabilities: Capabilities::READ
+            .union(Capabilities::WRITE)
+            .union(ALL_DEPTHS)
+            .union(Capabilities::ALPHA)
+            .union(Capabilities::FRAMES)
+            .union(Capabilities::ANIMATED_READ)
+            .union(Capabilities::FRAME_EXPORT),
         max_read_bytes: crate::MAX_FILE_BYTES,
         read: |bytes, _| raster::decode(FormatId::Webp, &bytes).map(Project::new),
-        write: |_, sprite| encode_single_file_raster(FormatId::Webp, sprite, 0),
+        write: |_, sprite| encode_sprite_raster(FormatId::Webp, sprite),
         write_frame: Some(|sprite, frame| encode_raster_bytes(FormatId::Webp, sprite, frame)),
     },
     Format {
@@ -365,13 +434,13 @@ static FORMATS: [Format; 12] = [
         sidecar_extension: None,
         capabilities: Capabilities::READ
             .union(Capabilities::WRITE)
-            .union(Capabilities::INDEXED)
+            .union(ALL_DEPTHS)
             .union(Capabilities::FRAMES)
             .union(Capabilities::ANIMATED_READ)
             .union(Capabilities::PALETTES),
         max_read_bytes: crate::MAX_FILE_BYTES,
         read: |bytes, _| raster::decode(FormatId::Flic, &bytes).map(Project::new),
-        write: |_, sprite| encode_single_file_raster(FormatId::Flic, sprite, 0),
+        write: |_, sprite| encode_sprite_raster(FormatId::Flic, sprite),
         write_frame: None,
     },
     Format {
@@ -592,6 +661,15 @@ fn encode_raster_bytes(id: FormatId, sprite: &Sprite, frame: u16) -> Result<Vec<
     let mut buffer = Cursor::new(Vec::new());
     raster::encode_frame(id, sprite, frame, &mut buffer)?;
     Ok(buffer.into_inner())
+}
+
+fn encode_sprite_raster(id: FormatId, sprite: &Sprite) -> Result<EncodedFile> {
+    let mut buffer = Cursor::new(Vec::new());
+    raster::encode_sprite_with_options(id, sprite, &ExportOptions::None, &mut buffer)?;
+    Ok(EncodedFile {
+        primary: buffer.into_inner(),
+        sidecar: None,
+    })
 }
 
 fn encode_single_file_raster(id: FormatId, sprite: &Sprite, frame: u16) -> Result<EncodedFile> {

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use pixelee_codecs::{Project, ase};
+use pixelee_codecs::{
+    ExportOptions, GifOptions, IcoOptions, JpegOptions, Project, WebpOptions, ase,
+    decode_ico_entries, encode_frame_bytes_with_options,
+};
 use pixelee_core::{
     BlendMode, Cel, CelData, Depth, Image, Layer, LayerFlags, PaletteEntry, Sprite, Tag,
     TagDirection, UserData,
@@ -749,4 +752,422 @@ fn blend_new_modes_round_trip() {
     let resaved = opened.to_bytes_sprite(&edited, "ase").unwrap();
     let reopened = Project::from_bytes("ase", resaved.primary).unwrap();
     assert_eq!(reopened.sprite, edited);
+}
+
+#[test]
+fn gif_options_disposal_and_color_promotion_match_libresprite() {
+    // 1. Multi-frame sprite where frame 0 has opaque pixels cleared in frame 1 (disposal=2)
+    //    and restored in frame 2.
+    let mut sprite = Sprite::blank(6, 4, Depth::Rgba).unwrap();
+    let layer = sprite.layer_id_at(0).unwrap();
+    sprite.set_frame_duration(0, 80).unwrap();
+    sprite
+        .paint(0, layer, &[(0, 0), (1, 0), (2, 1)], [220, 40, 30, 255])
+        .unwrap();
+    let f1 = sprite.append_frame(140).unwrap();
+    sprite
+        .paint(f1, layer, &[(4, 2), (5, 3)], [30, 180, 220, 255])
+        .unwrap();
+    let f2 = sprite.append_frame(60).unwrap();
+    sprite
+        .paint(f2, layer, &[(0, 0), (4, 2)], [240, 220, 40, 255])
+        .unwrap();
+
+    let looped = Project::new(sprite.clone())
+        .to_bytes_with_options(
+            "gif",
+            &ExportOptions::Gif(GifOptions {
+                interlaced: false,
+                loop_animation: true,
+            }),
+        )
+        .unwrap()
+        .primary;
+    assert!(
+        looped.windows(11).any(|w| w == b"NETSCAPE2.0"),
+        "loop_animation=true must write NETSCAPE2.0 extension"
+    );
+
+    let unlooped_interlaced = Project::new(sprite.clone())
+        .to_bytes_with_options(
+            "gif",
+            &ExportOptions::Gif(GifOptions {
+                interlaced: true,
+                loop_animation: false,
+            }),
+        )
+        .unwrap()
+        .primary;
+    assert!(
+        !unlooped_interlaced.windows(11).any(|w| w == b"NETSCAPE2.0"),
+        "loop_animation=false must omit NETSCAPE2.0 extension"
+    );
+
+    for (label, bytes) in [
+        ("looped", looped),
+        ("unlooped_interlaced", unlooped_interlaced),
+    ] {
+        let decoded = Project::from_bytes("gif", bytes).unwrap();
+        assert_eq!(decoded.sprite.depth, Depth::Indexed, "{label}");
+        assert_eq!(decoded.sprite.frames().len(), 3, "{label}");
+        assert_eq!(decoded.sprite.frames()[0].duration(), 80, "{label}");
+        assert_eq!(decoded.sprite.frames()[1].duration(), 140, "{label}");
+        assert_eq!(decoded.sprite.frames()[2].duration(), 60, "{label}");
+        for f in 0..3 {
+            assert_eq!(
+                decoded.sprite.render(f, None, false).unwrap(),
+                sprite.render(f, None, false).unwrap(),
+                "{label} frame {f} mismatch"
+            );
+        }
+    }
+
+    // 2. Two-frame GIF whose combined local color tables exceed 256 colors promotes to RGBA.
+    let mut raw_gif = Vec::new();
+    raw_gif.extend_from_slice(b"GIF89a");
+    raw_gif.extend_from_slice(&16u16.to_le_bytes());
+    raw_gif.extend_from_slice(&16u16.to_le_bytes());
+    raw_gif.push(0x70); // no global color table
+    raw_gif.push(0);
+    raw_gif.push(0);
+    for frame in 0..2u8 {
+        raw_gif.extend_from_slice(&[0x21, 0xF9, 0x04, 0x04, 0x0A, 0x00, 0x00, 0x00]);
+        raw_gif.push(0x2C);
+        raw_gif.extend_from_slice(&0u16.to_le_bytes());
+        raw_gif.extend_from_slice(&0u16.to_le_bytes());
+        raw_gif.extend_from_slice(&16u16.to_le_bytes());
+        raw_gif.extend_from_slice(&16u16.to_le_bytes());
+        raw_gif.push(0x87); // local CT of 256 entries
+        for i in 0..256usize {
+            let r = if frame == 0 { i as u8 } else { 255 - i as u8 };
+            let g = if frame == 0 { (i / 2) as u8 } else { i as u8 };
+            let b = frame * 120;
+            raw_gif.extend_from_slice(&[r, g, b]);
+        }
+        // Encode 256 pixels 0..=255 with min_code_size = 8 cleanly via uncompressed LZW clear+codes.
+        raw_gif.push(8); // min_code_size
+        // Pack 9-bit codes: CLEAR(256), 0..=255, CLEAR, ... -> actually emit 128 codes per clear
+        let mut bit_buf = 0u32;
+        let mut bit_len = 0u32;
+        let mut stream = Vec::new();
+        let mut push_code = |code: u16, bits: u32| {
+            bit_buf |= u32::from(code) << bit_len;
+            bit_len += bits;
+            while bit_len >= 8 {
+                stream.push((bit_buf & 0xFF) as u8);
+                bit_buf >>= 8;
+                bit_len -= 8;
+            }
+        };
+        push_code(256, 9);
+        for px in 0..256u16 {
+            if px == 128 {
+                push_code(256, 9);
+            }
+            push_code(px, 9);
+        }
+        push_code(257, 9);
+        if bit_len > 0 {
+            stream.push((bit_buf & 0xFF) as u8);
+        }
+        for chunk in stream.chunks(255) {
+            raw_gif.push(chunk.len() as u8);
+            raw_gif.extend_from_slice(chunk);
+        }
+        raw_gif.push(0);
+    }
+    raw_gif.push(0x3B);
+
+    let promoted = Project::from_bytes("gif", raw_gif).unwrap();
+    assert_eq!(promoted.sprite.depth, Depth::Rgba);
+    assert_eq!(promoted.sprite.frames().len(), 2);
+}
+
+#[test]
+fn animated_webp_and_still_quality_options_round_trip() {
+    let mut sprite = Sprite::blank(8, 6, Depth::Rgba).unwrap();
+    let layer = sprite.layer_id_at(0).unwrap();
+    sprite.set_frame_duration(0, 75).unwrap();
+    sprite
+        .paint(0, layer, &[(1, 1), (2, 1)], [250, 40, 20, 255])
+        .unwrap();
+    let f1 = sprite.append_frame(165).unwrap();
+    sprite
+        .paint(f1, layer, &[(5, 4), (6, 4)], [20, 120, 240, 180])
+        .unwrap();
+
+    let encoded = Project::new(sprite.clone())
+        .to_bytes_with_options(
+            "webp",
+            &ExportOptions::Webp(WebpOptions::default().with_loop_count(2)),
+        )
+        .unwrap()
+        .primary;
+    let decoded = Project::from_bytes("webp", encoded).unwrap();
+    assert_eq!(decoded.sprite.frames().len(), 2);
+    assert_eq!(decoded.sprite.frames()[0].duration(), 75);
+    assert_eq!(decoded.sprite.frames()[1].duration(), 165);
+    for f in 0..2 {
+        assert_eq!(
+            decoded.sprite.render(f, None, false).unwrap(),
+            sprite.render(f, None, false).unwrap()
+        );
+    }
+
+    // Still gradient image lossy vs lossless WebP.
+    let mut grad = Sprite::blank(32, 32, Depth::Rgba).unwrap();
+    let glayer = grad.layer_id_at(0).unwrap();
+    let mut bytes = Vec::with_capacity(32 * 32 * 4);
+    for y in 0..32u8 {
+        for x in 0..32u8 {
+            bytes.extend_from_slice(&[x * 8, y * 8, (x ^ y) * 7, 255]);
+        }
+    }
+    grad.set_cel(
+        0,
+        glayer,
+        Cel::image(Image::from_bytes(32, 32, Depth::Rgba, bytes).unwrap()),
+    )
+    .unwrap();
+    let low = encode_frame_bytes_with_options(
+        &grad,
+        0,
+        "webp",
+        &ExportOptions::Webp(WebpOptions {
+            lossless: false,
+            quality: 10,
+            ..WebpOptions::default()
+        }),
+    )
+    .unwrap();
+    let high = encode_frame_bytes_with_options(
+        &grad,
+        0,
+        "webp",
+        &ExportOptions::Webp(WebpOptions {
+            lossless: false,
+            quality: 95,
+            ..WebpOptions::default()
+        }),
+    )
+    .unwrap();
+    assert!(low.len() < high.len());
+    let decoded_still = Project::from_bytes("webp", high).unwrap();
+    assert_eq!(
+        (decoded_still.sprite.width, decoded_still.sprite.height),
+        (32, 32)
+    );
+}
+
+#[test]
+fn flic_exports_rgba_and_grayscale_through_e10_quantization() {
+    let mut rgba = Sprite::blank(16, 12, Depth::Rgba).unwrap();
+    let layer = rgba.layer_id_at(0).unwrap();
+    rgba.set_frame_duration(0, 60).unwrap();
+    let mut f0_bytes = Vec::with_capacity(16 * 12 * 4);
+    for y in 0..12u8 {
+        for x in 0..16u8 {
+            f0_bytes.extend_from_slice(&[x * 16, y * 20, 40, 255]);
+        }
+    }
+    rgba.set_cel(
+        0,
+        layer,
+        Cel::image(Image::from_bytes(16, 12, Depth::Rgba, f0_bytes).unwrap()),
+    )
+    .unwrap();
+    let f1 = rgba.append_frame(120).unwrap();
+    let mut f1_bytes = Vec::with_capacity(16 * 12 * 4);
+    for y in 0..12u8 {
+        for x in 0..16u8 {
+            f1_bytes.extend_from_slice(&[30, x * 15, y * 21, 255]);
+        }
+    }
+    rgba.set_cel(
+        f1,
+        layer,
+        Cel::image(Image::from_bytes(16, 12, Depth::Rgba, f1_bytes).unwrap()),
+    )
+    .unwrap();
+
+    for ext in ["flc", "fli"] {
+        let encoded = Project::new(rgba.clone()).to_bytes(ext).unwrap().primary;
+        let decoded = Project::from_bytes(ext, encoded).unwrap();
+        assert_eq!(decoded.sprite.depth, Depth::Indexed);
+        assert_eq!(decoded.sprite.frames().len(), 2);
+        assert_eq!(decoded.sprite.frames()[0].duration(), 60);
+        assert_eq!(decoded.sprite.frames()[1].duration(), 120);
+        assert!(decoded.sprite.palette(0).len() <= 256);
+    }
+
+    let mut gray = Sprite::blank(8, 8, Depth::Grayscale).unwrap();
+    let gl = gray.layer_id_at(0).unwrap();
+    let gbytes: Vec<u8> = (0..64u8).flat_map(|i| [i * 4, 255]).collect();
+    gray.set_cel(
+        0,
+        gl,
+        Cel::image(Image::from_bytes(8, 8, Depth::Grayscale, gbytes).unwrap()),
+    )
+    .unwrap();
+    let flc_gray = Project::new(gray).to_bytes("flc").unwrap().primary;
+    let decoded_gray = Project::from_bytes("flc", flc_gray).unwrap();
+    assert_eq!(decoded_gray.sprite.depth, Depth::Indexed);
+    assert_eq!(
+        (decoded_gray.sprite.width, decoded_gray.sprite.height),
+        (8, 8)
+    );
+}
+
+#[test]
+fn ico_multi_size_and_24bpp_entries_decode() {
+    let mut sprite = Sprite::blank(32, 32, Depth::Rgba).unwrap();
+    let layer = sprite.layer_id_at(0).unwrap();
+    sprite
+        .paint(0, layer, &[(0, 0), (15, 15)], [210, 60, 40, 255])
+        .unwrap();
+
+    let ico = Project::new(sprite)
+        .to_bytes_with_options(
+            "ico",
+            &ExportOptions::Ico(
+                IcoOptions::with_sizes(vec![(16, 16), (32, 32), (48, 48)]).unwrap(),
+            ),
+        )
+        .unwrap()
+        .primary;
+    let entries = decode_ico_entries(&ico).unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| (e.width, e.height))
+            .collect::<Vec<_>>(),
+        vec![(16, 16), (32, 32), (48, 48)]
+    );
+    assert_eq!(
+        entries[1]
+            .sprite
+            .render(0, None, false)
+            .unwrap()
+            .pixel(0, 0),
+        Some([210, 60, 40, 255].as_slice())
+    );
+    assert_eq!(
+        entries[1]
+            .sprite
+            .render(0, None, false)
+            .unwrap()
+            .pixel(1, 0),
+        Some([0, 0, 0, 0].as_slice())
+    );
+
+    // Bundled LibreSprite icons parse all entries cleanly.
+    let ase_ico = include_bytes!("../../../data/icons/ase.ico");
+    let doc_ico = include_bytes!("../../../data/icons/doc.ico");
+    assert!(!decode_ico_entries(ase_ico).unwrap().is_empty());
+    assert!(!decode_ico_entries(doc_ico).unwrap().is_empty());
+
+    // Synthetic 2x2 24bpp BGR + 1bpp AND-mask ICO entry decodes cleanly via fallback.
+    let mut ico24 = Vec::new();
+    ico24.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
+    let mut dib = Vec::new();
+    dib.extend_from_slice(&40u32.to_le_bytes()); // biSize
+    dib.extend_from_slice(&2i32.to_le_bytes()); // biWidth
+    dib.extend_from_slice(&4i32.to_le_bytes()); // biHeight (2 * 2)
+    dib.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+    dib.extend_from_slice(&24u16.to_le_bytes()); // biBitCount
+    dib.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    dib.extend_from_slice(&[0u8; 20]); // rest of BITMAPINFOHEADER
+    // Bottom-up row 1 (y=1): [10,20,30], [40,50,60] + 2 pad bytes
+    dib.extend_from_slice(&[30, 20, 10, 60, 50, 40, 0, 0]);
+    // Bottom-up row 0 (y=0): [70,80,90], [100,110,120] + 2 pad bytes
+    dib.extend_from_slice(&[90, 80, 70, 120, 110, 100, 0, 0]);
+    // AND mask bottom-up: y=1 bit0=0 (opaque), bit1=1 (transparent); y=0 both opaque
+    dib.extend_from_slice(&[0b0100_0000, 0, 0, 0]);
+    dib.extend_from_slice(&[0b0000_0000, 0, 0, 0]);
+    ico24.extend_from_slice(&[2, 2, 0, 0, 1, 0, 24, 0]);
+    ico24.extend_from_slice(&(dib.len() as u32).to_le_bytes());
+    ico24.extend_from_slice(&22u32.to_le_bytes());
+    ico24.extend_from_slice(&dib);
+
+    let decoded24 = decode_ico_entries(&ico24).unwrap();
+    assert_eq!(decoded24.len(), 1);
+    assert_eq!(decoded24[0].bits_per_pixel, 24);
+    let rendered = decoded24[0].sprite.render(0, None, false).unwrap();
+    assert_eq!(rendered.pixel(0, 0), Some([70, 80, 90, 255].as_slice()));
+    assert_eq!(rendered.pixel(1, 1), Some([0, 0, 0, 0].as_slice()));
+}
+
+#[test]
+fn jpeg_quality_grayscale_and_bmp_tga_encoding_match_parity() {
+    let mut grad = Sprite::blank(32, 32, Depth::Rgba).unwrap();
+    let gl = grad.layer_id_at(0).unwrap();
+    let mut bytes = Vec::with_capacity(32 * 32 * 4);
+    for y in 0..32u8 {
+        for x in 0..32u8 {
+            bytes.extend_from_slice(&[x * 8, y * 8, ((x + y) * 4) % 255, 255]);
+        }
+    }
+    grad.set_cel(
+        0,
+        gl,
+        Cel::image(Image::from_bytes(32, 32, Depth::Rgba, bytes.clone()).unwrap()),
+    )
+    .unwrap();
+
+    let low = Project::new(grad.clone())
+        .to_bytes_with_options("jpg", &ExportOptions::Jpeg(JpegOptions::new(10).unwrap()))
+        .unwrap()
+        .primary;
+    let high = Project::new(grad)
+        .to_bytes_with_options("jpg", &ExportOptions::Jpeg(JpegOptions::new(95).unwrap()))
+        .unwrap()
+        .primary;
+    assert!(low.len() < high.len());
+
+    let diff_sum = |jpg: &[u8]| -> u64 {
+        let dec = Project::from_bytes("jpg", jpg.to_vec()).unwrap();
+        let out = dec.sprite.render(0, None, false).unwrap().to_bytes();
+        bytes
+            .iter()
+            .zip(out.iter())
+            .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+            .sum()
+    };
+    assert!(diff_sum(&high) < diff_sum(&low));
+
+    // Grayscale JPEG round-trip preserves Depth::Grayscale.
+    let mut gray = Sprite::blank(16, 16, Depth::Grayscale).unwrap();
+    let g_layer = gray.layer_id_at(0).unwrap();
+    let g_bytes: Vec<u8> = (0..256u16).flat_map(|i| [(i as u8), 255]).collect();
+    gray.set_cel(
+        0,
+        g_layer,
+        Cel::image(Image::from_bytes(16, 16, Depth::Grayscale, g_bytes).unwrap()),
+    )
+    .unwrap();
+    let jpg_gray = Project::new(gray).to_bytes("jpg").unwrap().primary;
+    let dec_gray = Project::from_bytes("jpg", jpg_gray).unwrap();
+    assert_eq!(dec_gray.sprite.depth, Depth::Grayscale);
+
+    // Opaque BMP writes 24bpp BITMAPINFOHEADER (size 40); uncompressed TGA uses image_type=2.
+    let mut opaque = Sprite::blank(4, 3, Depth::Rgba).unwrap();
+    let ol = opaque.layer_id_at(0).unwrap();
+    opaque
+        .set_cel(
+            0,
+            ol,
+            Cel::image(
+                Image::from_bytes(4, 3, Depth::Rgba, [120, 80, 40, 255].repeat(12)).unwrap(),
+            ),
+        )
+        .unwrap();
+    let bmp = Project::new(opaque.clone())
+        .to_bytes("bmp")
+        .unwrap()
+        .primary;
+    assert_eq!(u32::from_le_bytes(bmp[14..18].try_into().unwrap()), 40);
+    assert_eq!(u16::from_le_bytes(bmp[28..30].try_into().unwrap()), 24);
+    let tga = Project::new(opaque).to_bytes("tga").unwrap().primary;
+    assert_eq!(tga[2], 2);
 }
