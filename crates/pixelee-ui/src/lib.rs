@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "desktop")]
+mod color;
 pub mod command;
 #[cfg(feature = "desktop")]
 mod desktop;

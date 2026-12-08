@@ -2,6 +2,7 @@
 
 mod canvas;
 
+use crate::color::{self, ColorPanel};
 use crate::command::{COMMANDS, Command, Group, Modifiers as ShortcutModifiers};
 use crate::layers;
 use crate::timeline::{self, OnionSkin, Playback, TagDialog, TagDraft};
@@ -20,7 +21,8 @@ use pixelee_codecs::{
 };
 use pixelee_core::{Depth, Image, Rgba, Sprite, TiledMode};
 use pixelee_editor::commands::layer::LayerCommand;
-use pixelee_editor::{Feedback, Point, Tool, tools::Symmetry};
+use pixelee_editor::commands::palette::{PaletteCommand, palette_remap, remap_is_for_8bit};
+use pixelee_editor::{Button as ToolButton, Feedback, Point, Tool, tools::Symmetry};
 use sdl3::VideoSubsystem;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::{Keycode, Mod, Scancode};
@@ -40,24 +42,6 @@ const ACCENT: Color32 = Color32::from_rgb(169, 236, 164);
 const MUTED: Color32 = Color32::from_rgb(156, 175, 168);
 const CANVAS: Color32 = Color32::from_rgb(17, 25, 23);
 const MAX_FONT_BYTES: u64 = 32 * 1024 * 1024;
-const COLORS: [Rgba; 16] = [
-    [23, 32, 40, 255],
-    [48, 62, 66, 255],
-    [91, 113, 105, 255],
-    [239, 238, 224, 255],
-    [169, 236, 164, 255],
-    [74, 157, 120, 255],
-    [50, 100, 92, 255],
-    [95, 163, 191, 255],
-    [91, 112, 185, 255],
-    [115, 84, 149, 255],
-    [181, 111, 160, 255],
-    [237, 136, 128, 255],
-    [195, 87, 91, 255],
-    [252, 173, 122, 255],
-    [245, 212, 135, 255],
-    [178, 131, 89, 255],
-];
 
 #[derive(Debug)]
 struct SdlDroppedFile(PathBuf);
@@ -1025,7 +1009,8 @@ struct Editor {
     home_open: bool,
     tools: Vec<Box<dyn Tool>>,
     tool: usize,
-    color: Rgba,
+    colors: ColorPanel,
+    canvas_button: Option<ToolButton>,
     onion: OnionSkin,
     playback: Option<Playback>,
     layers: layers::Panel,
@@ -1072,7 +1057,8 @@ impl Editor {
             home_open: false,
             tools: pixelee_editor::tools::all(),
             tool: 0,
-            color: COLORS[4],
+            colors: ColorPanel::default(),
+            canvas_button: None,
             onion: OnionSkin::with_enabled(onion),
             playback: None,
             layers: layers::Panel::default(),
@@ -1181,6 +1167,7 @@ impl Editor {
         self.playback = None;
         self.preview_playback = None;
         self.sync_doc_tiled_mode();
+        self.sync_background_color();
     }
 
     fn sync_doc_tiled_mode(&mut self) {
@@ -1297,6 +1284,7 @@ impl Editor {
             let doc_idx = self.doc_index(removed.doc_id);
             self.documents.remove(doc_idx);
             self.layers.forget_document(removed.doc_id);
+            self.colors.forget_document(removed.doc_id);
         }
         if self.views.is_empty() {
             self.new_document();
@@ -1310,6 +1298,7 @@ impl Editor {
         };
         self.active_view = next_active;
         self.sync_doc_tiled_mode();
+        self.sync_background_color();
     }
 
     fn open_dialog(&mut self, window: Option<&Window>) {
@@ -1514,6 +1503,10 @@ impl Editor {
         }
         match command {
             Command::Script => self.script_runner.is_some(),
+            Command::SavePalette => {
+                let editor = &self.doc().editor;
+                !editor.sprite().palette(editor.frame()).is_empty()
+            }
             Command::SelectionAsGrid => self.doc().editor.selection().is_some(),
             Command::LayerProperties | Command::LayerVisibility => {
                 self.doc().editor.layer().is_some()
@@ -1569,6 +1562,18 @@ impl Editor {
                     self.apply_layer_action(layers::Action::Visible(layer.id(), !layer.visible()));
                 }
             }
+            Command::PaletteEditor => self.open_palette_editor(),
+            Command::AddColor => {
+                let action = self.colors.add_foreground(&self.doc().editor);
+                self.apply_palette_action(action);
+            }
+            Command::SwapColors => {
+                self.finish_gesture();
+                self.colors.swap();
+                self.sync_background_color();
+            }
+            Command::LoadPalette => self.load_palette(window),
+            Command::SavePalette => self.save_palette(window),
             Command::AddFrame => self.add_frame(),
             Command::ZoomIn => self.view_mut().view.zoom_in(),
             Command::ZoomOut => self.view_mut().view.zoom_out(),
@@ -1886,43 +1891,22 @@ impl Editor {
             self.tool = selected;
         }
         ui.add_space(13.0);
-        ui.horizontal(|ui| {
-            ui.heading("Palette");
-            ui.color_edit_button_srgba_unmultiplied(&mut self.color);
-        });
-        let doc = self.doc();
-        let source = doc.editor.sprite().palette(doc.editor.frame());
-        let colors: Vec<Rgba> = if source.is_empty() {
-            COLORS.to_vec()
-        } else {
-            source.iter().take(256).map(|entry| entry.color).collect()
-        };
-        egui::ScrollArea::vertical()
-            .id_salt("palette")
-            .max_height(170.0)
-            .show(ui, |ui| {
-                for row in colors.chunks(8) {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        for &color in row {
-                            let (rect, response) =
-                                ui.allocate_exact_size(Vec2::splat(19.0), Sense::click());
-                            ui.painter().rect_filled(rect, 3.0, to_color(color));
-                            if self.color == color || response.hovered() {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    3.0,
-                                    Stroke::new(1.5, ACCENT),
-                                    StrokeKind::Inside,
-                                );
-                            }
-                            if response.clicked() {
-                                self.color = color;
-                            }
-                        }
-                    });
-                }
-            });
+        let doc_id = self.views[self.active_view].doc_id;
+        let doc_idx = self.doc_index(doc_id);
+        let was_open = self.colors.editor_open();
+        let old_colors = (self.colors.foreground(), self.colors.background());
+        let action = self
+            .colors
+            .show(ui, doc_id, &self.documents[doc_idx].doc.editor);
+        if (!was_open && self.colors.editor_open())
+            || old_colors != (self.colors.foreground(), self.colors.background())
+        {
+            self.finish_gesture();
+        }
+        self.sync_background_color();
+        if let Some(action) = action {
+            self.apply_palette_action(action);
+        }
         ui.add_space(15.0);
         let doc_id = self.views[self.active_view].doc_id;
         let doc_idx = self.doc_index(doc_id);
@@ -1931,6 +1915,115 @@ impl Editor {
             .show(ui, doc_id, &self.documents[doc_idx].doc.editor)
         {
             self.apply_layer_action(action);
+        }
+    }
+
+    fn sync_background_color(&mut self) {
+        let background = self.colors.background();
+        self.doc_mut().editor.set_background_color(background);
+    }
+
+    fn open_palette_editor(&mut self) {
+        self.finish_gesture();
+        self.playback = None;
+        self.preview_playback = None;
+        let doc_id = self.views[self.active_view].doc_id;
+        let doc_idx = self.doc_index(doc_id);
+        self.colors
+            .open_editor(doc_id, &self.documents[doc_idx].doc.editor);
+    }
+
+    fn palette_editor(&mut self, ctx: &egui::Context) {
+        let doc_id = self.views[self.active_view].doc_id;
+        let doc_idx = self.doc_index(doc_id);
+        if let Some(action) = self
+            .colors
+            .dialog(ctx, doc_id, &self.documents[doc_idx].doc.editor)
+        {
+            self.apply_palette_action(action);
+        }
+        self.sync_background_color();
+    }
+
+    fn apply_palette_action(&mut self, action: color::Action) {
+        self.finish_gesture();
+        self.playback = None;
+        self.preview_playback = None;
+        let doc_id = self.views[self.active_view].doc_id;
+        let doc_idx = self.doc_index(doc_id);
+        let editor = &mut self.documents[doc_idx].doc.editor;
+        let result = match action {
+            color::Action::Edit(command) => {
+                let revision = editor.session().revision();
+                let before = editor.sprite().palette(editor.frame()).to_vec();
+                let result = editor.edit_palette(command);
+                if matches!(result, Ok(Some(_))) {
+                    self.colors
+                        .track_palette_edit(doc_id, editor, revision, before);
+                }
+                result
+            }
+            color::Action::Transparent(index) => editor.set_transparent_index(index),
+            color::Action::Remap(old) => {
+                let sprite = editor.sprite();
+                let remap = palette_remap(
+                    &old,
+                    sprite.palette(editor.frame()),
+                    Some(usize::from(sprite.transparent)),
+                    true,
+                );
+                if !remap_is_for_8bit(&remap) {
+                    self.status = "Remap would move colors outside the 8-bit index range.".into();
+                    return;
+                }
+                let result = editor.remap_palette_colors(&old);
+                if result.is_ok() {
+                    self.colors.clear_remap(doc_id);
+                }
+                result
+            }
+        };
+        match result {
+            Ok(Some(edit)) => self.record_doc_edit(doc_id, edit),
+            Ok(None) => {}
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    fn load_palette(&mut self, window: Option<&Window>) {
+        self.finish_gesture();
+        let mut dialog =
+            palette_file_dialog(window).add_filter("Sprites and images", &read_extensions());
+        if let Some(parent) = self.doc().path.as_deref().and_then(Path::parent) {
+            dialog = dialog.set_directory(parent);
+        }
+        if let Some(path) = dialog.pick_file() {
+            match pixelee_codecs::palette::open(&path) {
+                Ok(entries) => {
+                    self.apply_palette_action(color::Action::Edit(PaletteCommand::Set(entries)))
+                }
+                Err(error) => self.status = format!("Could not load palette. {error}"),
+            }
+        }
+    }
+
+    fn save_palette(&mut self, window: Option<&Window>) {
+        self.finish_gesture();
+        let editor = &self.doc().editor;
+        let entries = editor.sprite().palette(editor.frame());
+        if let Some(path) = palette_file_dialog(window)
+            .set_file_name("palette.gpl")
+            .save_file()
+        {
+            let path = if path.extension().is_none() {
+                path.with_extension("gpl")
+            } else {
+                path
+            };
+            self.status = match pixelee_codecs::palette::save(&path, entries) {
+                Ok(()) => "Palette saved.".into(),
+                Err(error) => format!("Could not save palette. {error}"),
+            };
         }
     }
 
@@ -2430,16 +2523,31 @@ impl Editor {
             )
         });
         let pixel = pointer_info.map(|(pixel, _)| pixel);
-        let pressed = ui.input(|input| input.pointer.primary_down());
+        let buttons = [
+            (egui::PointerButton::Primary, ToolButton::Primary),
+            (egui::PointerButton::Secondary, ToolButton::Secondary),
+        ];
+        let editing_color = self.colors.editor_open();
         if !panning
+            && !editing_color
             && let Some(pixel) = pixel
-            && (viewport_resp.is_pointer_button_down_on()
-                || viewport_resp.clicked()
-                || self.doc().editor.in_tool_gesture())
         {
-            self.draw_to(pixel);
+            if self.canvas_button.is_none() {
+                self.canvas_button = buttons.iter().find_map(|&(pointer, tool)| {
+                    (viewport_resp.clicked_by(pointer)
+                        || (viewport_resp.is_pointer_button_down_on()
+                            && ui.input(|input| input.pointer.button_down(pointer))))
+                    .then_some(tool)
+                });
+            }
+            if self.canvas_button.is_some() {
+                self.draw_to(pixel);
+            }
         }
-        if !pressed || panning {
+        let pressed = buttons.iter().any(|&(pointer, tool)| {
+            self.canvas_button == Some(tool) && ui.input(|input| input.pointer.button_down(pointer))
+        });
+        if !pressed || panning || editing_color {
             self.finish_gesture();
         }
         if let Some(bounds) = self.doc().editor.selection() {
@@ -2506,38 +2614,47 @@ impl Editor {
 
     fn draw_to(&mut self, pixel: Point) {
         self.playback = None;
-        let color = self.color;
+        let button = self.canvas_button.unwrap_or_default();
+        let background = self.colors.background();
+        let color = self.colors.foreground();
         let doc_id = self.views[self.active_view].doc_id;
         let doc_idx = self.doc_index(doc_id);
         let tool = self.tools[self.tool].as_mut();
         let editor = &mut self.documents[doc_idx].doc.editor;
+        editor.set_background_color(background);
+        editor.set_button(button);
         let rendered = self.views[self.active_view]
             .canvas_cache
             .rendered(editor.frame(), editor.session().revision());
         let result = editor.drag_with_render(tool, pixel, color, rendered);
-        self.show(result);
+        self.show(result, button);
     }
 
     /// Ends the tool gesture and any control gesture as undo steps.
     fn finish_gesture(&mut self) {
-        let color = self.color;
+        let button = self.canvas_button.take().unwrap_or_default();
+        let color = self.colors.foreground();
         let doc_id = self.views[self.active_view].doc_id;
         let doc_idx = self.doc_index(doc_id);
         let tool = self.tools[self.tool].as_mut();
         let editor = &mut self.documents[doc_idx].doc.editor;
         let result = editor.release(tool, color);
         editor.finish();
-        self.show(result);
+        self.show(result, button);
     }
 
-    fn show(&mut self, result: pixelee_codecs::Result<Feedback>) {
+    fn show(&mut self, result: pixelee_codecs::Result<Feedback>, button: ToolButton) {
         match result {
             Ok(feedback) => {
                 for edit in feedback.edits {
                     self.record_active_doc_edit(edit);
                 }
                 if let Some(color) = feedback.picked {
-                    self.color = color;
+                    match button {
+                        ToolButton::Primary => self.colors.set_foreground(color),
+                        ToolButton::Secondary => self.colors.set_background(color),
+                    }
+                    self.sync_background_color();
                 }
             }
             Err(error) => self.status = error.to_string(),
@@ -2833,7 +2950,10 @@ impl Editor {
                         }
                     });
                 });
-        } else if self.fullscreen_preview.active || self.layers.properties_open() {
+        } else if self.fullscreen_preview.active
+            || self.layers.properties_open()
+            || self.colors.editor_open()
+        {
             self.space_pan_armed = false;
             self.space_panned = false;
         } else {
@@ -2867,6 +2987,7 @@ impl Editor {
         self.grid_settings_dialog(&ctx);
         self.tag_editor(&ctx);
         self.layer_properties(&ctx);
+        self.palette_editor(&ctx);
         self.preview_window(&ctx);
         self.fullscreen_preview_overlay(&ctx);
     }
@@ -2920,6 +3041,17 @@ fn encode_clipboard_image(image: &Image) -> pixelee_codecs::Result<Vec<(CString,
 fn decode_clipboard_image(ext: &str, bytes: Vec<u8>) -> pixelee_codecs::Result<Image> {
     let project = Project::from_bytes(ext, bytes)?;
     Ok(project.sprite.render(0, None, false)?)
+}
+
+fn palette_file_dialog(window: Option<&Window>) -> rfd::FileDialog {
+    let mut dialog = rfd::FileDialog::new();
+    for format in pixelee_codecs::palette::formats() {
+        dialog = dialog.add_filter(format.name(), &[format.extension()]);
+    }
+    if let Some(window) = window {
+        dialog = dialog.set_parent(window);
+    }
+    dialog
 }
 
 fn open_picker_extensions() -> Vec<&'static str> {
@@ -2995,6 +3127,86 @@ mod tests {
 
         editor.dispatch(Command::LayerProperties, None);
         assert!(editor.layers.properties_open());
+    }
+
+    #[test]
+    fn secondary_canvas_click_paints_background_in_one_undo_step() {
+        let mut editor = Editor::new(Vec::new(), None, None);
+        let sprite = Sprite::blank(16, 16, Depth::Rgba).unwrap();
+        editor.push_document(Document::new(Project::new(sprite), None));
+        editor.view_mut().view.set_zoom(8.0);
+        let foreground = [245, 20, 48, 255];
+        let background = [24, 108, 224, 255];
+        editor.colors.set_foreground(foreground);
+        editor.colors.set_background(background);
+        let ctx = egui::Context::default();
+        let mut run = |events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| editor.canvas(ui),
+            )
+        };
+        let mut first = run(Vec::new());
+        let center = first
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == CANVAS => Some(rect.rect.center()),
+                _ => None,
+            })
+            .unwrap();
+        first.textures_delta.clear();
+        let pointer = center + Vec2::splat(1.0);
+        let click = |pressed| egui::Event::PointerButton {
+            pos: pointer,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        run(vec![egui::Event::PointerMoved(pointer), click(true)])
+            .textures_delta
+            .clear();
+        run(vec![click(false)]).textures_delta.clear();
+
+        let pixel = |editor: &Editor| {
+            let sprite = editor.doc().editor.sprite();
+            let rendered = sprite.render(0, None, false).unwrap();
+            Rgba::try_from(rendered.pixel(8, 8).unwrap()).unwrap()
+        };
+        assert_eq!(pixel(&editor), background);
+        assert_eq!(editor.colors.foreground(), foreground);
+        editor.dispatch(Command::Undo, None);
+        assert_eq!(pixel(&editor), [0; 4]);
+        assert!(!editor.doc().dirty());
+
+        editor.dispatch(Command::SwapColors, None);
+        assert_eq!(editor.colors.foreground(), background);
+        assert_eq!(editor.colors.background(), foreground);
+        assert!(!editor.doc().dirty());
+    }
+
+    #[test]
+    fn palette_edits_use_document_history_and_preserve_entry_alpha() {
+        let mut editor = Editor::new(Vec::new(), None, None);
+        let initial = editor.doc().editor.sprite().palette(0).to_vec();
+        let entry = pixelee_core::PaletteEntry {
+            color: [18, 29, 32, 75],
+            name: Some("Ink".into()),
+        };
+        editor.apply_palette_action(color::Action::Edit(PaletteCommand::Set(vec![
+            entry.clone(),
+        ])));
+        assert_eq!(editor.doc().editor.sprite().palette(0), &[entry]);
+        assert!(editor.doc().dirty());
+        editor.dispatch(Command::Undo, None);
+        assert_eq!(editor.doc().editor.sprite().palette(0), initial);
+        assert!(!editor.doc().dirty());
+        editor.dispatch(Command::PaletteEditor, None);
+        assert!(editor.colors.editor_open());
     }
 
     #[test]
@@ -3158,7 +3370,10 @@ mod tests {
 
         let reopened = Project::open(&file).unwrap();
         let rendered = reopened.sprite.render(0, None, false).unwrap();
-        assert_eq!(rendered.pixel(5, 5), Some(&COLORS[4][..]));
+        assert_eq!(
+            rendered.pixel(5, 5),
+            Some(&ColorPanel::default().foreground()[..])
+        );
     }
 
     #[test]

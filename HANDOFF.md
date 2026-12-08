@@ -2,7 +2,7 @@
 
 [A3 successor handoff](docs/migration/carryover/A3-project-handoff.md) records the last verified work, outstanding dependencies, and where to resume.
 
-This handoff records the Rust migration on the `work` branch through F11 Pixly save recovery. The Rust CLI and desktop development build are usable today. The overall migration is **partial**. The C++ application remains the compatibility reference, and the shipping browser and Android builds still use the legacy pipeline.
+This handoff tracks the Rust migration on the `work` branch. The Rust CLI and desktop development build are usable today. The overall migration is **partial**. The C++ application remains the compatibility reference, and the shipping browser and Android builds still use the legacy pipeline.
 
 All Rust work follows [RULES.md](RULES.md). The [architecture review](#architecture-review) lists where the current code breaks those rules and the order in which to fix it.
 
@@ -11,6 +11,8 @@ For parallel migration work, use the [four-agent plan and task queue](MIGRATION.
 [U03](docs/migration/tasks/U03.md) adds the scrollable desktop cel grid with link controls, animation tag editing, undoable drag reorder, tag-directed playback in the timeline and preview, and onion-skin settings with cached ghost frames. On Windows x86_64 with Rust 1.95.0, the export of a5eac2281 with U03 passed 544 all-feature workspace tests with one existing ignored harness, formatting, scoped Clippy, browser library checks, and the texture upload benchmark smoke. After integration, 81 focused tests and the browser library check passed on committed 2c35d1c6d. Live desktop input remains with U12. [Timeline coverage](docs/migration/coverage/ui-timeline.md)
 
 [U04](docs/migration/tasks/U04.md) adds the desktop Layers panel with nested groups, collapse, visibility, edit locking, and undoable drag reorder and reparenting. Layer properties commit name, opacity and blend mode together. The panel and menu use shared editor commands, while collapse is local to each open document. On Linux x86_64 with Rust 1.95.0, 552 workspace tests passed with one existing Pixly harness ignored. The browser library checks also passed. Live desktop acceptance remains with U12. [Layers panel coverage](docs/migration/coverage/ui-layers.md)
+
+[U05](docs/migration/tasks/U05.md) adds the desktop palette panel, undoable palette editing, palette file import and export, indexed transparency and remap controls, and separate foreground and background tool colors. Selectors cover spectrum, RGB wheel, RGB, HSV, gray, and alpha. On Linux x86_64 with Rust 1.95.0 and the SDL3 console build option, 569 workspace tests passed with one existing Pixly harness ignored. Formatting, all-target Clippy, and browser library checks passed. U12 retains live desktop acceptance. [Palette panel coverage](docs/migration/coverage/ui-color.md)
 
 The [C++ parity inventory](docs/migration/parity.md) maps the registered commands, tools, codecs, filters, script API and CLI options at `1e88802b4` to Rust source status and follow-up tasks. The [A06 reference matrix](docs/migration/fixtures.md#libresprite-13-capture-on-windows) records the Windows LibreSprite 1.3 captures. Tested pixels and normalized sheet JSON matched. ASE metadata differences remain tracked in A01 and A05. F12 reproduced the same five comparisons.
 

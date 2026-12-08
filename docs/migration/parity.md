@@ -18,7 +18,8 @@ The command set comes from the `FOR_EACH_COMMAND` entries. Each has a matching `
 | Legacy IDs | Rust source status | Task |
 | --- | --- | --- |
 | `About` | Missing | [U06](tasks/U06.md) |
-| `AddColor`, `PaletteSize`, `SetPalette`, `SwitchColors` | Missing | [E11](tasks/E11.md) |
+| `AddColor`, `SwitchColors` | Present | [U05](tasks/U05.md), adds the foreground color and swaps tool colors |
+| `PaletteSize`, `SetPalette` | Partial | [E11](tasks/E11.md), [U05](tasks/U05.md), draft resizing and palette import are wired; standalone size dialog and presets remain open |
 | `AdvancedMode`, `AlternateTimeline`, `AlternateTouchbar`, `AlternateToolbar`, `ShowExtras`, `ShowLayerEdges`, `ToggleFullscreen`, `ToggleTouchbar` | Missing | [U16](tasks/U16.md) |
 | `AutocropSprite` | Partial | [E09](tasks/E09.md) |
 | `BackgroundFromLayer`, `DuplicateLayer`, `FlattenLayers`, `LayerFromBackground`, `MergeDownLayer`, `RemoveLayer`, `NewLayerSet` | Missing | [E07](tasks/E07.md) |
@@ -50,12 +51,12 @@ The command set comes from the `FOR_EACH_COMMAND` entries. Each has a matching `
 | `KeyboardShortcuts` | Partial | [U08](tasks/U08.md) |
 | `LayerVisibility` | Present | [U04](tasks/U04.md) |
 | `NewLayer` | Partial | [E07](tasks/E07.md), [U04](tasks/U04.md), image and group creation are wired; legacy shortcut and named creation dialog remain open |
-| `LoadPalette`, `SavePalette` | Missing | [A03](tasks/A03.md), [E11](tasks/E11.md) |
+| `LoadPalette`, `SavePalette` | Partial | [A03](tasks/A03.md), [U05](tasks/U05.md), file workflows are wired; default-palette and preset variants remain open |
 | `MoveMask` | Missing | [E06](tasks/E06.md) |
 | `NewFile` | Partial | [U06](tasks/U06.md) |
 | `OpenFile` | Present | [F05](tasks/F05.md), [U09](tasks/U09.md) |
 | `Options` | Missing | [U08](tasks/U08.md) |
-| `PaletteEditor` | Missing | [E11](tasks/E11.md), [U05](tasks/U05.md) |
+| `PaletteEditor` | Partial | [E11](tasks/E11.md), [U05](tasks/U05.md), draft editing with Apply/Cancel is wired; relative and per-channel edits across multiple picks remain open |
 | `PasteText` | Missing | [E14](tasks/E14.md) |
 | `PixelPerfectMode` | Missing | [E01](tasks/E01.md), [U02](tasks/U02.md) |
 | `PlayAnimation` | Partial | [U03](tasks/U03.md) |
@@ -65,7 +66,8 @@ The command set comes from the `FOR_EACH_COMMAND` entries. Each has a matching `
 | `SaveFile`, `SaveFileAs` | Partial | [F05](tasks/F05.md), [U09](tasks/U09.md) |
 | `Scroll`, `Zoom` | Partial | [U07](tasks/U07.md) |
 | `SelectTile`, `SelectionAsGrid` | Missing | [E05](tasks/E05.md), [U07](tasks/U07.md) |
-| `SetColorSelector`, `SetPaletteEntrySize` | Missing | [U05](tasks/U05.md) |
+| `SetColorSelector` | Partial | [U05](tasks/U05.md), spectrum, RGB wheel, RGB, HSV, gray and alpha controls are wired; RYB and harmony wheels remain open |
+| `SetPaletteEntrySize` | Missing | [U05](tasks/U05.md) |
 | `SetInkType`, `SetSameInk` | Missing | [E02](tasks/E02.md), [U02](tasks/U02.md) |
 | `Share` | Missing | [U15](tasks/U15.md), [U10](tasks/U10.md), [U11](tasks/U11.md) |
 | `ShowBrushPreview`, `ShowSelectionEdges` | Partial | [U16](tasks/U16.md) |
