@@ -12,6 +12,7 @@ pub mod ink;
 pub mod mask;
 mod model;
 pub mod quantize;
+mod range;
 mod render;
 pub mod resize;
 pub mod rotate;
@@ -25,6 +26,7 @@ pub use model::{
     BlendMode, Cel, CelData, Frame, Layer, LayerFlag, LayerFlags, LayerId, PaletteEntry, Tag,
     TagDirection,
 };
+pub use range::{CelRange, CelRef, CelTarget, GroupExpansion, LayerState, LinkedCels, RangeKind};
 pub use render::{PreviewPass, PreviewScope, RenderPreviews};
 
 use std::collections::BTreeMap;
