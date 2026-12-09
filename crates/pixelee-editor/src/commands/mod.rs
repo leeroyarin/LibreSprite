@@ -6,6 +6,7 @@ pub mod color_mode;
 pub mod frame;
 pub mod layer;
 pub mod palette;
+pub mod range;
 pub mod select;
 pub mod sprite;
 pub mod text;
