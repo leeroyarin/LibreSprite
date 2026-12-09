@@ -37,6 +37,41 @@ pub fn move_snap(selection_snap: bool, document_snap: bool, grid: Rect) -> Optio
     (selection_snap && document_snap && grid.w > 0 && grid.h > 0).then_some(grid)
 }
 
+/// Why a Move over `range` cannot start, or `None` when some target can move.
+pub(crate) fn range_movement_error(
+    sprite: &Sprite,
+    range: &CelRange,
+    active: Option<LayerId>,
+    frame: u16,
+) -> Option<String> {
+    range
+        .primary(sprite, active, frame, CelTarget::Move)
+        .is_none()
+        .then(|| move_tip(sprite, active))
+}
+
+/// The tip for a range with nothing to move, in LibreSprite's order for the
+/// active layer, which is checked through its groups.
+fn move_tip(sprite: &Sprite, active: Option<LayerId>) -> String {
+    let states = sprite.layer_states();
+    let Some(state) = states
+        .iter()
+        .find(|state| Some(state.layer.id()) == active && !state.layer.is_group())
+    else {
+        return "Nothing to move".into();
+    };
+    let layer = state.layer;
+    if layer.background() {
+        "The background layer cannot be moved".into()
+    } else if !state.visible {
+        format!("Layer '{}' is hidden", layer.name())
+    } else if !state.editable || layer.flags().contains(LayerFlag::LockMovement) {
+        format!("Layer '{}' is locked", layer.name())
+    } else {
+        "Nothing to move".into()
+    }
+}
+
 /// The quarter or half turn for `degrees`, or `None` for whole turns. Other
 /// angles cannot turn normal cels or the sprite and fail with aseprite2's
 /// message, before anything changes.
@@ -73,7 +108,7 @@ impl Session {
         let start = self.gesture_start();
         let primary = range
             .primary(start, active, frame, CelTarget::Move)
-            .ok_or(Error::Invalid("Nothing to move"))?;
+            .ok_or_else(|| Error::Unsupported(move_tip(start, active)))?;
         let (mut dx, mut dy) = (dx, dy);
         if let Some(grid) = snap {
             let cel = start

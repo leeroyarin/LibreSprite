@@ -11,7 +11,7 @@ use crate::tools::Symmetry;
 use crate::{Button, Command, Edit, Modifiers, Point, Position, Session, Tool, ToolContext};
 use pixelee_codecs::{Project, Result};
 use pixelee_core::ink::wrap;
-use pixelee_core::{Image, Layer, LayerId, Mask, Rect, Rgba, Sprite, TiledMode};
+use pixelee_core::{CelRange, Image, Layer, LayerId, Mask, Rect, Rgba, Sprite, TiledMode};
 use std::ops::RangeInclusive;
 
 /// The editing state of one open document: its session, the current frame and
@@ -33,15 +33,22 @@ pub struct Document {
     view: Option<Rect>,
     rotation: RotationAlgorithm,
     opaque: Option<bool>,
+    range: Option<CelRange>,
+    move_snap: Option<Rect>,
     gesture: Option<Gesture>,
 }
 
 enum Gesture {
     /// `held` names the tool whose gesture stays open between clicks.
+    /// `moving` marks a Move drag, which is cancelled rather than recorded
+    /// if it ends any way other than a release.
     Tool {
         last: Position,
         held: Option<&'static str>,
+        moving: bool,
     },
+    /// A cancelled Move drag; pointer input is ignored until the release.
+    Cancelled,
     Control,
     /// Selected pixels float above their layer until they are dropped.
     Pixels(Box<MovingPixels>),
@@ -70,6 +77,8 @@ impl Document {
             view: None,
             rotation: RotationAlgorithm::default(),
             opaque: None,
+            range: None,
+            move_snap: None,
             gesture: None,
         }
     }
@@ -105,12 +114,20 @@ impl Document {
         self.sprite().selection().active()
     }
 
+    /// Ignored during a Move drag, like the other site changes.
     pub fn set_frame(&mut self, frame: u16) {
+        if self.moving_cels() {
+            return;
+        }
         self.finish();
         self.frame = frame.min(last_index(self.sprite().frames().len()));
     }
 
+    /// Ignored during a Move drag.
     pub fn set_layer(&mut self, layer: LayerId) {
+        if self.moving_cels() {
+            return;
+        }
         self.finish();
         self.layer = self
             .sprite()
@@ -273,6 +290,7 @@ impl Document {
         self.gesture = Some(Gesture::Tool {
             last: at,
             held: None,
+            moving: false,
         });
         let mut context = self.context(color, rendered);
         context.continues = continues;
@@ -296,6 +314,9 @@ impl Document {
         if matches!(&self.gesture, Some(Gesture::Pixels(moving)) if moving.dragging()) {
             return self.drag_pixels((i32::from(at.0), i32::from(at.1)));
         }
+        if matches!(self.gesture, Some(Gesture::Cancelled)) {
+            return Ok(Feedback::default());
+        }
         if !matches!(self.gesture, Some(Gesture::Tool { .. })) {
             return self.press_with_render(tool, at, color, rendered);
         }
@@ -315,6 +336,7 @@ impl Document {
             Some(Gesture::Tool {
                 last,
                 held: Some(id),
+                ..
             }) if *id == tool.id() => *last = at,
             _ => return Ok(Feedback::default()),
         }
@@ -327,7 +349,14 @@ impl Document {
         if matches!(self.gesture, Some(Gesture::Pixels(_))) {
             return self.release_pixels();
         }
-        let Some(Gesture::Tool { last, held: None }) = self.gesture else {
+        if matches!(self.gesture, Some(Gesture::Cancelled)) {
+            self.gesture = None;
+            return Ok(Feedback::default());
+        }
+        let Some(Gesture::Tool {
+            last, held: None, ..
+        }) = self.gesture
+        else {
             return Ok(Feedback::default());
         };
         let commands = tool.release(&self.context(color, None), last);
@@ -336,11 +365,47 @@ impl Document {
             self.gesture = Some(Gesture::Tool {
                 last,
                 held: Some(tool.id()),
+                moving: false,
             });
         } else {
-            self.finish();
+            self.commit();
         }
         result
+    }
+
+    /// Whether a Move drag is in progress. Frame and layer changes are
+    /// ignored meanwhile, and the frontend should not run other commands or
+    /// cycle tools; zoom and scroll stay free.
+    pub fn moving_cels(&self) -> bool {
+        matches!(self.gesture, Some(Gesture::Tool { moving: true, .. }))
+    }
+
+    /// Cancels a Move drag, like Esc: the cels and the selection go back to
+    /// where they were at the press, nothing is recorded, and pointer input
+    /// is ignored until the release. Returns the area to redraw.
+    pub fn cancel(&mut self) -> Option<Edit> {
+        if !self.moving_cels() {
+            return None;
+        }
+        self.gesture = Some(Gesture::Cancelled);
+        self.session.cancel_gesture()
+    }
+
+    /// The routed Timeline range (see `CelRange::routed`) that multi-cel
+    /// tools work on. Ignored during a Move drag.
+    pub fn set_range(&mut self, range: Option<CelRange>) {
+        if !self.moving_cels() {
+            self.range = range.filter(|range| !range.is_empty());
+        }
+    }
+
+    pub fn range(&self) -> Option<&CelRange> {
+        self.range.as_ref()
+    }
+
+    /// The grid a range move snaps to on release; see `move_snap`.
+    pub fn set_move_snap(&mut self, grid: Option<Rect>) {
+        self.move_snap = grid;
     }
 
     pub fn in_tool_gesture(&self) -> bool {
@@ -363,13 +428,23 @@ impl Document {
         }
     }
 
-    /// Records any open gesture as one undo step.
+    /// Records any open gesture as one undo step. A Move drag that has not
+    /// been released is cancelled instead.
     pub fn finish(&mut self) {
+        self.cancel();
+        self.commit();
+    }
+
+    fn commit(&mut self) {
         self.gesture = None;
         self.session.end_gesture();
     }
 
+    /// During a Move drag this cancels the drag and leaves history alone.
     pub fn undo(&mut self) -> Option<Edit> {
+        if self.moving_cels() {
+            return self.cancel();
+        }
         self.finish();
         let edit = self.session.undo();
         if edit.is_some() {
@@ -378,7 +453,11 @@ impl Document {
         edit
     }
 
+    /// During a Move drag this cancels the drag and leaves history alone.
     pub fn redo(&mut self) -> Option<Edit> {
+        if self.moving_cels() {
+            return self.cancel();
+        }
         self.finish();
         let edit = self.session.redo();
         if edit.is_some() {
@@ -876,6 +955,7 @@ impl Document {
             symmetry: self.symmetry,
             tiled: self.tiled,
             continues: false,
+            range: self.range.as_ref(),
         }
     }
 
@@ -913,11 +993,23 @@ impl Document {
                     feedback.edits.extend(edit);
                 }
                 Command::Pick(color) => feedback.picked = Some(color),
-                Command::MoveCel { dx, dy } => {
-                    let layer = self
-                        .layer
-                        .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
-                    let edit = self.session.move_cel(self.frame, layer, dx, dy)?;
+                Command::MoveCel { dx, dy, snap } => {
+                    let edit = match &self.range {
+                        Some(range) => {
+                            let snap = self.move_snap.filter(|_| snap);
+                            self.session
+                                .move_range(range, self.layer, self.frame, dx, dy, snap)?
+                        }
+                        None => {
+                            let layer = self
+                                .layer
+                                .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
+                            self.session.move_cel(self.frame, layer, dx, dy)?
+                        }
+                    };
+                    if let Some(Gesture::Tool { moving, .. }) = &mut self.gesture {
+                        *moving = true;
+                    }
                     feedback.edits.extend(edit);
                 }
             }

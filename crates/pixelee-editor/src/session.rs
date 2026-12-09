@@ -173,6 +173,16 @@ impl Session {
         }
     }
 
+    /// Puts the document back as it was when the open gesture began and
+    /// records nothing. Returns the area to redraw if the gesture changed it.
+    pub fn cancel_gesture(&mut self) -> Option<Edit> {
+        let gesture = self.gesture.take()?;
+        let region = gesture.region?;
+        self.history.sprite = gesture.before;
+        self.state_revision = gesture.state_revision;
+        Some(self.advance(region))
+    }
+
     pub fn undo(&mut self) -> Option<Edit> {
         self.end_gesture();
         let step = *self.history.undo()?;

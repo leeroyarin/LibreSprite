@@ -3,7 +3,7 @@
 use crate::tools::{InkOptions, Symmetry};
 use crate::{Point, Position};
 use pixelee_core::{
-    Brush, FreehandAlgorithm, Image, InkPaint, LayerId, Mask, Rgba, Sprite, TiledMode,
+    Brush, CelRange, FreehandAlgorithm, Image, InkPaint, LayerId, Mask, Rgba, Sprite, TiledMode,
 };
 
 /// The toolbox section a tool belongs to.
@@ -55,6 +55,9 @@ pub struct ToolContext<'a> {
     pub tiled: TiledMode,
     /// Whether this press continues a gesture held open between clicks.
     pub continues: bool,
+    /// The routed Timeline range, which multi-cel tools work on instead of
+    /// the current cel.
+    pub range: Option<&'a CelRange>,
 }
 
 /// The pointer button of a gesture. The secondary button swaps the
@@ -121,8 +124,9 @@ pub enum Command {
     Pick(Rgba),
     /// Moves the current cel, the cels linked to it, and the shown
     /// selection by (`dx`, `dy`) from where they were when the gesture
-    /// began.
-    MoveCel { dx: i32, dy: i32 },
+    /// began. With a range, its movable cels move instead, and `snap` puts
+    /// them on the document's move grid.
+    MoveCel { dx: i32, dy: i32, snap: bool },
 }
 
 /// A pointer tool. Press, drag, and release produce commands, and the
