@@ -6,13 +6,21 @@
 use std::convert::Infallible;
 
 use pixelee_codecs::{Error, Result};
+use pixelee_core::rotate::{Flip, Turn, shift_image_with_mask};
 use pixelee_core::{
     CelRange, CelRef, CelTarget, GroupExpansion, Ink, InkPaint, LayerFlag, LayerId, Mask, Rect,
     Rgba, Selection, Sprite, TiledMode,
 };
 
+use crate::commands::clipboard::clear_value;
+use crate::commands::transform::{
+    area_region, background_value, flip_mask, flip_pixels, intersect, linked_frames, position,
+    turned_cels, turned_mask,
+};
 use crate::session::{cel_bounds, clip, paint_region, union};
 use crate::{Edit, Region, Session};
+
+const LOCKED: &str = "All selected layers are locked";
 
 /// The result of [`Session::cut_range`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +35,24 @@ pub struct RangeCut {
 /// document snap flags are on and the grid has a size.
 pub fn move_snap(selection_snap: bool, document_snap: bool, grid: Rect) -> Option<Rect> {
     (selection_snap && document_snap && grid.w > 0 && grid.h > 0).then_some(grid)
+}
+
+/// The quarter or half turn for `degrees`, or `None` for whole turns. Other
+/// angles cannot turn normal cels or the sprite and fail with aseprite2's
+/// message, before anything changes.
+pub fn turn_for(degrees: f64) -> Result<Option<Turn>> {
+    let quarters = degrees / 90.0;
+    if !quarters.is_finite() || quarters.fract() != 0.0 {
+        return Err(Error::Unsupported(format!(
+            "Invalid angle {degrees} specified to rotate the image"
+        )));
+    }
+    Ok(match (quarters as i64).rem_euclid(4) {
+        0 => None,
+        1 => Some(Turn::Clockwise),
+        2 => Some(Turn::Half),
+        _ => Some(Turn::Counterclockwise),
+    })
 }
 
 impl Session {
@@ -60,7 +86,7 @@ impl Session {
         }
         let mut moves = Vec::new();
         for target in range.cels_for(start, CelTarget::Move) {
-            for linked in linked_frames(start, target) {
+            for linked in linked_frames(start, target.frame, target.layer) {
                 let mut cel = start
                     .cel(linked, target.layer)
                     .expect("linked frames have cels")
@@ -189,6 +215,119 @@ impl Session {
         self.paint_range(range, color, true)
     }
 
+    /// Moves the selected pixels of each pixel-editable range cel by
+    /// (`dx`, `dy`) inside the selection bounds, wrapping around them, like
+    /// MoveMask with wrap. Pixels that linked frames share move once. Does
+    /// nothing without a shown selection or with a zero offset.
+    pub fn shift_range(&mut self, range: &CelRange, dx: i32, dy: i32) -> Result<Option<Edit>> {
+        let sprite = self.sprite();
+        let Some(mask) = sprite.selection().active() else {
+            return Ok(None);
+        };
+        if (dx, dy) == (0, 0) {
+            return Ok(None);
+        }
+        let bounds = mask.bounds().expect("a shown mask has pixels");
+        let fill = clear_value(sprite)[0];
+        let mut shifts = Vec::new();
+        for CelRef { layer, frame } in range.cels_for(sprite, CelTarget::Pixels) {
+            let cel = cel_bounds(sprite, frame, layer).expect("range targets have cels");
+            let mut local = mask.clone();
+            local.offset(-cel.x, -cel.y);
+            let linked = linked_frames(sprite, frame, layer).len() > 1;
+            shifts.push((layer, frame, local, intersect(bounds, cel), linked));
+        }
+        self.apply(|sprite| {
+            let mut region = None;
+            for (layer, frame, local, area, linked) in shifts {
+                let before = sprite.image(frame, layer).cloned();
+                sprite.edit_image::<Error>(frame, layer, |image| {
+                    Ok(shift_image_with_mask(image, &local, dx, dy, fill)?)
+                })?;
+                if sprite.image(frame, layer) != before.as_ref() {
+                    region = Some(merge(region, area_region(sprite, frame, area, linked)));
+                }
+            }
+            Ok(region)
+        })
+    }
+
+    /// Mirrors each pixel-editable range cel once: its selected pixels with
+    /// a shown selection, or the whole cel on the canvas without one, like
+    /// LibreSprite's flip over a range. Exposed pixels of background layers
+    /// take `background`. The selection is mirrored inside its bounds once.
+    pub fn flip_range(
+        &mut self,
+        range: &CelRange,
+        flip: Flip,
+        background: Rgba,
+    ) -> Result<Option<Edit>> {
+        let sprite = self.sprite();
+        let targets = range.cels_for(sprite, CelTarget::Pixels);
+        if targets.is_empty() {
+            return Err(Error::Invalid(LOCKED));
+        }
+        let mask = sprite.selection().active().cloned();
+        let mut flips = Vec::new();
+        for CelRef { layer, frame } in targets {
+            let fill = background_value(sprite, frame, layer, background)?;
+            let linked = linked_frames(sprite, frame, layer).len() > 1;
+            flips.push((layer, frame, fill, linked));
+        }
+        self.apply(|sprite| {
+            let mut region = None;
+            for (layer, frame, fill, linked) in flips {
+                let area = flip_pixels(sprite, frame, layer, flip, mask.as_ref(), &fill)?;
+                if area.is_some() {
+                    region = Some(merge(region, area_region(sprite, frame, area, linked)));
+                }
+            }
+            let selection = sprite.selection().clone();
+            if !selection.mask.is_empty() {
+                let mask = flip_mask(&selection.mask, flip);
+                if mask != selection.mask {
+                    sprite.set_selection(Selection { mask, ..selection });
+                    region = Some(merge(region, Region::Metadata));
+                }
+            }
+            Ok(region)
+        })
+    }
+
+    /// Turns each pixel-editable range cel once on the canvas by `degrees`,
+    /// and the shown selection with them, like LibreSprite's rotate over a
+    /// range. See [`turn_for`] for the angles.
+    pub fn rotate_range(&mut self, range: &CelRange, degrees: f64) -> Result<Option<Edit>> {
+        let turn = turn_for(degrees)?;
+        let sprite = self.sprite();
+        let targets = range.cels_for(sprite, CelTarget::Pixels);
+        if targets.is_empty() {
+            return Err(Error::Invalid(LOCKED));
+        }
+        let Some(turn) = turn else {
+            return Ok(None);
+        };
+        let mut cels = Vec::new();
+        for CelRef { layer, frame } in targets {
+            for (linked, cel) in turned_cels(sprite, frame, layer, turn)? {
+                cels.push((layer, linked, cel));
+            }
+        }
+        self.apply(|sprite| {
+            for (layer, frame, cel) in cels {
+                sprite.set_cel(frame, layer, cel)?;
+            }
+            if let Some(mask) = sprite.selection().active() {
+                let mask = turned_mask(sprite, mask, turn);
+                sprite.set_selection(Selection {
+                    mask,
+                    visible: true,
+                });
+            }
+            Ok(Some(Region::Document))
+        })
+    }
+
     fn paint_range(&mut self, range: &CelRange, color: Rgba, edge: bool) -> Result<Option<Edit>> {
         let sprite = self.sprite();
         let Some(mask) = sprite.selection().active() else {
@@ -196,7 +335,7 @@ impl Session {
         };
         let targets = range.cels_for(sprite, CelTarget::Pixels);
         if targets.is_empty() {
-            return Err(Error::Invalid("All selected layers are locked"));
+            return Err(Error::Invalid(LOCKED));
         }
         let points = mask_points(sprite, mask, edge);
         let ink = InkPaint {
@@ -239,24 +378,6 @@ fn mask_points(sprite: &Sprite, mask: &Mask, edge: bool) -> Vec<(u16, u16)> {
         .filter_map(|(x, y)| Some((u16::try_from(x).ok()?, u16::try_from(y).ok()?)))
         .filter(|&(x, y)| x < sprite.width && y < sprite.height)
         .collect()
-}
-
-/// The frames whose cel on the target's layer shows the target's pixels.
-fn linked_frames(sprite: &Sprite, target: CelRef) -> Vec<u16> {
-    let Some(image) = sprite.image(target.frame, target.layer) else {
-        return Vec::new();
-    };
-    (0..sprite.frames().len() as u16)
-        .filter(|&other| {
-            sprite
-                .image(other, target.layer)
-                .is_some_and(|other| std::ptr::eq(other, image))
-        })
-        .collect()
-}
-
-fn position(value: i32) -> Result<i16> {
-    i16::try_from(value).map_err(|_| Error::Invalid("the cel position is out of range"))
 }
 
 /// The grid vertex closest to `point`, like LibreSprite's `snap_to_grid`

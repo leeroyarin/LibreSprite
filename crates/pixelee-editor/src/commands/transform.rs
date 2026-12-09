@@ -14,7 +14,7 @@ use pixelee_core::rotate::{
     rotsprite_bitmap, rotsprite_image, shift_image_with_mask, turn_bitmap, turn_image,
 };
 use pixelee_core::{
-    CelData, Depth, Image, Layer, LayerFlag, LayerId, Mask, Rect, Rgba, Selection, Sprite,
+    Cel, CelData, Depth, Image, Layer, LayerFlag, LayerId, Mask, Rect, Rgba, Selection, Sprite,
 };
 
 pub use pixelee_core::rotate::{Flip, Turn};
@@ -690,7 +690,7 @@ fn local(corners: &[(f64, f64); 4], bounds: Rect) -> [(i32, i32); 4] {
 }
 
 /// The frames whose cel on `layer` shows the same pixels as `frame`.
-fn linked_frames(sprite: &Sprite, frame: u16, layer: LayerId) -> Vec<u16> {
+pub(crate) fn linked_frames(sprite: &Sprite, frame: u16, layer: LayerId) -> Vec<u16> {
     let Some(image) = sprite.image(frame, layer) else {
         return Vec::new();
     };
@@ -703,7 +703,7 @@ fn linked_frames(sprite: &Sprite, frame: u16, layer: LayerId) -> Vec<u16> {
         .collect()
 }
 
-fn area_region(sprite: &Sprite, frame: u16, area: Option<Rect>, linked: bool) -> Region {
+pub(crate) fn area_region(sprite: &Sprite, frame: u16, area: Option<Rect>, linked: bool) -> Region {
     match area.and_then(|area| clip(area, sprite)) {
         None => Region::Metadata,
         Some(area) if linked => Region::AllFrames { area },
@@ -758,7 +758,7 @@ fn contains_rect(outer: Rect, inner: Rect) -> bool {
         && inner.y + i32::from(inner.h) <= outer.y + i32::from(outer.h)
 }
 
-fn intersect(first: Rect, second: Rect) -> Option<Rect> {
+pub(crate) fn intersect(first: Rect, second: Rect) -> Option<Rect> {
     let left = first.x.max(second.x);
     let top = first.y.max(second.y);
     let right = (first.x + i32::from(first.w)).min(second.x + i32::from(second.w));
@@ -779,12 +779,12 @@ fn offset_rect(rect: Rect, dx: i32, dy: i32) -> Rect {
     }
 }
 
-fn position(value: i32) -> Result<i16> {
+pub(crate) fn position(value: i32) -> Result<i16> {
     i16::try_from(value).map_err(|_| Error::Invalid("the cel position is out of range"))
 }
 
 /// `mask` mirrored inside its bounds, like `cmd::FlipMask`.
-fn flip_mask(mask: &Mask, flip: Flip) -> Mask {
+pub(crate) fn flip_mask(mask: &Mask, flip: Flip) -> Mask {
     let Some((mut bitmap, bounds)) = Bitmap::from_mask(mask) else {
         return mask.clone();
     };
@@ -799,12 +799,169 @@ fn flip_mask(mask: &Mask, flip: Flip) -> Mask {
 
 /// A pixel of the sprite's format that cleared or exposed pixels of
 /// `layer` take, like `Document::bgColor(layer)`.
-fn background_value(sprite: &Sprite, frame: u16, layer: LayerId, color: Rgba) -> Result<Vec<u8>> {
+pub(crate) fn background_value(
+    sprite: &Sprite,
+    frame: u16,
+    layer: LayerId,
+    color: Rgba,
+) -> Result<Vec<u8>> {
     if !sprite.layer(layer).is_some_and(Layer::background) {
         return Ok(clear_value(sprite)[..sprite.depth.channels()].to_vec());
     }
     let [r, g, b, _] = color;
     Ok(sprite.native_color(frame, [r, g, b, 255])?)
+}
+
+/// Mirrors the pixels of a cel under `mask`, or the whole cel on the canvas
+/// without a mask, like LibreSprite's flip command for each cel. Exposed
+/// pixels under a mask take `fill`. Returns the canvas area that changed;
+/// the selection is left alone.
+pub(crate) fn flip_pixels(
+    sprite: &mut Sprite,
+    frame: u16,
+    layer: LayerId,
+    flip: Flip,
+    mask: Option<&Mask>,
+    fill: &[u8],
+) -> Result<Option<Rect>> {
+    let on_background = sprite.layer(layer).is_some_and(Layer::background);
+    let clear = clear_value(sprite)[0];
+    let linked = linked_frames(sprite, frame, layer);
+    let mut area = None;
+    let cel = cel_bounds(sprite, frame, layer);
+    match (mask, cel) {
+        (Some(mask), Some(cel)) => {
+            let bounds = mask.bounds().expect("a shown mask has pixels");
+            let rectangular = *mask == Mask::from_rect(bounds);
+            if contains_rect(cel, bounds) {
+                let mut local = mask.clone();
+                local.offset(-cel.x, -cel.y);
+                let local_bounds = offset_rect(bounds, -cel.x, -cel.y);
+                sprite.edit_image::<Error>(frame, layer, |image| {
+                    if rectangular {
+                        flip_image(image, local_bounds, flip);
+                    } else {
+                        flip_image_with_mask(image, &local, flip, fill);
+                    }
+                    Ok(())
+                })?;
+                if !on_background {
+                    trim_cel(sprite, frame, layer)?;
+                }
+                area = Some(bounds);
+            } else if let Some(flip_bounds) = clip(bounds, sprite) {
+                // Like ExpandCelCanvas: flip on a canvas that holds
+                // the cel and the sprite.
+                let expanded = union(cel, canvas(sprite));
+                let image = sprite.image(frame, layer).expect("the cel has pixels");
+                let mut pixels = image.crop(offset_rect(expanded, -cel.x, -cel.y), clear)?;
+                if rectangular {
+                    let local = offset_rect(flip_bounds, -expanded.x, -expanded.y);
+                    flip_image(&mut pixels, local, flip);
+                } else {
+                    let mut local = mask.clone();
+                    local.offset(-expanded.x, -expanded.y);
+                    flip_image_with_mask(&mut pixels, &local, flip, fill);
+                }
+                let mut new = sprite.cel(frame, layer).expect("the cel exists").clone();
+                if on_background {
+                    pixels = pixels.crop(offset_rect(cel, -expanded.x, -expanded.y), clear)?;
+                } else {
+                    new.x = position(expanded.x)?;
+                    new.y = position(expanded.y)?;
+                }
+                new.data = CelData::Pixels(pixels);
+                sprite.set_cel(frame, layer, new)?;
+                if !on_background {
+                    trim_cel(sprite, frame, layer)?;
+                }
+                area = Some(flip_bounds);
+            }
+        }
+        (None, Some(_)) => {
+            let (width, height) = (i32::from(sprite.width), i32::from(sprite.height));
+            for &linked in &linked {
+                let old = cel_bounds(sprite, linked, layer).expect("linked frames have cels");
+                let mut cel = sprite
+                    .cel(linked, layer)
+                    .expect("linked frames have cels")
+                    .clone();
+                if flip == Flip::Horizontal {
+                    cel.x = position(width - i32::from(old.w) - old.x)?;
+                } else {
+                    cel.y = position(height - i32::from(old.h) - old.y)?;
+                }
+                sprite.set_cel(linked, layer, cel)?;
+                let new = cel_bounds(sprite, linked, layer).expect("the cel was set");
+                let moved = union(old, new);
+                area = Some(area.map_or(moved, |area| union(area, moved)));
+            }
+            sprite.edit_image::<Error>(frame, layer, |image| {
+                let full = Rect {
+                    x: 0,
+                    y: 0,
+                    w: image.width(),
+                    h: image.height(),
+                };
+                flip_image(image, full, flip);
+                Ok(())
+            })?;
+        }
+        _ => {}
+    }
+    Ok(area)
+}
+
+/// The cel of `layer` in `frame` and in every frame linked to it, turned
+/// on the canvas like LibreSprite's `RotateJob`. Empty without a cel.
+pub(crate) fn turned_cels(
+    sprite: &Sprite,
+    frame: u16,
+    layer: LayerId,
+    turn: Turn,
+) -> Result<Vec<(u16, Cel)>> {
+    let Some(image) = sprite.image(frame, layer) else {
+        return Ok(Vec::new());
+    };
+    let turned = turn_image(image, turn)?;
+    let mut cels = Vec::new();
+    for linked in linked_frames(sprite, frame, layer) {
+        let old = cel_bounds(sprite, linked, layer).expect("linked frames have cels");
+        let mut cel = sprite
+            .cel(linked, layer)
+            .expect("linked frames have cels")
+            .clone();
+        let (x, y) = turn_origin(sprite, old, turn);
+        cel.x = position(x)?;
+        cel.y = position(y)?;
+        if let CelData::Pixels(_) = cel.data {
+            cel.data = CelData::Pixels(turned.clone());
+        }
+        cels.push((linked, cel));
+    }
+    Ok(cels)
+}
+
+/// `mask` turned on the canvas like the cels.
+pub(crate) fn turned_mask(sprite: &Sprite, mask: &Mask, turn: Turn) -> Mask {
+    let Some((bitmap, bounds)) = Bitmap::from_mask(mask) else {
+        return mask.clone();
+    };
+    let (x, y) = turn_origin(sprite, bounds, turn);
+    turn_bitmap(&bitmap, turn).to_mask(x, y)
+}
+
+/// Where the top left of `rect` goes when the canvas turns.
+fn turn_origin(sprite: &Sprite, rect: Rect, turn: Turn) -> (i32, i32) {
+    let (width, height) = (i32::from(sprite.width), i32::from(sprite.height));
+    match turn {
+        Turn::Half => (
+            width - rect.x - i32::from(rect.w),
+            height - rect.y - i32::from(rect.h),
+        ),
+        Turn::Clockwise => (height - rect.y - i32::from(rect.h), rect.x),
+        Turn::Counterclockwise => (rect.y, width - rect.x - i32::from(rect.w)),
+    }
 }
 
 impl Session {
@@ -877,96 +1034,12 @@ impl Session {
         background: Rgba,
     ) -> Result<Option<Edit>> {
         let sprite = self.sprite();
-        let on_background = editable_layer(sprite, layer)?.background();
+        editable_layer(sprite, layer)?;
         let fill = background_value(sprite, frame, layer, background)?;
-        let clear = clear_value(sprite)[0];
         let linked = linked_frames(sprite, frame, layer);
         self.apply(|sprite| {
-            let mut area = None;
-            let cel = cel_bounds(sprite, frame, layer);
-            match (sprite.selection().active().cloned(), cel) {
-                (Some(mask), Some(cel)) => {
-                    let bounds = mask.bounds().expect("a shown mask has pixels");
-                    let rectangular = mask == Mask::from_rect(bounds);
-                    if contains_rect(cel, bounds) {
-                        let mut local = mask.clone();
-                        local.offset(-cel.x, -cel.y);
-                        let local_bounds = offset_rect(bounds, -cel.x, -cel.y);
-                        sprite.edit_image::<Error>(frame, layer, |image| {
-                            if rectangular {
-                                flip_image(image, local_bounds, flip);
-                            } else {
-                                flip_image_with_mask(image, &local, flip, &fill);
-                            }
-                            Ok(())
-                        })?;
-                        if !on_background {
-                            trim_cel(sprite, frame, layer)?;
-                        }
-                        area = Some(bounds);
-                    } else if let Some(flip_bounds) = clip(bounds, sprite) {
-                        // Like ExpandCelCanvas: flip on a canvas that holds
-                        // the cel and the sprite.
-                        let expanded = union(cel, canvas(sprite));
-                        let image = sprite.image(frame, layer).expect("the cel has pixels");
-                        let mut pixels =
-                            image.crop(offset_rect(expanded, -cel.x, -cel.y), clear)?;
-                        if rectangular {
-                            let local = offset_rect(flip_bounds, -expanded.x, -expanded.y);
-                            flip_image(&mut pixels, local, flip);
-                        } else {
-                            let mut local = mask.clone();
-                            local.offset(-expanded.x, -expanded.y);
-                            flip_image_with_mask(&mut pixels, &local, flip, &fill);
-                        }
-                        let mut new = sprite.cel(frame, layer).expect("the cel exists").clone();
-                        if on_background {
-                            pixels =
-                                pixels.crop(offset_rect(cel, -expanded.x, -expanded.y), clear)?;
-                        } else {
-                            new.x = position(expanded.x)?;
-                            new.y = position(expanded.y)?;
-                        }
-                        new.data = CelData::Pixels(pixels);
-                        sprite.set_cel(frame, layer, new)?;
-                        if !on_background {
-                            trim_cel(sprite, frame, layer)?;
-                        }
-                        area = Some(flip_bounds);
-                    }
-                }
-                (None, Some(_)) => {
-                    let (width, height) = (i32::from(sprite.width), i32::from(sprite.height));
-                    for &linked in &linked {
-                        let old =
-                            cel_bounds(sprite, linked, layer).expect("linked frames have cels");
-                        let mut cel = sprite
-                            .cel(linked, layer)
-                            .expect("linked frames have cels")
-                            .clone();
-                        if flip == Flip::Horizontal {
-                            cel.x = position(width - i32::from(old.w) - old.x)?;
-                        } else {
-                            cel.y = position(height - i32::from(old.h) - old.y)?;
-                        }
-                        sprite.set_cel(linked, layer, cel)?;
-                        let new = cel_bounds(sprite, linked, layer).expect("the cel was set");
-                        let moved = union(old, new);
-                        area = Some(area.map_or(moved, |area| union(area, moved)));
-                    }
-                    sprite.edit_image::<Error>(frame, layer, |image| {
-                        let full = Rect {
-                            x: 0,
-                            y: 0,
-                            w: image.width(),
-                            h: image.height(),
-                        };
-                        flip_image(image, full, flip);
-                        Ok(())
-                    })?;
-                }
-                _ => {}
-            }
+            let mask = sprite.selection().active().cloned();
+            let area = flip_pixels(sprite, frame, layer, flip, mask.as_ref(), &fill)?;
             let selection = sprite.selection().clone();
             if !selection.mask.is_empty() {
                 sprite.set_selection(Selection {
@@ -984,43 +1057,18 @@ impl Session {
     pub fn turn_cel(&mut self, frame: u16, layer: LayerId, turn: Turn) -> Result<Option<Edit>> {
         let sprite = self.sprite();
         editable_layer(sprite, layer)?;
-        let Some(image) = sprite.image(frame, layer) else {
+        if sprite.image(frame, layer).is_none() {
             return Ok(None);
-        };
-        let turned = turn_image(image, turn)?;
-        let linked = linked_frames(sprite, frame, layer);
-        let (width, height) = (i32::from(sprite.width), i32::from(sprite.height));
-        let turn_rect = |rect: Rect| {
-            let (x, y) = match turn {
-                Turn::Half => (
-                    width - rect.x - i32::from(rect.w),
-                    height - rect.y - i32::from(rect.h),
-                ),
-                Turn::Clockwise => (height - rect.y - i32::from(rect.h), rect.x),
-                Turn::Counterclockwise => (rect.y, width - rect.x - i32::from(rect.w)),
-            };
-            (x, y)
-        };
+        }
+        let cels = turned_cels(sprite, frame, layer, turn)?;
         self.apply(|sprite| {
-            for &linked in &linked {
-                let old = cel_bounds(sprite, linked, layer).expect("linked frames have cels");
-                let mut cel = sprite
-                    .cel(linked, layer)
-                    .expect("linked frames have cels")
-                    .clone();
-                let (x, y) = turn_rect(old);
-                cel.x = position(x)?;
-                cel.y = position(y)?;
-                if let CelData::Pixels(_) = cel.data {
-                    cel.data = CelData::Pixels(turned.clone());
-                }
+            for (linked, cel) in cels {
                 sprite.set_cel(linked, layer, cel)?;
             }
-            if let Some(mask) = sprite.selection().active().cloned() {
-                let (bitmap, bounds) = Bitmap::from_mask(&mask).expect("a shown mask has pixels");
-                let (x, y) = turn_rect(bounds);
+            if let Some(mask) = sprite.selection().active() {
+                let mask = turned_mask(sprite, mask, turn);
                 sprite.set_selection(Selection {
-                    mask: turn_bitmap(&bitmap, turn).to_mask(x, y),
+                    mask,
                     visible: true,
                 });
             }
