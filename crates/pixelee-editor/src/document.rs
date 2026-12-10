@@ -821,22 +821,22 @@ impl Document {
     /// only, like LibreSprite's automatic opacity.
     pub fn set_pixels_opaque(&mut self, opaque: Option<bool>) -> Result<Option<Edit>> {
         self.opaque = opaque;
-        let background = self
-            .layer
-            .and_then(|layer| self.sprite().layer(layer))
-            .is_some_and(Layer::background);
-        self.change_pixels(|moving| moving.set_opaque(opaque.unwrap_or(background)))
+        self.change_pixels(|moving| moving.set_opaque(opaque))
             .unwrap_or(Ok(None))
     }
 
     /// Mirrors the selected pixels of the current cel, or the whole cel
-    /// without a shown selection, like LibreSprite's flip command.
-    /// Floating pixels are mirrored where they are.
+    /// without a shown selection, like LibreSprite's flip command. With a
+    /// range every pixel target is mirrored. Floating pixels are mirrored
+    /// where they are.
     pub fn flip_selection(&mut self, flip: Flip) -> Result<Option<Edit>> {
         if let Some(result) = self.change_pixels(|moving| moving.flip(flip)) {
             return result;
         }
         self.finish();
+        if let Some(range) = &self.range {
+            return self.session.flip_range(range, flip, self.background);
+        }
         let layer = self
             .layer
             .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
@@ -846,20 +846,27 @@ impl Document {
 
     /// Turns the selected pixels, which then float, or the whole current
     /// cel without a shown selection, like LibreSprite's rotate command.
+    /// With a range every pixel target turns.
     pub fn rotate_selection(&mut self, turn: Turn) -> Result<Option<Edit>> {
         let degrees = f64::from(turn.degrees());
         if let Some(result) = self.change_pixels(|moving| moving.rotate(degrees)) {
             return result;
         }
         self.finish();
-        let layer = self
-            .layer
-            .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
-        if self.sprite().cel(self.frame, layer).is_none() {
-            return Ok(None);
-        }
-        if self.mask().is_none() {
-            return self.session.turn_cel(self.frame, layer, turn);
+        if let Some(range) = &self.range {
+            if self.session.sprite().selection().active().is_none() {
+                return self.session.rotate_range(range, degrees);
+            }
+        } else {
+            let layer = self
+                .layer
+                .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
+            if self.sprite().cel(self.frame, layer).is_none() {
+                return Ok(None);
+            }
+            if self.mask().is_none() {
+                return self.session.turn_cel(self.frame, layer, turn);
+            }
         }
         let lifted = self.start_pixels()?;
         let turned = self
@@ -876,10 +883,17 @@ impl Document {
 
     /// Moves the selected pixels, which then float, like LibreSprite's
     /// move selection content command. With `wrap` they shift inside the
-    /// selection bounds instead and are dropped at once.
+    /// selection bounds instead and are dropped at once. With a range every
+    /// pixel target moves. A zero offset does nothing.
     pub fn move_selection_content(&mut self, dx: i32, dy: i32, wrap: bool) -> Result<Option<Edit>> {
+        if (dx, dy) == (0, 0) {
+            return Ok(None);
+        }
         if wrap {
             self.finish();
+            if let Some(range) = &self.range {
+                return self.session.shift_range(range, dx, dy);
+            }
             let layer = self
                 .layer
                 .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
@@ -898,16 +912,15 @@ impl Document {
         Ok(merge_edits(lifted, moved))
     }
 
-    /// Lifts the selected pixels of the current cel.
+    /// Lifts the selected pixels of the current cel, or of every pixel
+    /// target of the range.
     fn start_pixels(&mut self) -> Result<Option<Edit>> {
         self.finish();
-        let layer = self
-            .layer
-            .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
         let (moving, edit) = MovingPixels::start(
             &mut self.session,
             self.frame,
-            layer,
+            self.layer,
+            self.range.as_ref(),
             self.modifiers.copy_selection,
             self.background,
             self.opaque,
@@ -937,7 +950,7 @@ impl Document {
             && self.button == Button::Primary
             && !self.modifiers.add_selection
             && !self.modifiers.subtract_selection
-            && self.layer.is_some()
+            && (self.layer.is_some() || self.range.is_some())
             && self.mask().is_some_and(|mask| mask.contains(at.0, at.1))
     }
 

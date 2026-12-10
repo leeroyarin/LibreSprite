@@ -14,7 +14,8 @@ use pixelee_core::rotate::{
     rotsprite_bitmap, rotsprite_image, shift_image_with_mask, turn_bitmap, turn_image,
 };
 use pixelee_core::{
-    Cel, CelData, Depth, Image, Layer, LayerFlag, LayerId, Mask, Rect, Rgba, Selection, Sprite,
+    Cel, CelData, CelRange, CelTarget, Depth, Image, Layer, LayerFlag, LayerId, Mask, Rect, Rgba,
+    Selection, Sprite,
 };
 
 pub use pixelee_core::rotate::{Flip, Turn};
@@ -182,19 +183,20 @@ const KEY_ANGLES: [f64; 17] = [
 /// Selected pixels that float above their layer while they are moved,
 /// scaled, turned and flipped, like LibreSprite's `PixelsMovement`. The
 /// document keeps them drawn into the layer, so the open gesture always
-/// shows the result of dropping them.
+/// shows the result of dropping them. Over a Timeline range the selected
+/// pixels of every pixel target float together, as in aseprite2.
 #[derive(Clone)]
 pub(crate) struct MovingPixels {
-    frame: u16,
-    layer: LayerId,
-    original: Image,
+    /// The primary cel first, then the other range targets.
+    lifted: Vec<Lifted>,
     initial_mask: Bitmap,
     initial: Transformation,
     current: Transformation,
     catch: Position,
     handle: Option<Handle>,
     adjust_pivot: bool,
-    opaque: bool,
+    /// `None` makes the pixels opaque on background layers only.
+    opaque: Option<bool>,
     algorithm: RotationAlgorithm,
     /// The document without the moving pixels.
     base: Sprite,
@@ -202,59 +204,86 @@ pub(crate) struct MovingPixels {
     drawn: Option<Rect>,
 }
 
+/// One cel whose selected pixels float.
+#[derive(Clone)]
+struct Lifted {
+    frame: u16,
+    layer: LayerId,
+    original: Image,
+    background: bool,
+}
+
 impl MovingPixels {
-    /// Lifts the selected pixels of a cel. Unless `copy`, they are cleared
-    /// from the layer like a cut. `opaque` defaults to whether the layer is
-    /// a background layer, like LibreSprite's automatic opacity. Opens a
-    /// session gesture that dropping the pixels ends.
+    /// Lifts the selected pixels of a cel, or with `range` of every pixel
+    /// target of the range: the primary cel (see `CelRange::primary`) and
+    /// the other targets, with linked pixels once and empty slots skipped.
+    /// Unless `copy`, they are cleared from their layers like a cut.
+    /// `opaque` defaults to whether each layer is a background layer, like
+    /// LibreSprite's automatic opacity. Opens a session gesture that
+    /// dropping the pixels ends.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start(
         session: &mut Session,
         frame: u16,
-        layer: LayerId,
+        layer: Option<LayerId>,
+        range: Option<&CelRange>,
         copy: bool,
         background: Rgba,
         opaque: Option<bool>,
         algorithm: RotationAlgorithm,
     ) -> Result<(Self, Option<Edit>)> {
         let sprite = session.sprite();
-        let info = sprite.layer(layer).ok_or(Error::Invalid("missing layer"))?;
-        if info.is_group() {
-            return Err(Error::Invalid("choose an image layer"));
-        }
-        if !info.visible() {
-            return Err(Error::Invalid("The layer is hidden"));
-        }
-        if !info.editable() {
-            return Err(Error::Invalid("The layer is locked"));
-        }
+        let targets = match range {
+            Some(range) => range_targets(sprite, range, layer, frame)?,
+            None => {
+                let layer = layer.ok_or(Error::Invalid("missing layer"))?;
+                let info = sprite.layer(layer).ok_or(Error::Invalid("missing layer"))?;
+                if info.is_group() {
+                    return Err(Error::Invalid("choose an image layer"));
+                }
+                if !info.visible() {
+                    return Err(Error::Invalid("The layer is hidden"));
+                }
+                if !info.editable() {
+                    return Err(Error::Invalid("The layer is locked"));
+                }
+                vec![(frame, layer)]
+            }
+        };
         let mask = sprite
             .selection()
             .active()
             .ok_or(Error::Invalid("there is no selection"))?
             .clone();
         let (initial_mask, bounds) = Bitmap::from_mask(&mask).expect("a shown mask has pixels");
-        let original = match ClipboardImage::copy(sprite, frame, Some(layer), false)? {
-            Some(copied) => copied.image,
-            None => Image::blank(bounds.w, bounds.h, sprite.depth, clear_value(sprite)[0])?,
-        };
         let mut base = sprite.clone();
-        let cut = if copy {
-            None
-        } else {
-            clear_mask(&mut base, frame, layer, &mask, background)?
-        };
+        let mut lifted = Vec::with_capacity(targets.len());
+        let mut cut: Option<Region> = None;
+        for (frame, layer) in targets {
+            let original = match ClipboardImage::copy(sprite, frame, Some(layer), false)? {
+                Some(copied) => copied.image,
+                None => Image::blank(bounds.w, bounds.h, sprite.depth, clear_value(sprite)[0])?,
+            };
+            if !copy && let Some(region) = clear_mask(&mut base, frame, layer, &mask, background)? {
+                cut = Some(cut.map_or(region, |cut| cut.merge(region)));
+            }
+            lifted.push(Lifted {
+                frame,
+                layer,
+                original,
+                background: sprite.layer(layer).is_some_and(Layer::background),
+            });
+        }
         let transformation = Transformation::new(bounds);
         let mut moving = Self {
-            frame,
-            layer,
-            original,
+            lifted,
             initial_mask,
             initial: transformation,
             current: transformation,
             catch: (0, 0),
             handle: None,
             adjust_pivot: false,
-            opaque: opaque.unwrap_or_else(|| info.background()),
+            opaque,
             algorithm,
             base,
             drawn: None,
@@ -455,10 +484,12 @@ impl MovingPixels {
         let full = Rect {
             x: 0,
             y: 0,
-            w: self.original.width(),
-            h: self.original.height(),
+            w: self.lifted[0].original.width(),
+            h: self.lifted[0].original.height(),
         };
-        flip_image(&mut self.original, full, flip);
+        for lifted in &mut self.lifted {
+            flip_image(&mut lifted.original, full, flip);
+        }
         flip_bitmap(&mut self.initial_mask, full, flip);
     }
 
@@ -478,7 +509,7 @@ impl MovingPixels {
         self.release();
     }
 
-    pub(crate) fn set_opaque(&mut self, opaque: bool) {
+    pub(crate) fn set_opaque(&mut self, opaque: Option<bool>) {
         self.opaque = opaque;
     }
 
@@ -530,6 +561,7 @@ impl MovingPixels {
     /// like `PixelsMovement::getDraggedImageCopy`. All pixels are copied, as
     /// if opaque.
     pub(crate) fn dragged_copy(&self, sprite: &Sprite) -> Result<Option<ClipboardImage>> {
+        let primary = &self.lifted[0];
         let corners = self.current.corners();
         let bounds = corners_bounds(&corners);
         let clear = clear_value(sprite)[0];
@@ -539,7 +571,13 @@ impl MovingPixels {
         } else {
             0
         };
-        self.draw(&mut image, sprite, local(&corners, bounds), opaque);
+        self.draw(
+            &mut image,
+            sprite,
+            &primary.original,
+            local(&corners, bounds),
+            opaque,
+        );
         let mask = self.mask()?;
         let Some(shrunk) = mask.bounds() else {
             return Ok(None);
@@ -554,9 +592,9 @@ impl MovingPixels {
         )?;
         Ok(Some(ClipboardImage {
             image,
-            palette: sprite.palette(self.frame).to_vec(),
+            palette: sprite.palette(primary.frame).to_vec(),
             transparent: sprite.transparent,
-            background: sprite.layer(self.layer).is_some_and(Layer::background),
+            background: sprite.layer(primary.layer).is_some_and(Layer::background),
             mask: Some(mask),
         }))
     }
@@ -566,7 +604,11 @@ impl MovingPixels {
     /// last drawing.
     fn render(&mut self) -> Result<(Sprite, Region)> {
         let mut next = self.base.clone();
-        let area = self.stamp_into(&mut next)?;
+        let mut area = None;
+        for lifted in &self.lifted {
+            area = Some(self.stamp_into(&mut next, lifted)?);
+        }
+        let area = area.expect("at least one cel is lifted");
         next.set_selection(Selection {
             mask: self.mask()?,
             visible: true,
@@ -578,27 +620,36 @@ impl MovingPixels {
 
     /// Draws the pixels over the layer in the transformed bounds and writes
     /// that area back, like `PixelsMovement::drawImage` and `stampImage`.
-    fn stamp_into(&self, sprite: &mut Sprite) -> Result<Rect> {
+    fn stamp_into(&self, sprite: &mut Sprite, lifted: &Lifted) -> Result<Rect> {
+        let Lifted {
+            frame,
+            layer,
+            ref original,
+            background,
+        } = *lifted;
         let corners = self.current.corners();
         let bounds = corners_bounds(&corners);
         let clear = clear_value(sprite);
         let mut dst = Image::blank(bounds.w, bounds.h, sprite.depth, clear[0])?;
-        if let (Some(cel), Some(image)) = (
-            sprite.cel(self.frame, self.layer),
-            sprite.image(self.frame, self.layer),
-        ) {
+        if let (Some(cel), Some(image)) = (sprite.cel(frame, layer), sprite.image(frame, layer)) {
             dst.blit(
                 image,
                 i32::from(cel.x) - bounds.x,
                 i32::from(cel.y) - bounds.y,
             )?;
         }
-        let mask_color = match (self.opaque, sprite.depth) {
+        let mask_color = match (self.opaque.unwrap_or(background), sprite.depth) {
             (true, Depth::Indexed) => u32::MAX,
             (false, Depth::Indexed) => u32::from(sprite.transparent),
             _ => 0,
         };
-        self.draw(&mut dst, sprite, local(&corners, bounds), mask_color);
+        self.draw(
+            &mut dst,
+            sprite,
+            original,
+            local(&corners, bounds),
+            mask_color,
+        );
         let Some(area) = clip(bounds, sprite) else {
             return Ok(bounds);
         };
@@ -613,26 +664,33 @@ impl MovingPixels {
                 pixels.push(((x as u16, y as u16), value));
             }
         }
-        sprite.paint_native(self.frame, self.layer, &pixels)?;
-        if !sprite.layer(self.layer).is_some_and(Layer::background) {
-            trim_cel(sprite, self.frame, self.layer)?;
+        sprite.paint_native(frame, layer, &pixels)?;
+        if !sprite.layer(layer).is_some_and(Layer::background) {
+            trim_cel(sprite, frame, layer)?;
         }
         Ok(bounds)
     }
 
     /// Draws the lifted pixels into `dst` at corners relative to `dst`.
-    fn draw(&self, dst: &mut Image, sprite: &Sprite, corners: [(i32, i32); 4], mask_color: u32) {
+    fn draw(
+        &self,
+        dst: &mut Image,
+        sprite: &Sprite,
+        original: &Image,
+        corners: [(i32, i32); 4],
+        mask_color: u32,
+    ) {
         let dst_mask = match sprite.depth {
             Depth::Indexed => u32::from(sprite.transparent),
             _ => 0,
         };
         let mask = Some(&self.initial_mask);
         if self.algorithm() == RotationAlgorithm::RotSprite
-            && rotsprite_image(dst, &self.original, mask, corners, mask_color, dst_mask).is_ok()
+            && rotsprite_image(dst, original, mask, corners, mask_color, dst_mask).is_ok()
         {
             return;
         }
-        parallelogram(dst, &self.original, mask, corners, mask_color);
+        parallelogram(dst, original, mask, corners, mask_color);
     }
 
     /// The selection at the current transformation, like
@@ -657,8 +715,8 @@ impl MovingPixels {
         let whole = (quarters - quarters.round()).abs() < 1e-4;
         let size = (self.current.bounds.w as i32, self.current.bounds.h as i32);
         let original = (
-            i32::from(self.original.width()),
-            i32::from(self.original.height()),
+            i32::from(self.lifted[0].original.width()),
+            i32::from(self.lifted[0].original.height()),
         );
         if whole && size == original {
             RotationAlgorithm::Fast
@@ -667,16 +725,43 @@ impl MovingPixels {
         }
     }
 
-    /// The canvas area drawn last and now, for linked cels in all frames.
+    /// The canvas area drawn last and now, in all frames for linked or
+    /// several cels.
     fn region(&self, sprite: &Sprite, area: Option<Rect>) -> Region {
         let area = match (self.drawn, area) {
             (Some(drawn), Some(area)) => Some(union(drawn, area)),
             (drawn, area) => drawn.or(area),
         };
-        let linked = linked_frames(&self.base, self.frame, self.layer).len() > 1
-            || linked_frames(sprite, self.frame, self.layer).len() > 1;
-        area_region(sprite, self.frame, area, linked)
+        let Lifted { frame, layer, .. } = self.lifted[0];
+        let all = self.lifted.len() > 1
+            || linked_frames(&self.base, frame, layer).len() > 1
+            || linked_frames(sprite, frame, layer).len() > 1;
+        area_region(sprite, frame, area, all)
     }
+}
+
+/// The cels a range lift takes: the primary pixel target, then the others
+/// that do not share its pixels.
+fn range_targets(
+    sprite: &Sprite,
+    range: &CelRange,
+    active: Option<LayerId>,
+    frame: u16,
+) -> Result<Vec<(u16, LayerId)>> {
+    let primary = range
+        .primary(sprite, active, frame, CelTarget::Pixels)
+        .ok_or(Error::Invalid("All selected layers are locked"))?;
+    let shared = sprite.image(primary.frame, primary.layer);
+    let mut targets = vec![(primary.frame, primary.layer)];
+    for target in range.cels_for(sprite, CelTarget::Pixels) {
+        let image = sprite.image(target.frame, target.layer);
+        let linked = target.layer == primary.layer
+            && image.zip(shared).is_some_and(|(a, b)| std::ptr::eq(a, b));
+        if target != primary && !linked {
+            targets.push((target.frame, target.layer));
+        }
+    }
+    Ok(targets)
 }
 
 /// Corners relative to the top left of `bounds`, truncated like LibreSprite.
