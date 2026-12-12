@@ -357,11 +357,11 @@ pub fn rect_pixel_stats(sprite: &Sprite, frame: u16, layer: LayerId, rect: Rect)
                             px = u32::from(idx);
                             if idx != sprite.transparent {
                                 opaque += 1;
-                            }
-                            if let Some(entry) = palette.get(usize::from(idx)) {
-                                sum += u64::from(entry.color[0])
-                                    + u64::from(entry.color[1])
-                                    + u64::from(entry.color[2]);
+                                if let Some(entry) = palette.get(usize::from(idx)) {
+                                    sum += u64::from(entry.color[0])
+                                        + u64::from(entry.color[1])
+                                        + u64::from(entry.color[2]);
+                                }
                             }
                         }
                     }

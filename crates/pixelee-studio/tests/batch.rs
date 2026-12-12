@@ -731,6 +731,9 @@ fn state_json_headless_cli_output() {
     let mut sprite = Sprite::empty(10, 6, Depth::Rgba).unwrap();
     sprite.append_frame(100).unwrap();
     sprite.append_frame(150).unwrap();
+    sprite
+        .add_tag(Tag::new("Second", 1, 1, TagDirection::Forward, 0, [0; 3]).unwrap())
+        .unwrap();
     let bg = sprite.add_layer(Layer::image("BG"), 0).unwrap();
     let fg = sprite.add_layer(Layer::image("FG"), 0).unwrap();
     let mut cel = Cel::image(Image::blank(4, 3, Depth::Rgba, 0).unwrap());
@@ -837,4 +840,43 @@ fn state_json_headless_cli_output() {
     assert!(inline_run.stdout.is_empty());
     let inline_json: Value = serde_json::from_slice(&std::fs::read(&out_inline).unwrap()).unwrap();
     assert_eq!(inline_json, stdout_json);
+
+    // 4. --frame-tag selects the tag's starting frame, and empty --state-out= / bad range fail cleanly.
+    let tag_run = studio()
+        .args([
+            "-b",
+            "--layer",
+            "FG",
+            "--frame-tag",
+            "Second",
+            input.to_str().unwrap(),
+            "--state-json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        tag_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tag_run.stderr)
+    );
+    let tag_json: Value = serde_json::from_slice(&tag_run.stdout).unwrap();
+    assert_eq!(tag_json, stdout_json);
+
+    let empty_out_flag = studio()
+        .args(["-b", "--state-out=", "--state-json"])
+        .output()
+        .unwrap();
+    assert!(!empty_out_flag.status.success());
+
+    let bad_range = studio()
+        .args([
+            "-b",
+            "--frame-range",
+            "0,9",
+            input.to_str().unwrap(),
+            "--state-json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_range.status.success());
 }

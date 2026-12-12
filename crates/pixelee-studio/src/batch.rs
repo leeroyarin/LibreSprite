@@ -280,7 +280,13 @@ pub fn parse(args: Vec<OsString>) -> Result<Invocation> {
                 };
                 Action::StateJson(out)
             }
-            "--state-out" => Action::StateOut(value()?.into()),
+            "--state-out" => {
+                let path = value()?;
+                if path.is_empty() {
+                    return Err("--state-out= requires a file path".into());
+                }
+                Action::StateOut(path.into())
+            }
             _ => return Err(format!("unknown option {option:?}; see --help").into()),
         };
         actions.push(action);
@@ -496,13 +502,40 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
             Action::StateOut(path) => state_out = Some(path),
             Action::StateJson(explicit_out) => {
                 let report = if let Some(doc) = documents.last() {
+                    let sprite = doc.editor.sprite();
                     let active_layer = (doc.layers.len() == 1)
                         .then_some(doc.layers[0])
                         .flatten()
                         .or_else(|| doc.editor.layer());
-                    let frame = doc.range.map_or(doc.editor.frame(), |(from, _)| from);
+                    let tag = doc
+                        .tag
+                        .as_ref()
+                        .map(|name| {
+                            sprite
+                                .tags()
+                                .iter()
+                                .find(|tag| tag.name() == name)
+                                .ok_or_else(|| {
+                                    format!("tag {name:?} is missing from {}", doc.path.display())
+                                })
+                        })
+                        .transpose()?;
+                    let frame = if let Some(tag) = tag {
+                        tag.from()
+                    } else if let Some((from, to)) = doc.range {
+                        if usize::from(to) >= sprite.frames().len() {
+                            return Err(format!(
+                                "frame range exceeds the number of frames in {}",
+                                doc.path.display()
+                            )
+                            .into());
+                        }
+                        from
+                    } else {
+                        doc.editor.frame()
+                    };
                     StateReport::from_sprite(
-                        doc.editor.sprite(),
+                        sprite,
                         frame,
                         active_layer,
                         doc.path.to_string_lossy().into_owned(),

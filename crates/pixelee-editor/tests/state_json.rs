@@ -475,10 +475,27 @@ fn state_json_grayscale_indexed_negative_offset_and_escaping() {
     }
     assert_eq!(gstats.hash, g_exp);
 
-    // Indexed transparent index is still hashed into FNV-1a while excluded from opaque count.
+    // Indexed transparent index is hashed into FNV-1a, excluded from opaque count and RGB sum.
     let mut idx = Sprite::empty(2, 1, Depth::Indexed).unwrap();
     idx.transparent = 1;
     idx.append_frame(100).unwrap();
+    idx.set_palette(
+        0,
+        vec![
+            pixelee_core::PaletteEntry {
+                color: [0, 0, 0, 255],
+                name: None,
+            },
+            pixelee_core::PaletteEntry {
+                color: [100, 150, 200, 255],
+                name: None,
+            },
+            pixelee_core::PaletteEntry {
+                color: [10, 20, 30, 255],
+                name: None,
+            },
+        ],
+    );
     let il = idx.add_layer(Layer::image("I"), 0).unwrap();
     let iimg = Image::from_bytes(2, 1, Depth::Indexed, vec![1, 2]).unwrap();
     idx.set_cel(0, il, Cel::image(iimg)).unwrap();
@@ -494,6 +511,7 @@ fn state_json_grayscale_indexed_negative_offset_and_escaping() {
         },
     );
     assert_eq!(istats.opaque, 1);
+    assert_eq!(istats.sum, 60);
     let mut i_exp = FNV1A_OFFSET_BASIS;
     for px in [1_u32, 2_u32] {
         i_exp ^= u64::from(px);
