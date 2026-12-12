@@ -1039,6 +1039,7 @@ struct Editor {
     preview: PreviewState,
     preview_playback: Option<Playback>,
     fullscreen_preview: FullscreenPreviewState,
+    about_open: bool,
     grid_dialog: Option<GridSettings>,
     pending_close_view: Option<usize>,
     last_viewport_size: Vec2,
@@ -1097,6 +1098,7 @@ impl Editor {
             preview: PreviewState::default(),
             preview_playback: None,
             fullscreen_preview: FullscreenPreviewState::default(),
+            about_open: false,
             grid_dialog: None,
             pending_close_view: None,
             last_viewport_size: Vec2::new(640.0, 480.0),
@@ -2012,9 +2014,21 @@ impl Editor {
             }
             ui.separator();
             for spec in COMMANDS.iter().filter(|spec| spec.toolbar) {
-                if self.command_available(spec.command) && ui.button(spec.label).clicked() {
+                if self.command_available(spec.command)
+                    && crate::dialogs::command_button(ui, spec).clicked()
+                {
                     self.dispatch(spec.command, window);
                 }
+            }
+            if crate::dialogs::icon_button(
+                ui,
+                "ⓘ",
+                "About",
+                "About Pixelee Studio and its contributors",
+            )
+            .clicked()
+            {
+                self.about_open = true;
             }
         });
         ui.add_space(4.0);
@@ -3251,6 +3265,7 @@ impl Editor {
             .resizable(true)
             .show(ui, |ui| self.timeline(ui));
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
+        crate::dialogs::about(&ctx, &mut self.about_open);
         self.grid_settings_dialog(&ctx);
         self.tag_editor(&ctx);
         self.layer_properties(&ctx);

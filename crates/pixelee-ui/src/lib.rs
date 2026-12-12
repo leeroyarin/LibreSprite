@@ -10,6 +10,8 @@ pub mod command;
 #[cfg(feature = "desktop")]
 mod desktop;
 #[cfg(feature = "desktop")]
+mod dialogs;
+#[cfg(feature = "desktop")]
 mod files;
 #[cfg(feature = "desktop")]
 mod layers;
