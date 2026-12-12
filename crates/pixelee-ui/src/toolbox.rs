@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use egui::{ComboBox, DragValue, Ui};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use egui::{
+    Button, ColorImage, ComboBox, DragValue, Id, Pos2, Rect, Role, TextureHandle, TextureOptions,
+    Ui, Vec2, WidgetInfo,
+};
+use pixelee_codecs::png_codec;
 use pixelee_core::{Brush, BrushType, FreehandAlgorithm, InkType, brush::MAX_SIZE};
 use pixelee_editor::tools::Rotation;
 use pixelee_editor::{Document, Tool, ToolGroup, ToolInk};
+use quick_xml::{Reader, events::Event};
 
 const GROUPS: [(ToolGroup, &str); 5] = [
     (ToolGroup::Paint, "Paint"),
@@ -13,7 +21,94 @@ const GROUPS: [(ToolGroup, &str); 5] = [
     (ToolGroup::Utility, "Utilities"),
 ];
 
+const TOOL_SHEET: &[u8] = include_bytes!("../../../data/skins/default/sheet.png");
+const TOOL_SKIN: &str = include_str!("../../../data/skins/default/skin.xml");
+const BUTTON_SIZE: Vec2 = Vec2::splat(28.0);
+const ICON_SIZE: Vec2 = Vec2::splat(20.0);
+
+struct ToolIcons {
+    texture: TextureHandle,
+    bounds: HashMap<String, Rect>,
+}
+
+impl ToolIcons {
+    fn load(ctx: &egui::Context) -> Option<Self> {
+        let sheet = png_codec::decode(TOOL_SHEET)
+            .ok()?
+            .render(0, None, false)
+            .ok()?;
+        let resolution = [usize::from(sheet.width()), usize::from(sheet.height())];
+        let bounds = tool_icon_bounds(Vec2::new(
+            f32::from(sheet.width()),
+            f32::from(sheet.height()),
+        ))?;
+        let image = ColorImage::from_rgba_unmultiplied(resolution, &sheet.to_bytes());
+        let texture = ctx.load_texture("tool-icons", image, TextureOptions::NEAREST);
+        Some(Self { texture, bounds })
+    }
+
+    fn image(&self, id: &str) -> Option<egui::Image<'static>> {
+        let uv = *self.bounds.get(id)?;
+        Some(egui::Image::new((self.texture.id(), ICON_SIZE)).uv(uv))
+    }
+}
+
+fn tool_icon_bounds(sheet: Vec2) -> Option<HashMap<String, Rect>> {
+    let mut reader = Reader::from_str(TOOL_SKIN);
+    let mut bounds = HashMap::new();
+    loop {
+        match reader.read_event().ok()? {
+            Event::Empty(element) if element.name().as_ref() == "tool" => {
+                let id = element.try_get_attribute("id").ok()??;
+                let id = id.value.into_owned();
+                let number = |key: &str| {
+                    let attr = element.try_get_attribute(key).ok()??;
+                    attr.value.parse::<u16>().ok().map(f32::from)
+                };
+                let min = Vec2::new(number("x")?, number("y")?);
+                let size = Vec2::new(number("w")?, number("h")?);
+                bounds.insert(
+                    id,
+                    Rect::from_min_max(
+                        Pos2::new(min.x / sheet.x, min.y / sheet.y),
+                        Pos2::new((min.x + size.x) / sheet.x, (min.y + size.y) / sheet.y),
+                    ),
+                );
+            }
+            Event::Eof => return Some(bounds),
+            _ => {}
+        }
+    }
+}
+
+fn tool_button(
+    ui: &mut Ui,
+    tool: &dyn Tool,
+    selected: bool,
+    icons: Option<&ToolIcons>,
+) -> egui::Response {
+    let button = match icons.and_then(|icons| icons.image(tool.id())) {
+        Some(image) => Button::image(image),
+        None => Button::new("?"),
+    };
+    let response = ui.add(button.selected(selected).min_size(BUTTON_SIZE));
+    response.widget_info(|| {
+        WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, tool.label())
+    });
+    response.on_hover_text(tool.label())
+}
+
 pub(crate) fn select(ui: &mut Ui, tools: &[Box<dyn Tool>], current: usize) -> Option<usize> {
+    let atlas_id = Id::unique("toolbox-icon-atlas");
+    let icons = ui
+        .ctx()
+        .data(|data| data.get_temp::<Option<Arc<ToolIcons>>>(atlas_id));
+    let icons = icons.unwrap_or_else(|| {
+        let loaded = ToolIcons::load(ui.ctx()).map(Arc::new);
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(atlas_id, loaded.clone()));
+        loaded
+    });
     let mut selected = current;
     for (group, label) in GROUPS {
         if !tools.iter().any(|tool| tool.group() == group) {
@@ -26,7 +121,9 @@ pub(crate) fn select(ui: &mut Ui, tools: &[Box<dyn Tool>], current: usize) -> Op
                 .enumerate()
                 .filter(|(_, tool)| tool.group() == group)
             {
-                ui.selectable_value(&mut selected, index, tool.label());
+                if tool_button(ui, tool.as_ref(), selected == index, icons.as_deref()).clicked() {
+                    selected = index;
+                }
             }
         });
     }
@@ -185,6 +282,34 @@ mod tests {
             .unwrap()
             .try_into()
             .unwrap()
+    }
+
+    #[test]
+    fn toolbox_icons_cover_every_builtin_tool() {
+        let sheet = png_codec::decode(TOOL_SHEET)
+            .unwrap()
+            .render(0, None, false)
+            .unwrap();
+        let size = Vec2::new(f32::from(sheet.width()), f32::from(sheet.height()));
+        let bounds = tool_icon_bounds(size).unwrap();
+        let mut used = Vec::new();
+        for tool in tools::all() {
+            let rect = bounds
+                .get(tool.id())
+                .unwrap_or_else(|| panic!("missing icon for {}", tool.id()));
+            assert!(!used.contains(rect), "reused icon bounds for {}", tool.id());
+            used.push(*rect);
+            let left = (rect.min.x * size.x).round() as u16;
+            let top = (rect.min.y * size.y).round() as u16;
+            let right = (rect.max.x * size.x).round() as u16;
+            let bottom = (rect.max.y * size.y).round() as u16;
+            assert!(right <= sheet.width() && bottom <= sheet.height());
+            assert!(
+                (top..bottom).any(|y| (left..right).any(|x| sheet.pixel(x, y).unwrap()[3] > 0)),
+                "blank icon for {}",
+                tool.id()
+            );
+        }
     }
 
     #[test]
