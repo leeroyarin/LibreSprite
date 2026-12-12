@@ -9,6 +9,7 @@ use crate::rotate::{Flip, Turn, flip_image, parallelogram, rotsprite_image_subpi
 use crate::{Cel, CelData, Depth, Error, Image, LayerId, Rect, Result, Sprite};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod pack;
 pub mod tag_states;
 
 /// Values this close to an integer are stored as that integer.

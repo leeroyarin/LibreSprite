@@ -28,6 +28,55 @@ impl Sprite {
         Ok(id)
     }
 
+    /// Inserts a layer tree, listed bottom to top with levels relative to its
+    /// root, above a sibling or at the top of the root. Returns the new IDs in
+    /// the same order.
+    pub fn insert_layer_tree_after(
+        &mut self,
+        tree: Vec<(Layer, u16)>,
+        sibling: Option<LayerId>,
+    ) -> Result<Vec<LayerId>> {
+        if tree.is_empty() {
+            return Err(Error::Invalid("invalid layer tree"));
+        }
+        let mut previous: Option<(u16, bool)> = None;
+        for (layer, level) in &tree {
+            let limit = previous.map_or(0, |(level, group)| level + u16::from(group));
+            if *level > limit || (previous.is_some() && *level == 0) || layer.background() {
+                return Err(Error::Invalid("invalid layer tree"));
+            }
+            previous = Some((*level, layer.is_group()));
+        }
+        let (position, base) = if let Some(sibling) = sibling {
+            let index = self.layer_position(sibling)?;
+            (self.layer_subtree_end(index), self.layers[index].level())
+        } else {
+            (self.layers.len(), 0)
+        };
+        let mut levels = Vec::with_capacity(tree.len());
+        for (_, level) in &tree {
+            levels.push(
+                base.checked_add(*level)
+                    .ok_or(Error::Invalid("layer hierarchy is too deep"))?,
+            );
+        }
+        let first = self.reserve_layer_ids(tree.len())?;
+        let mut ids = Vec::with_capacity(tree.len());
+        let inserted: Vec<Layer> = tree
+            .into_iter()
+            .zip(levels)
+            .enumerate()
+            .map(|(offset, ((mut layer, _), level))| {
+                layer.id = LayerId(first.0 + offset as u32);
+                layer.set_level(level);
+                ids.push(layer.id());
+                layer
+            })
+            .collect();
+        self.layers.splice(position..position, inserted);
+        Ok(ids)
+    }
+
     fn reserve_layer_ids(&mut self, count: usize) -> Result<LayerId> {
         let next = u32::try_from(count)
             .ok()

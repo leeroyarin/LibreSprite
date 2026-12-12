@@ -19,9 +19,19 @@ pub trait SourceFiles {
     /// `None` when nothing exists at `path`.
     fn info(&self, path: &Path) -> Option<FileInfo>;
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
+    /// Writes a converted source, creating missing folders and replacing any
+    /// file at `path`. Hosts that cannot write refuse.
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let _ = (path, bytes);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this host cannot write files",
+        ))
+    }
 }
 
-/// The local file system. Sources are only read, never written.
+/// The local file system. Linked sources are only read; Convert writes new
+/// ones.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NativeFiles;
 
@@ -46,5 +56,15 @@ impl SourceFiles for NativeFiles {
             return Err(io::Error::other("linked file is too large"));
         }
         std::fs::read(path)
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        if let Some(folder) = path
+            .parent()
+            .filter(|folder| !folder.as_os_str().is_empty())
+        {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::write(path, bytes)
     }
 }

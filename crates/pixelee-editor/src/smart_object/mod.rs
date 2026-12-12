@@ -104,7 +104,7 @@ fn file_name(path: &str) -> Option<&str> {
 }
 
 /// `path` without `.` components and with `..` applied where possible.
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut parts: Vec<Component> = Vec::new();
     for component in path.components() {
         match component {

@@ -8,6 +8,7 @@ pub mod layer;
 pub mod palette;
 pub mod range;
 pub mod select;
+pub mod smart_object;
 pub mod sprite;
 pub mod text;
 pub mod transform;
