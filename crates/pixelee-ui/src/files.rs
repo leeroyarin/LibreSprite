@@ -34,6 +34,21 @@ impl RecentFiles {
         Ok(list)
     }
 
+    pub(crate) fn import<'a>(profile: &Path, paths: impl Iterator<Item = &'a Path>) -> Result<()> {
+        if profile.join(RECENT_FILENAME).try_exists()? {
+            return Ok(());
+        }
+        let paths: Vec<_> = paths.take(RECENT_LIMIT).collect();
+        if !paths.is_empty() {
+            let mut recent = Self::default();
+            for path in paths.into_iter().rev() {
+                recent.record(path);
+            }
+            recent.save(profile)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn record(&mut self, path: &Path) {
         let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         self.paths.retain(|entry| *entry != path);

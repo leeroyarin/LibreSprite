@@ -98,7 +98,6 @@ pub fn run_with_sheets(
         .map_err(|error| format!("egui_glow initialization failed: {error}"))?;
 
     let egui_ctx = egui::Context::default();
-    let font_warning = load_fonts(&egui_ctx);
 
     let next_repaint: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(Some(Instant::now())));
     let repaint_signal = Arc::clone(&next_repaint);
@@ -108,8 +107,12 @@ pub fn run_with_sheets(
 
     let mut editor = Editor::new(paths, Some(video.clone()), script_runner);
     editor.sheet_runner = sheet_runner;
-    apply_theme(&egui_ctx, editor.preferences.theme);
-    if let Some(warning) = font_warning {
+    apply_theme(&egui_ctx, editor.preferences.theme, editor.profile.as_ref());
+    let imported_font = editor
+        .profile
+        .as_ref()
+        .and_then(crate::profile::Profile::font_path);
+    if let Some(warning) = install_fonts(&egui_ctx, imported_font.as_deref()) {
         editor.append_status(&warning);
     }
 
@@ -936,11 +939,29 @@ fn build_font_definitions(
     (fonts, warning)
 }
 
+#[cfg(test)]
 fn load_fonts(ctx: &egui::Context) -> Option<String> {
-    let (fonts, warning) = build_font_definitions(
+    install_fonts(ctx, None)
+}
+
+fn install_fonts(ctx: &egui::Context, imported_font: Option<&Path>) -> Option<String> {
+    let (mut fonts, warning) = build_font_definitions(
         &bundled_font_candidates(),
         &system_fallback_font_candidates(),
     );
+    if let Some(bytes) = imported_font.and_then(read_font_bytes)
+        && matches!(bytes.get(..4), Some(b"\0\x01\0\0" | b"OTTO" | b"ttcf"))
+    {
+        let name = "libresprite_profile".to_owned();
+        fonts
+            .font_data
+            .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, name);
+    }
     ctx.set_fonts(fonts);
     warning
 }
@@ -964,7 +985,11 @@ fn icon_rgba() -> Vec<u8> {
     rgba
 }
 
-fn apply_theme(ctx: &egui::Context, theme: crate::prefs::Theme) {
+fn apply_theme(
+    ctx: &egui::Context,
+    theme: crate::prefs::Theme,
+    profile: Option<&crate::profile::Profile>,
+) {
     use crate::prefs::Theme;
     match theme {
         Theme::Dark => {
@@ -974,6 +999,22 @@ fn apply_theme(ctx: &egui::Context, theme: crate::prefs::Theme) {
         Theme::Light => {
             ctx.set_visuals(egui::Visuals::light());
             return;
+        }
+        Theme::LibreSprite => {
+            if let Some(colors) = profile.and_then(|profile| profile.skin_colors().ok()) {
+                let mut visuals = egui::Visuals::dark();
+                let color = |name, fallback| colors.get(name).copied().unwrap_or(fallback);
+                visuals.panel_fill = color("face", visuals.panel_fill);
+                visuals.window_fill = color("window_face", visuals.window_fill);
+                visuals.faint_bg_color = color("background", visuals.faint_bg_color);
+                visuals.extreme_bg_color = color("editor_face", visuals.extreme_bg_color);
+                visuals.selection.bg_fill =
+                    color("menuitem_highlight_face", visuals.selection.bg_fill);
+                visuals.override_text_color = colors.get("text").copied();
+                visuals.hyperlink_color = color("link_text", visuals.hyperlink_color);
+                ctx.set_visuals(visuals);
+                return;
+            }
         }
         Theme::Pixelee => {}
     }
@@ -1120,7 +1161,10 @@ impl Editor {
             .as_ref()
             .map(|profile| profile.bindings.clone())
             .unwrap_or_default();
-        let onion = preferences.onion;
+        let mut onion = OnionSkin::with_enabled(preferences.onion);
+        if let Some(profile) = &profile {
+            profile.legacy.apply_onion(&mut onion);
+        }
         let mut app = Self {
             documents: Vec::new(),
             next_doc_id: 1,
@@ -1134,7 +1178,7 @@ impl Editor {
             tool: 0,
             colors: ColorPanel::default(),
             canvas_button: None,
-            onion: OnionSkin::with_enabled(onion),
+            onion,
             playback: None,
             layers: layers::Panel::default(),
             tag_dialog: None,
@@ -1163,6 +1207,9 @@ impl Editor {
             script_runner,
         };
         if let Some(profile) = &app.profile {
+            for tool in &mut app.tools {
+                profile.legacy.apply_tool(tool.as_mut());
+            }
             match RecentFiles::load(&profile.path) {
                 Ok(recent) => app.recent = recent,
                 Err(error) => app.append_status(&format!("Could not load recent files. {error}")),
@@ -1275,12 +1322,28 @@ impl Editor {
         let doc_id = self.next_doc_id;
         self.next_doc_id += 1;
         let view_id = self.alloc_view_id();
-        let zoom = self.default_zoom();
+        let mut view = ViewState::with_zoom(self.default_zoom());
+        if let Some(profile) = &self.profile {
+            profile.legacy.apply_view(&mut view);
+            if let Some(path) = &doc.path {
+                match profile.document_settings(path) {
+                    Ok(settings) => {
+                        settings.apply_view(&mut view);
+                        if let Some(frame) = settings.frame() {
+                            doc.editor.set_frame(frame);
+                        }
+                    }
+                    Err(error) => self.append_status(&format!(
+                        "Could not read LibreSprite document preferences. {error}"
+                    )),
+                }
+            }
+        }
         self.documents.push(DocumentEntry { id: doc_id, doc });
         self.views.push(ViewTab {
             id: view_id,
             doc_id,
-            view: ViewState::with_zoom(zoom),
+            view,
             canvas_cache: Canvas::default(),
         });
         self.activate(self.views.len() - 1);
@@ -1288,7 +1351,10 @@ impl Editor {
 
     fn new_sprite_defaults(&self) -> crate::dialogs::NewSprite {
         let (width, height) = self.preferences.dimensions;
-        crate::dialogs::NewSprite::new(width, height)
+        let draft = crate::dialogs::NewSprite::new(width, height);
+        self.profile.as_ref().map_or(draft, |profile| {
+            draft.with_depth(profile.legacy.new_sprite_depth())
+        })
     }
 
     fn new_document(&mut self) {
@@ -2035,6 +2101,13 @@ impl Editor {
         }
     }
 
+    fn selection_shortcut_context(&self) -> bool {
+        !self.home_open
+            && !self.views.is_empty()
+            && self.doc().editor.mask().is_some()
+            && self.tools[self.tool].group() == pixelee_editor::ToolGroup::Selection
+    }
+
     fn playback_uses_default_space(&self) -> bool {
         if self.bindings.contains_key("PlayAnimation") {
             return false;
@@ -2042,10 +2115,11 @@ impl Editor {
         let Some(profile) = &self.profile else {
             return true;
         };
-        let has_override = profile
-            .shortcuts
-            .iter()
-            .any(|s| s.action == "PlayAnimation" && (!s.removed || s.key == Key::Space));
+        let has_override = profile.shortcuts.iter().any(|s| {
+            s.action == "PlayAnimation"
+                && s.context.applies(self.selection_shortcut_context())
+                && (!s.removed || s.key == Key::Space)
+        });
         !has_override
     }
 
@@ -2077,9 +2151,14 @@ impl Editor {
             .profile
             .as_ref()
             .map_or(&[][..], |profile| profile.shortcuts.as_slice());
-        if overrides.iter().any(|shortcut| {
-            shortcut.action == id
-                && !shortcut.removed
+        let selecting = self.selection_shortcut_context();
+        let overrides = || {
+            overrides
+                .iter()
+                .filter(|shortcut| shortcut.action == id && shortcut.context.applies(selecting))
+        };
+        if overrides().any(|shortcut| {
+            !shortcut.removed
                 && ctx.input_mut(|input| {
                     Self::modifiers_match_shortcut(
                         input.modifiers,
@@ -2091,13 +2170,24 @@ impl Editor {
             return true;
         }
         defaults.into_iter().any(|(modifiers, key)| {
-            !overrides.iter().any(|shortcut| {
-                shortcut.action == id
-                    && shortcut.removed
+            !overrides().any(|shortcut| {
+                shortcut.removed
                     && shortcut.key == key
-                    && (shortcut.modifiers == modifiers
-                        || (modifiers == Modifiers::COMMAND
-                            && shortcut.modifiers == Modifiers::CTRL))
+                    && shortcut.modifiers
+                        == if modifiers.command {
+                            let primary = if cfg!(target_os = "macos") {
+                                Modifiers::MAC_CMD
+                            } else {
+                                Modifiers::CTRL
+                            };
+                            primary
+                                | Modifiers {
+                                    command: false,
+                                    ..modifiers
+                                }
+                        } else {
+                            modifiers
+                        }
             }) && ctx.input_mut(|input| {
                 Self::modifiers_match_shortcut(input.modifiers, modifiers, key)
                     && input.consume_key(modifiers, key)
@@ -3515,7 +3605,13 @@ impl Editor {
         }
         if self.pending_close_document().is_none()
             && !self.should_close
-            && let Some(draft) = crate::prefs::show(&ctx, &mut self.preferences_dialog)
+            && let Some(draft) = crate::prefs::show(
+                &ctx,
+                &mut self.preferences_dialog,
+                self.profile
+                    .as_ref()
+                    .is_some_and(|profile| profile.skin_path().is_some()),
+            )
         {
             let prefs = draft.preferences;
             self.bindings = draft.bindings;
@@ -3528,7 +3624,7 @@ impl Editor {
             }
             self.onion.enabled = prefs.onion;
             self.view_mut().view.zoom = prefs.zoom;
-            apply_theme(&ctx, prefs.theme);
+            apply_theme(&ctx, prefs.theme, self.profile.as_ref());
             if let Some(profile) = &mut self.profile {
                 match profile.save_preferences(prefs, &self.bindings) {
                     Ok(()) => {
@@ -3656,6 +3752,111 @@ mod tests {
     fn write_sprite_file(path: &Path) {
         let sprite = Sprite::blank(4, 4, Depth::Rgba).unwrap();
         Project::new(sprite).save(path).unwrap();
+    }
+
+    #[test]
+    fn imported_skin_and_scalable_font_are_available_through_the_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("libresprite");
+        std::fs::create_dir_all(legacy.join("data/skins/example")).unwrap();
+        std::fs::create_dir_all(legacy.join("data/fonts")).unwrap();
+        std::fs::write(
+            legacy.join("libresprite.ini"),
+            "[theme]\nselected=example\nfont=custom.ttf",
+        )
+        .unwrap();
+        std::fs::write(
+            legacy.join("data/skins/example/skin.xml"),
+            r##"<skin><colors><color id="face" value="#192b38"/><color id="text" value="#eeeeee"/></colors></skin>"##,
+        ).unwrap();
+        let original = bundled_font_candidates()
+            .into_iter()
+            .find(|file| file.is_file())
+            .unwrap();
+        std::fs::copy(original, legacy.join("data/fonts/custom.ttf")).unwrap();
+        let profile =
+            crate::profile::Profile::load_at(root.path().join("pixelee"), &legacy).unwrap();
+        assert_eq!(profile.preferences.theme, crate::prefs::Theme::LibreSprite);
+        assert!(profile.font_path().unwrap().starts_with(&profile.path));
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, profile.preferences.theme, Some(&profile));
+        assert_eq!(
+            ctx.style_of(ctx.theme()).visuals.panel_fill,
+            Color32::from_rgb(25, 43, 56)
+        );
+        install_fonts(&ctx, profile.font_path().as_deref());
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.label("Imported font");
+        })
+        .textures_delta
+        .clear();
+    }
+
+    #[test]
+    fn desktop_restores_legacy_profile_state_without_editing_the_sprite() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("libresprite");
+        let profile = root.path().join("pixelee");
+        std::fs::create_dir_all(legacy.join("files")).unwrap();
+        let sprite = root.path().join("existing.ase");
+        Project::new(Sprite::blank(8, 8, Depth::Rgba).unwrap())
+            .save(&sprite)
+            .unwrap();
+        let ini = format!(
+            "[new_file]\ncolor_mode=1\n[onionskin]\nactive=true\nnext_frames=3\nopacity_base=90\nopacity_step=11\nposition=1\n[grid]\nbounds=-2 3 5 7\n[show]\ngrid=yes\n[tool.pencil]\nfreehand_algorithm=1\n[tool.pencil.brush]\ntype=1\nsize=7\n[RecentFiles]\nFilename00={}",
+            sprite.display(),
+        );
+        std::fs::write(legacy.join("libresprite.ini"), ini).unwrap();
+        let sidecar = sprite
+            .to_string_lossy()
+            .replace([' ', '/', '\\', ':', '.'], "-");
+        std::fs::write(
+            legacy.join("files").join(format!("{sidecar}.ini")),
+            "[grid]\nsnap=true\n[tiled]\nmode=2\n[show]\npixel_grid=true",
+        )
+        .unwrap();
+        let profile = crate::profile::Profile::load_at(profile, &legacy).unwrap();
+        let imported = RecentFiles::load(&profile.path).unwrap();
+        assert_eq!(imported.paths().len(), 1);
+        assert!(same_path(&imported.paths()[0], &sprite));
+        let mut editor = Editor::with_profile(
+            vec![sprite.clone()],
+            None,
+            None,
+            Some(profile),
+            String::new(),
+        );
+        assert_eq!(editor.recent.paths().len(), 1);
+        assert!(same_path(&editor.recent.paths()[0], &sprite));
+        let view = &editor.view().view;
+        assert_eq!(view.grid, GridSettings::new(-2, 3, 5, 7));
+        assert!(view.show_grid && view.show_pixel_grid && view.snap_to_grid);
+        assert_eq!(view.tiled, TiledAxis::Y);
+        assert!(editor.onion.enabled && editor.onion.front);
+        assert!(
+            editor
+                .onion
+                .frames(0, 4)
+                .any(|(frame, opacity)| frame == 3 && opacity == 68)
+        );
+        let tool = editor
+            .tools
+            .iter_mut()
+            .find(|tool| tool.id() == "pencil")
+            .unwrap();
+        let settings = tool.settings();
+        let brush = settings.brush.unwrap();
+        assert_eq!(brush.size(), 7);
+        assert_eq!(brush.kind(), pixelee_core::BrushType::Square);
+        assert_eq!(
+            *settings.freehand.unwrap(),
+            pixelee_core::FreehandAlgorithm::PixelPerfect
+        );
+        assert_eq!(
+            editor.new_sprite_defaults().sprite().unwrap().depth,
+            Depth::Grayscale
+        );
+        assert!(!editor.doc().dirty());
     }
 
     #[test]

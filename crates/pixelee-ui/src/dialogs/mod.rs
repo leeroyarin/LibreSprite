@@ -68,6 +68,11 @@ impl NewSprite {
         }
     }
 
+    pub(crate) fn with_depth(mut self, depth: Depth) -> Self {
+        self.depth = depth;
+        self
+    }
+
     pub(crate) fn sprite(self) -> pixelee_core::Result<Sprite> {
         let mut sprite = Sprite::blank(self.width, self.height, self.depth)?;
         if self.depth == Depth::Indexed {

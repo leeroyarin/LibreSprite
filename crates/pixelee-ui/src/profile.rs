@@ -7,10 +7,11 @@ use crate::{
 use egui::{Key, Modifiers};
 use serde_json::{Value, json};
 use std::env;
-use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+
+mod legacy;
 
 const LEGACY_LIMIT: u64 = 8 * 1024 * 1024;
 
@@ -19,6 +20,7 @@ pub struct Profile {
     pub(crate) preferences: Preferences,
     pub shortcuts: Vec<Shortcut>,
     pub(crate) bindings: crate::prefs::Bindings,
+    pub(crate) legacy: legacy::Ini,
 }
 
 pub struct Shortcut {
@@ -26,6 +28,24 @@ pub struct Shortcut {
     pub modifiers: Modifiers,
     pub key: Key,
     pub removed: bool,
+    pub context: ShortcutContext,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutContext {
+    Any,
+    Normal,
+    Selection,
+}
+
+impl ShortcutContext {
+    pub(crate) fn applies(self, selecting: bool) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Normal => !selecting,
+            Self::Selection => selecting,
+        }
+    }
 }
 
 impl Profile {
@@ -36,38 +56,37 @@ impl Profile {
         Self::load_at(path, &legacy).map(Some)
     }
 
-    fn load_at(path: PathBuf, legacy: &Path) -> Result<Self> {
+    pub(crate) fn load_at(path: PathBuf, legacy: &Path) -> Result<Self> {
         let config_path = path.join("settings.json");
-        let settings = match read(&config_path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir_all(&path)?;
-                let mut prefs = Preferences::default();
-                if legacy.is_dir() {
-                    for (directory, extensions) in [
-                        ("palettes", &["ase", "aseprite", "gpl", "pal", "png"][..]),
-                        ("scripts", &["js"][..]),
-                    ] {
-                        copy_directory(
-                            &legacy.join(directory),
-                            &path.join(directory),
-                            extensions,
-                            0,
-                        )?;
-                    }
-                    copy_if_missing(
-                        &legacy.join("user.aseprite-keys"),
-                        &path.join("user.aseprite-keys"),
-                    )?;
-                    prefs = legacy_preferences(&legacy.join("libresprite.ini"));
-                }
-                let mut value = json!({});
-                merge_preferences(&mut value, prefs);
-                write(&path, &value)?;
-                value
-            }
+        let (mut settings, fresh): (Value, bool) = match read(&config_path) {
+            Ok(bytes) => (serde_json::from_slice(&bytes)?, false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (json!({}), true),
             Err(error) => return Err(error.into()),
         };
+        let archive = legacy::archive_path(&path);
+        let importing = settings["libresprite_profile_imported"] != true && legacy.is_dir();
+        if fresh || importing {
+            fs::create_dir_all(&path)?;
+        }
+        if importing {
+            legacy::import(legacy, &path, &archive)?;
+        }
+        let legacy = legacy::Ini::load(&archive.join("libresprite.ini"))?;
+        if fresh {
+            let mut prefs = Preferences::default();
+            legacy.apply_preferences(&mut prefs);
+            if legacy.skin_path(&archive).is_some() {
+                prefs.theme = Theme::LibreSprite;
+            }
+            merge_preferences(&mut settings, prefs);
+        }
+        if importing {
+            legacy.import_recent(&path)?;
+            settings["libresprite_profile_imported"] = json!(true);
+        }
+        if fresh || importing {
+            write(&path, &settings)?;
+        }
         let read_dimension = |name: &str| {
             settings[name]
                 .as_u64()
@@ -79,6 +98,7 @@ impl Profile {
             bindings: bindings_from_settings(&settings)?,
             shortcuts: read_shortcuts(&path.join("user.aseprite-keys"))?,
             path,
+            legacy,
             preferences: Preferences {
                 theme: Theme::from_name(settings["theme"].as_str()),
                 dimensions: (read_dimension("width"), read_dimension("height")),
@@ -93,6 +113,25 @@ impl Profile {
                 range_transforms: settings["range_transforms"].as_bool().unwrap_or(true),
             },
         })
+    }
+
+    pub(crate) fn skin_path(&self) -> Option<PathBuf> {
+        self.legacy.skin_path(&legacy::archive_path(&self.path))
+    }
+
+    pub(crate) fn font_path(&self) -> Option<PathBuf> {
+        self.legacy.font_path(&legacy::archive_path(&self.path))
+    }
+
+    pub(crate) fn skin_colors(&self) -> Result<std::collections::HashMap<String, egui::Color32>> {
+        match self.skin_path() {
+            Some(path) => legacy::read_skin_colors(&path),
+            None => Ok(Default::default()),
+        }
+    }
+
+    pub(crate) fn document_settings(&self, path: &Path) -> io::Result<legacy::Ini> {
+        legacy::Ini::document(&self.path, path)
     }
 
     pub fn save_view(&self, zoom: f32, onion: bool) -> Result<()> {
@@ -186,124 +225,32 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn copy_if_missing(source: &Path, destination: &Path) -> io::Result<()> {
-    let metadata = match fs::symlink_metadata(source) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    if !metadata.is_file() || metadata.len() > LEGACY_LIMIT {
-        return Ok(());
-    }
-    let bytes = read(source)?;
-    let mut file = match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    if let Err(error) = file.write_all(&bytes) {
-        drop(file);
-        let _ = fs::remove_file(destination);
-        return Err(error);
-    }
-    Ok(())
-}
-
-fn copy_directory(
-    source: &Path,
-    destination: &Path,
-    extensions: &[&str],
-    depth: usize,
-) -> io::Result<()> {
-    if depth > 10 {
-        return Ok(());
-    }
-    let metadata = match fs::symlink_metadata(source) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    if !metadata.is_dir() {
-        return Ok(());
-    }
-    fs::create_dir_all(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let destination = destination.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_directory(&entry.path(), &destination, extensions, depth + 1)?;
-        } else if entry
-            .path()
-            .extension()
-            .and_then(OsStr::to_str)
-            .is_some_and(|ext| extensions.contains(&ext))
-        {
-            copy_if_missing(&entry.path(), &destination)?;
-        }
-    }
-    Ok(())
-}
-
-fn legacy_preferences(path: &Path) -> Preferences {
-    let text = read(path)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .unwrap_or_default();
-    let mut prefs = Preferences::default();
-    let mut section = "";
-    let mut legacy_onion = None;
-    let mut onion = None;
-    for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
-        if let Some(name) = line
-            .strip_prefix('[')
-            .and_then(|value| value.strip_suffix(']'))
-        {
-            section = name.trim();
-        } else if let Some((key, value)) = line.split_once('=') {
-            let key = key.trim();
-            let value = value.trim();
-            if section == "new_file"
-                && let Ok(value) = value.parse::<u16>()
-                && (1..=2048).contains(&value)
-            {
-                match key {
-                    "width" => prefs.dimensions.0 = value,
-                    "height" => prefs.dimensions.1 = value,
-                    _ => {}
-                }
-            }
-            let enabled = match value.to_ascii_lowercase().as_str() {
-                "true" | "yes" | "on" | "1" => Some(true),
-                "false" | "no" | "off" | "0" => Some(false),
-                _ => None,
-            };
-            match (section, key) {
-                ("onionskin", "active") => onion = enabled,
-                ("Onionskin", "Enabled") => legacy_onion = enabled,
-                _ => {}
-            }
-        }
-    }
-    prefs.onion = onion.or(legacy_onion).unwrap_or(prefs.onion);
-    prefs
-}
-
 fn read_shortcuts(path: &Path) -> Result<Vec<Shortcut>> {
+    match read(path) {
+        Ok(bytes) => parse_legacy_shortcuts(&bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn parse_legacy_shortcuts(bytes: &[u8]) -> Result<Vec<Shortcut>> {
     use quick_xml::{Reader, events::Event};
-    let bytes = match read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
+    let mut xml = Reader::from_reader(bytes);
+    xml.config_mut().expand_empty_elements = true;
+    let platform = if cfg!(target_os = "windows") {
+        "win"
+    } else if cfg!(target_os = "macos") {
+        "mac"
+    } else {
+        "linux"
     };
-    let mut xml = Reader::from_reader(bytes.as_slice());
+    let mut stack: Vec<String> = Vec::new();
     let mut shortcuts = Vec::new();
+    let mut pending = None;
+    let mut params = Vec::new();
     loop {
         match xml.read_event()? {
-            Event::Start(element) | Event::Empty(element) if element.name().as_ref() == "key" => {
+            Event::Start(element) => {
                 let get = |name| -> Result<Option<String>> {
                     element
                         .try_get_attribute(name)?
@@ -315,28 +262,54 @@ fn read_shortcuts(path: &Path) -> Result<Vec<Shortcut>> {
                         })
                         .transpose()
                 };
-                if get("context")?.is_some_and(|name| name != "Normal") {
-                    continue;
+                let name = element.name();
+                match (stack.last().map(String::as_str), name.as_ref()) {
+                    (Some("commands" | "tools"), "key") => {
+                        let field = if stack.last().is_some_and(|name| name == "commands") {
+                            "command"
+                        } else {
+                            "tool"
+                        };
+                        let context = match get("context")?.as_deref() {
+                            None => Some(ShortcutContext::Any),
+                            Some("Normal") => Some(ShortcutContext::Normal),
+                            Some("Selection") => Some(ShortcutContext::Selection),
+                            _ => None,
+                        };
+                        if let (Some(action), Some(context), Some(text)) =
+                            (get(field)?, context, get(platform)?.or(get("shortcut")?))
+                            && let Some((modifiers, key)) = parse_shortcut(&text)
+                        {
+                            pending = Some(Shortcut {
+                                action,
+                                modifiers,
+                                key,
+                                removed: get("removed")?.as_deref() == Some("true"),
+                                context,
+                            });
+                        }
+                    }
+                    (Some("key"), "param") if pending.is_some() => {
+                        params.push((
+                            get("name")?.unwrap_or_default(),
+                            get("value")?.unwrap_or_default(),
+                        ));
+                    }
+                    _ => {}
                 }
-                let action = get("command")?.or(get("tool")?);
-                let platform = if cfg!(target_os = "windows") {
-                    "win"
-                } else if cfg!(target_os = "macos") {
-                    "mac"
-                } else {
-                    "linux"
-                };
-                let shortcut = get(platform)?.or(get("shortcut")?);
-                if let (Some(action), Some(shortcut)) = (action, shortcut)
-                    && let Some((modifiers, key)) = parse_shortcut(&shortcut)
-                {
-                    shortcuts.push(Shortcut {
-                        action,
-                        modifiers,
-                        key,
-                        removed: get("removed")?.as_deref() == Some("true"),
-                    });
+                stack.push(name.as_ref().to_owned());
+            }
+            Event::End(element) => {
+                if element.name().as_ref() == "key" {
+                    if let Some(mut shortcut) = pending.take()
+                        && let Some(action) = command_with_params(&shortcut.action, &params)
+                    {
+                        shortcut.action = action.to_owned();
+                        shortcuts.push(shortcut);
+                    }
+                    params.clear();
                 }
+                stack.pop();
             }
             Event::Eof => break,
             _ => {}
@@ -345,25 +318,46 @@ fn read_shortcuts(path: &Path) -> Result<Vec<Shortcut>> {
     Ok(shortcuts)
 }
 
+fn command_with_params<'a>(action: &'a str, params: &[(String, String)]) -> Option<&'a str> {
+    if params.is_empty() {
+        return Some(action);
+    }
+    let [(name, value)] = params else { return None };
+    match (action, name.as_str(), value.as_str()) {
+        ("TiledMode", "axis", "none") => Some("TiledModeNone"),
+        ("TiledMode", "axis", "both") => Some("TiledMode"),
+        ("TiledMode", "axis", "x") => Some("TiledModeX"),
+        ("TiledMode", "axis", "y") => Some("TiledModeY"),
+        ("Zoom", "action", "in") => Some("ZoomIn"),
+        ("Zoom", "action", "out") => Some("ZoomOut"),
+        ("Zoom", "percentage", "100") => Some("Zoom100"),
+        _ => None,
+    }
+}
+
 pub(crate) fn parse_shortcut(text: &str) -> Option<(Modifiers, Key)> {
-    let mut parts = text.split('+').map(str::trim).peekable();
+    let text = text.trim();
+    let (prefix, key) = if text == "+" {
+        ("", "+")
+    } else if let Some(prefix) = text.strip_suffix("++") {
+        (prefix, "+")
+    } else {
+        text.rsplit_once('+').unwrap_or(("", text))
+    };
+    let key =
+        Key::from_name(key.trim()).or_else(|| Key::from_name(&key.trim().to_ascii_uppercase()))?;
     let mut modifiers = Modifiers::NONE;
-    while let Some(part) = parts.next() {
-        if let Some(key) = Key::from_name(part)
-            && parts.peek().is_none()
-        {
-            return Some((modifiers, key));
-        }
-        let flag = match part {
-            "Ctrl" | "Control" => Modifiers::CTRL,
-            "Cmd" | "Command" => Modifiers::MAC_CMD,
-            "Alt" | "Option" => Modifiers::ALT,
-            "Shift" => Modifiers::SHIFT,
+    for part in prefix.split('+').filter(|part| !part.is_empty()) {
+        let flag = match part.trim().to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => Modifiers::CTRL,
+            "cmd" | "command" => Modifiers::MAC_CMD,
+            "alt" | "option" => Modifiers::ALT,
+            "shift" => Modifiers::SHIFT,
             _ => return None,
         };
         modifiers = modifiers.plus(flag);
     }
-    None
+    Some((modifiers, key))
 }
 
 #[cfg(test)]
@@ -375,6 +369,7 @@ fn preferences_round_trip_without_losing_unrelated_profile_data() {
         preferences: Preferences::default(),
         shortcuts: Vec::new(),
         bindings: Default::default(),
+        legacy: Default::default(),
     };
     write(path.path(), &json!({"future_setting": ["retained"]})).unwrap();
     let prefs = Preferences {
@@ -439,4 +434,82 @@ fn first_launch_imports_existing_profile_and_keeps_later_edits() {
             .dimensions,
         (96, 32)
     );
+}
+
+#[cfg(test)]
+#[test]
+fn upgrade_archives_legacy_assets_without_replacing_native_settings_or_recents() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("pixelee");
+    let legacy = root.path().join("libresprite");
+    fs::create_dir(&path).unwrap();
+    fs::create_dir_all(legacy.join("skins/example")).unwrap();
+    fs::create_dir_all(legacy.join("files")).unwrap();
+    fs::write(legacy.join("skins/example/skin.xml"), "<skin/>").unwrap();
+    fs::write(legacy.join("files/document.ini"), "[site]\nframe=3").unwrap();
+    fs::write(legacy.join("user.aseprite-brushes"), "<brushes/>").unwrap();
+    let sprite = root.path().join("recent.ase");
+    fs::write(&sprite, []).unwrap();
+    let ini = format!(
+        "[new_file]\nwidth=96\n[tool.pencil]\nopacity=100\n[RecentFiles]\nFilename00={}",
+        sprite.display(),
+    );
+    fs::write(legacy.join("libresprite.ini"), &ini).unwrap();
+    fs::write(path.join("recent-files.json"), "[]").unwrap();
+    let saved = json!({"width": 111, "theme": "Dark", "unknown": ["keep"]});
+    write(&path, &saved).unwrap();
+
+    let profile = Profile::load_at(path.clone(), &legacy).unwrap();
+    assert_eq!(profile.preferences.dimensions.0, 111);
+    assert_eq!(profile.preferences.theme, Theme::Dark);
+    let archive = path.join("legacy-libresprite");
+    assert_eq!(
+        fs::read_to_string(archive.join("libresprite.ini")).unwrap(),
+        ini
+    );
+    assert!(archive.join("skins/example/skin.xml").is_file());
+    assert!(archive.join("files/document.ini").is_file());
+    assert!(archive.join("user.aseprite-brushes").is_file());
+    assert_eq!(
+        fs::read_to_string(path.join("recent-files.json")).unwrap(),
+        "[]"
+    );
+    let upgraded: Value =
+        serde_json::from_slice(&fs::read(path.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(upgraded["unknown"], saved["unknown"]);
+    assert_eq!(upgraded["libresprite_profile_imported"], true);
+    fs::write(legacy.join("libresprite.ini"), "").unwrap();
+    Profile::load_at(path, &legacy).unwrap();
+    assert_eq!(
+        fs::read_to_string(archive.join("libresprite.ini")).unwrap(),
+        ini
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn imported_shortcuts_keep_context_and_exact_command_parameters() {
+    let xml = br#"<keyboard>
+        <commands>
+          <key command="TiledMode" context="Selection" shortcut="alt+t"><param name="axis" value="x" /></key>
+          <key command="Zoom" shortcut="Ctrl++"><param name="action" value="in" /></key>
+          <key command="Zoom" shortcut="Ctrl+5"><param name="percentage" value="1600" /></key>
+          <key command="Undo" shortcut="Ctrl+Z" context="Normal" removed="true" />
+        </commands>
+        <tools><key tool="eraser" shortcut="e" /></tools>
+        <quicktools><key tool="eraser" shortcut="x" /></quicktools>
+        <actions><key action="AddSelection" shortcut="Shift" /></actions>
+      </keyboard>"#;
+    let keys = parse_legacy_shortcuts(xml).unwrap();
+    assert_eq!(keys.len(), 4);
+    assert_eq!(keys[0].action, "TiledModeX");
+    assert!(keys[0].context.applies(true));
+    assert!(!keys[0].context.applies(false));
+    assert_eq!(keys[1].action, "ZoomIn");
+    assert_eq!(keys[1].key, Key::Plus);
+    assert!(keys[2].removed);
+    assert!(keys[2].context.applies(false));
+    assert!(!keys[2].context.applies(true));
+    assert_eq!(keys[3].key, Key::E);
+    assert_eq!(keys[3].action, "eraser");
 }

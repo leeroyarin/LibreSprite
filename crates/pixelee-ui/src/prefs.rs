@@ -6,6 +6,7 @@ pub(crate) enum Theme {
     Pixelee,
     Dark,
     Light,
+    LibreSprite,
 }
 
 impl Theme {
@@ -14,6 +15,7 @@ impl Theme {
             Self::Pixelee => "Pixelee",
             Self::Dark => "Dark",
             Self::Light => "Light",
+            Self::LibreSprite => "LibreSprite",
         }
     }
 
@@ -21,6 +23,7 @@ impl Theme {
         match value {
             Some("Dark") => Self::Dark,
             Some("Light") => Self::Light,
+            Some("LibreSprite") => Self::LibreSprite,
             _ => Self::Pixelee,
         }
     }
@@ -73,7 +76,11 @@ impl Default for Preferences {
     }
 }
 
-pub(crate) fn show(ctx: &egui::Context, pending: &mut Option<Draft>) -> Option<Draft> {
+pub(crate) fn show(
+    ctx: &egui::Context,
+    pending: &mut Option<Draft>,
+    imported_skin: bool,
+) -> Option<Draft> {
     let modal = pending.as_mut()?;
     let response = egui::Modal::new(egui::Id::unique("preferences")).show(ctx, |ui| {
         ui.heading("Preferences");
@@ -84,7 +91,7 @@ pub(crate) fn show(ctx: &egui::Context, pending: &mut Option<Draft>) -> Option<D
         if modal.shortcut_page {
             shortcut_editor(ui, modal);
         } else {
-            general(ui, &mut modal.preferences);
+            general(ui, &mut modal.preferences, imported_skin);
         }
         ui.horizontal(|ui| {
             let apply = crate::dialogs::icon_button(ui, "✓", "Apply", "Save and apply preferences")
@@ -111,11 +118,19 @@ pub(crate) fn show(ctx: &egui::Context, pending: &mut Option<Draft>) -> Option<D
     }
 }
 
-fn general(ui: &mut egui::Ui, draft: &mut Preferences) {
+fn general(ui: &mut egui::Ui, draft: &mut Preferences, imported_skin: bool) {
     ui.horizontal(|ui| {
         ui.label("Theme");
         for theme in [Theme::Pixelee, Theme::Dark, Theme::Light] {
             ui.selectable_value(&mut draft.theme, theme, theme.name());
+        }
+        if imported_skin {
+            ui.selectable_value(
+                &mut draft.theme,
+                Theme::LibreSprite,
+                Theme::LibreSprite.name(),
+            )
+            .on_hover_text("Use the colors from your imported LibreSprite skin.");
         }
     });
     ui.horizontal(|ui| {

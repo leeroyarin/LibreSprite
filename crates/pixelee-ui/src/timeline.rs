@@ -501,6 +501,21 @@ impl OnionSkin {
         }
     }
 
+    pub(crate) fn apply_options(
+        &mut self,
+        previous: Option<u8>,
+        next: Option<u8>,
+        opacity: Option<u8>,
+        falloff: Option<u8>,
+        front: Option<bool>,
+    ) {
+        self.previous = previous.unwrap_or(self.previous).min(ONION_LIMIT);
+        self.next = next.unwrap_or(self.next).min(ONION_LIMIT);
+        self.opacity = opacity.unwrap_or(self.opacity);
+        self.falloff = falloff.unwrap_or(self.falloff);
+        self.front = front.unwrap_or(self.front);
+    }
+
     pub(crate) fn controls(&mut self, ui: &mut Ui) {
         ui.checkbox(&mut self.enabled, "Onion skin");
         ui.menu_button("Onion settings", |ui| {
