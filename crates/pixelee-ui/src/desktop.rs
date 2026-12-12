@@ -20,7 +20,7 @@ use egui::{
 use pixelee_codecs::{
     Format, FormatId, Project, encode_frame_bytes, extension, format_by_id, read_extensions,
 };
-use pixelee_core::{Depth, Image, Rgba, Sprite, TiledMode};
+use pixelee_core::{Image, Rgba, Sprite, TiledMode};
 use pixelee_editor::commands::layer::LayerCommand;
 use pixelee_editor::commands::palette::{PaletteCommand, palette_remap, remap_is_for_8bit};
 use pixelee_editor::{Button as ToolButton, Feedback, Point, Tool, tools::Symmetry};
@@ -1040,6 +1040,7 @@ struct Editor {
     preview_playback: Option<Playback>,
     fullscreen_preview: FullscreenPreviewState,
     about_open: bool,
+    new_sprite: Option<crate::dialogs::NewSprite>,
     grid_dialog: Option<GridSettings>,
     pending_close_view: Option<usize>,
     last_viewport_size: Vec2,
@@ -1099,6 +1100,7 @@ impl Editor {
             preview_playback: None,
             fullscreen_preview: FullscreenPreviewState::default(),
             about_open: false,
+            new_sprite: None,
             grid_dialog: None,
             pending_close_view: None,
             last_viewport_size: Vec2::new(640.0, 480.0),
@@ -1232,13 +1234,26 @@ impl Editor {
         self.activate(self.views.len() - 1);
     }
 
-    fn new_document(&mut self) {
+    fn new_sprite_defaults(&self) -> crate::dialogs::NewSprite {
         let (width, height) = self
             .profile
             .as_ref()
             .map_or((32, 32), |profile| profile.dimensions);
-        let mut sprite =
-            Sprite::blank(width, height, Depth::Rgba).expect("configured canvas is valid");
+        crate::dialogs::NewSprite::new(width, height)
+    }
+
+    fn new_document(&mut self) {
+        self.create_sprite(self.new_sprite_defaults());
+    }
+
+    fn create_sprite(&mut self, draft: crate::dialogs::NewSprite) {
+        let mut sprite = match draft.sprite() {
+            Ok(sprite) => sprite,
+            Err(error) => {
+                self.status = error.to_string();
+                return;
+            }
+        };
         if let Some(profile) = &self.profile
             && let Ok(project) = Project::open(&profile.path.join("palettes").join("default.ase"))
             && !project.sprite.palette(0).is_empty()
@@ -1710,7 +1725,7 @@ impl Editor {
 
     fn dispatch(&mut self, command: Command, window: Option<&Window>) {
         match command {
-            Command::New => self.new_document(),
+            Command::New => self.new_sprite = Some(self.new_sprite_defaults()),
             Command::Open => self.open_dialog(window),
             Command::Save => self.save(false, window),
             Command::SaveAs => self.save(true, window),
@@ -2072,7 +2087,7 @@ impl Editor {
                         }
                     }
                     if ui.small_button("+").on_hover_text("New tab").clicked() {
-                        self.new_document();
+                        self.dispatch(Command::New, None);
                     }
                     if let Some(index) = activate_view {
                         self.activate(index);
@@ -2799,7 +2814,7 @@ impl Editor {
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 if ui.button("New sprite").clicked() {
-                    self.new_document();
+                    self.dispatch(Command::New, None);
                 }
                 if ui.button("Return to editor").clicked() {
                     self.home_open = false;
@@ -3232,6 +3247,7 @@ impl Editor {
                 self.pending_close_view = None;
             }
             if self.fullscreen_preview.active
+                || self.new_sprite.is_some()
                 || self.layers.properties_open()
                 || self.colors.editor_open()
             {
@@ -3265,6 +3281,12 @@ impl Editor {
             .resizable(true)
             .show(ui, |ui| self.timeline(ui));
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
+        if self.pending_close_document().is_none()
+            && !self.should_close
+            && let Some(draft) = crate::dialogs::new_sprite(&ctx, &mut self.new_sprite)
+        {
+            self.create_sprite(draft);
+        }
         crate::dialogs::about(&ctx, &mut self.about_open);
         self.grid_settings_dialog(&ctx);
         self.tag_editor(&ctx);
@@ -3373,6 +3395,7 @@ fn checkerboard(painter: &egui::Painter, rect: Rect, square: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pixelee_core::Depth;
 
     fn test_editor(paths: Vec<PathBuf>) -> Editor {
         Editor::with_profile(paths, None, None, None, String::new())

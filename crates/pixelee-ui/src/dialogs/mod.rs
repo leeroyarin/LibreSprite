@@ -47,3 +47,91 @@ pub(crate) fn about(ctx: &Context, open: &mut bool) {
             );
         });
 }
+
+use pixelee_core::{Depth, MAX_IMAGE_DIMENSION, PaletteEntry, Sprite};
+
+#[derive(Clone, Copy)]
+pub(crate) struct NewSprite {
+    width: u16,
+    height: u16,
+    depth: Depth,
+}
+
+impl NewSprite {
+    pub(crate) fn new(width: u16, height: u16) -> Self {
+        Self {
+            width,
+            height,
+            depth: Depth::Rgba,
+        }
+    }
+
+    pub(crate) fn sprite(self) -> pixelee_core::Result<Sprite> {
+        let mut sprite = Sprite::blank(self.width, self.height, self.depth)?;
+        if self.depth == Depth::Indexed {
+            let palette = crate::color::COLORS.map(|color| PaletteEntry { color, name: None });
+            sprite.palettes.insert(0, palette.to_vec());
+        }
+        Ok(sprite)
+    }
+}
+
+pub(crate) fn new_sprite(ctx: &Context, pending: &mut Option<NewSprite>) -> Option<NewSprite> {
+    let draft = pending.as_mut()?;
+    let mut submitted = false;
+    let mut cancelled = false;
+    let response = egui::Modal::new(egui::Id::unique("new_sprite")).show(ctx, |ui| {
+        ui.heading("New sprite");
+        ui.horizontal(|ui| {
+            ui.label("Width");
+            ui.add(
+                egui::DragValue::new(&mut draft.width)
+                    .range(1..=MAX_IMAGE_DIMENSION)
+                    .suffix(" px"),
+            );
+            ui.label("Height");
+            ui.add(
+                egui::DragValue::new(&mut draft.height)
+                    .range(1..=MAX_IMAGE_DIMENSION)
+                    .suffix(" px"),
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.label("Color mode");
+            ui.selectable_value(&mut draft.depth, Depth::Rgba, "RGB");
+            ui.selectable_value(&mut draft.depth, Depth::Grayscale, "Grayscale");
+            ui.selectable_value(&mut draft.depth, Depth::Indexed, "Indexed");
+        });
+        submitted = icon_button(ui, "+", "Create", "Create sprite with these settings").clicked();
+        if icon_button(ui, "×", "Cancel", "Cancel sprite creation").clicked() {
+            cancelled = true;
+        }
+    });
+    if submitted {
+        pending.take()
+    } else {
+        if cancelled || response.should_close() {
+            *pending = None;
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_sprite_preserves_size_and_color_mode_and_validates_dimensions() {
+        for depth in [Depth::Rgba, Depth::Grayscale, Depth::Indexed] {
+            let mut draft = NewSprite::new(42, 17);
+            draft.depth = depth;
+            let sprite = draft.sprite().unwrap();
+            assert_eq!((sprite.width, sprite.height, sprite.depth), (42, 17, depth));
+            assert_eq!(sprite.frames().len(), 1);
+            assert_eq!(sprite.layers().len(), 1);
+            assert_eq!(sprite.palette(0).is_empty(), depth != Depth::Indexed);
+        }
+        assert!(NewSprite::new(0, 17).sprite().is_err());
+    }
+}

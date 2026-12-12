@@ -1,5 +1,7 @@
 # Pixelee Studio Rust migration handoff
 
+[U06](docs/migration/tasks/U06.md) now includes the New Sprite dialog for dimensions and RGB, grayscale, or indexed mode. Windows desktop library tests passed (60), along with formatting and scoped Clippy. The remaining dialogs and live UI acceptance are still open.
+
 [A3 successor handoff](docs/migration/carryover/A3-project-handoff.md) records the last verified work, outstanding dependencies, and where to resume.
 
 This handoff tracks the Rust migration on the `work` branch. The Rust CLI and desktop development build are usable today. The overall migration is **partial**. The C++ application remains the compatibility reference, and the shipping browser and Android builds still use the legacy pipeline.
