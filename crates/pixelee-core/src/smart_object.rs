@@ -139,18 +139,43 @@ impl Transform {
     }
 }
 
+/// When and how large the source file was when it was last loaded.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
+pub struct SourceStamp {
+    /// Unix seconds; zero means never loaded.
+    pub seconds: i64,
+    /// The sub-second part of the modification time.
+    pub nanos: u32,
+    /// The file length in bytes; zero means unknown.
+    pub length: u64,
+}
+
+impl SourceStamp {
+    /// Whether a file with stamp `disk` has changed since this one: it is
+    /// newer, or it has the same time and a different known length. A
+    /// stamp of zero seconds always counts as changed.
+    pub fn is_outdated_by(self, disk: Self) -> bool {
+        self.seconds == 0
+            || (disk.seconds, disk.nanos) > (self.seconds, self.nanos)
+            || ((disk.seconds, disk.nanos) == (self.seconds, self.nanos)
+                && self.length != 0
+                && disk.length != self.length)
+    }
+}
+
 /// The data of a Smart Object layer. The source is always an external
 /// file; there is no embedded source. Every stored value is finite and
 /// snapped.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SmartObject {
     filepath: String,
+    relative_path: String,
     transform: Transform,
     overrides: BTreeMap<u16, FrameTransform>,
     mapping: TimelineMapping,
     animation_states: String,
     source_size: (u32, u32),
-    last_modified: i64,
+    stamp: SourceStamp,
     had_cels: bool,
     baked_source_frames: u16,
     pending_frames: BTreeSet<u16>,
@@ -165,12 +190,13 @@ impl SmartObject {
     pub fn new(filepath: impl Into<String>) -> Self {
         Self {
             filepath: filepath.into(),
+            relative_path: String::new(),
             transform: Transform::default(),
             overrides: BTreeMap::new(),
             mapping: TimelineMapping::default(),
             animation_states: String::new(),
             source_size: (0, 0),
-            last_modified: 0,
+            stamp: SourceStamp::default(),
             had_cels: false,
             baked_source_frames: 0,
             pending_frames: BTreeSet::new(),
@@ -183,6 +209,15 @@ impl SmartObject {
 
     pub fn set_filepath(&mut self, filepath: impl Into<String>) {
         self.filepath = filepath.into();
+    }
+
+    /// The source path relative to the host's folder, or empty.
+    pub fn relative_path(&self) -> &str {
+        &self.relative_path
+    }
+
+    pub fn set_relative_path(&mut self, path: impl Into<String>) {
+        self.relative_path = path.into();
     }
 
     /// The layer-wide transform.
@@ -270,11 +305,25 @@ impl SmartObject {
     /// The source file's modification time, in Unix seconds, when it was
     /// last loaded.
     pub fn last_modified(&self) -> i64 {
-        self.last_modified
+        self.stamp.seconds
     }
 
+    /// Sets the whole seconds, as stored in files, and clears the rest of
+    /// the stamp.
     pub fn set_last_modified(&mut self, seconds: i64) {
-        self.last_modified = seconds;
+        self.stamp = SourceStamp {
+            seconds,
+            ..SourceStamp::default()
+        };
+    }
+
+    /// The source file's stamp when it was last loaded.
+    pub fn source_stamp(&self) -> SourceStamp {
+        self.stamp
+    }
+
+    pub fn set_source_stamp(&mut self, stamp: SourceStamp) {
+        self.stamp = stamp;
     }
 
     /// Whether the layer ever had cels, so cleared cels are not recreated.
@@ -345,6 +394,68 @@ impl Sprite {
         updated.had_cels |= old.had_cels;
         updated.pending_frames.clone_from(&old.pending_frames);
         self.rebuild_smart_object_cels(layer, source, updated, Some(&old))
+    }
+
+    /// Applies a transform edit without the source, using the baked pixels.
+    /// Only positions may change: each cel moves by the change in its
+    /// frame's placement. Any other change is refused and changes nothing.
+    pub fn translate_smart_object_timeline(
+        &mut self,
+        layer: LayerId,
+        update: impl FnOnce(&mut SmartObject) -> Result<()>,
+    ) -> Result<bool> {
+        let old = self
+            .layer(layer)
+            .and_then(crate::Layer::smart_object_data)
+            .ok_or(Error::Invalid("missing Smart Object layer"))?
+            .clone();
+        let mut updated = old.clone();
+        update(&mut updated)?;
+        let refused = Error::Invalid("rotating or scaling a Smart Object needs its linked file");
+        if (
+            &updated.filepath,
+            &updated.mapping,
+            &updated.animation_states,
+        ) != (&old.filepath, &old.mapping, &old.animation_states)
+        {
+            return Err(refused);
+        }
+        let mut moves = Vec::new();
+        for frame in 0..self.frames().len() as u16 {
+            let (before, after) = (old.frame_transform(frame), updated.frame_transform(frame));
+            let mut moved = before;
+            moved.frame.position = after.frame.position;
+            if moved != after {
+                return Err(refused);
+            }
+            let Some(cel) = self.cel(frame, layer) else {
+                continue;
+            };
+            let (dx, dy) = placement_shift(old.source_size, &before, &after)?;
+            if (dx, dy) != (0, 0) {
+                let position = |value: i16, delta: i32| {
+                    i16::try_from(i32::from(value) + delta)
+                        .map_err(|_| Error::Invalid("Smart Object cel position is out of range"))
+                };
+                moves.push((frame, position(cel.x, dx)?, position(cel.y, dy)?));
+            }
+        }
+        let current = self
+            .layers
+            .iter_mut()
+            .find(|entry| entry.id() == layer)
+            .and_then(crate::Layer::smart_object_data_mut)
+            .expect("Smart Object still exists");
+        let changed = *current != updated || !moves.is_empty();
+        *current = updated;
+        for (frame, x, y) in moves {
+            let cel = self.frames[usize::from(frame)]
+                .cels
+                .get_mut(&layer)
+                .expect("moved cel exists");
+            (cel.x, cel.y) = (x, y);
+        }
+        Ok(changed)
     }
 
     fn rebuild_smart_object_cels(
@@ -562,6 +673,29 @@ impl Sprite {
             }
         }
     }
+}
+
+/// How far a cel drawn with `before` moves when drawn with `after`.
+fn placement_shift(
+    (width, height): (u32, u32),
+    before: &Transform,
+    after: &Transform,
+) -> Result<(i32, i32)> {
+    if let (Ok(width), Ok(height)) = (u16::try_from(width), u16::try_from(height))
+        && width > 0
+        && height > 0
+        && let (Some(old), Some(new)) = (
+            transformed_bounds(width, height, before)?,
+            transformed_bounds(width, height, after)?,
+        )
+    {
+        return Ok((new.x - old.x, new.y - old.y));
+    }
+    let floor = |value: f64| value.floor() as i32;
+    Ok((
+        floor(after.frame.position.0) - floor(before.frame.position.0),
+        floor(after.frame.position.1) - floor(before.frame.position.1),
+    ))
 }
 
 /// How arbitrary angles are drawn.

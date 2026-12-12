@@ -10,6 +10,7 @@ mod document;
 pub mod filters;
 mod geometry;
 mod session;
+pub mod smart_object;
 mod tool;
 pub mod tools;
 
