@@ -691,3 +691,277 @@ fn tag_user_data_attaches_to_tags_not_layers() {
     ase::encode(&p2.sprite, &mut std::io::Cursor::new(Vec::new())).unwrap();
     let _ = Tag::new("x", 0, 0, TagDirection::Forward, 0, [0; 3]).unwrap();
 }
+
+#[test]
+fn p02_edge_cases_cel_extra_lifecycle_and_decode_guards() {
+    use pixelee_core::Rect;
+
+    let extra_a = CelExtra::precise_bounds(0x0001_0000, 0x0002_0000, 0x0001_0000, 0x0001_0000);
+    let extra_b = CelExtra::precise_bounds(0x0003_0000, 0x0004_0000, 0x0002_0000, 0x0002_0000);
+
+    // 1. Background layer clear_timeline_cel must clear CelExtra.
+    let mut bg_sprite = Sprite::blank(4, 4, Depth::Rgba).unwrap();
+    let bg = bg_sprite.layer_id_at(0).unwrap();
+    bg_sprite
+        .set_cel(
+            0,
+            bg,
+            Cel::image(Image::blank(4, 4, Depth::Rgba, 0).unwrap()),
+        )
+        .unwrap();
+    bg_sprite
+        .convert_to_background(bg, &[0, 0, 0, 255])
+        .unwrap();
+    bg_sprite.paint(0, bg, &[(0, 0)], [255, 0, 0, 255]).unwrap();
+    bg_sprite.set_cel_extra(0, bg, Some(extra_a)).unwrap();
+    assert!(bg_sprite.clear_timeline_cel((0, bg), None).unwrap());
+    assert_eq!(bg_sprite.cel_extra(0, bg), None);
+
+    // 2. copy_timeline_cel / move_timeline_cel / put_timeline_cel must not leave stale CelExtra.
+    let mut tl = Sprite::empty(4, 4, Depth::Rgba).unwrap();
+    tl.append_frame(100).unwrap();
+    let l0 = tl.add_layer(Layer::image("L0"), 0).unwrap();
+    let l1 = tl.add_layer(Layer::image("L1"), 0).unwrap();
+    tl.set_cel(
+        0,
+        l0,
+        Cel::image(Image::blank(1, 1, Depth::Rgba, 0).unwrap()),
+    )
+    .unwrap();
+    tl.set_cel(
+        0,
+        l1,
+        Cel::image(Image::blank(1, 1, Depth::Rgba, 0).unwrap()),
+    )
+    .unwrap();
+    tl.set_cel_extra(0, l0, Some(extra_a)).unwrap();
+    tl.set_cel_extra(0, l1, Some(extra_b)).unwrap();
+    assert!(tl.move_timeline_cel((0, l0), (0, l1), None).unwrap());
+    assert_eq!(tl.cel_extra(0, l0), None);
+    assert_eq!(tl.cel_extra(0, l1), Some(&extra_a));
+
+    // Overwriting with put_timeline_cel (no extra) clears existing CelExtra.
+    assert!(
+        tl.put_timeline_cel(
+            (0, l1),
+            Cel::image(Image::blank(2, 2, Depth::Rgba, 0).unwrap()),
+            false,
+            None,
+        )
+        .unwrap()
+    );
+    assert_eq!(tl.cel_extra(0, l1), None);
+
+    // 3. duplicate_layer, merge_layer_down, convert_to_background maintain CelExtra.
+    let mut ls = Sprite::empty(4, 4, Depth::Rgba).unwrap();
+    ls.append_frame(100).unwrap();
+    let base = ls.add_layer(Layer::image("Base"), 0).unwrap();
+    let top = ls.add_layer(Layer::image("Top"), 0).unwrap();
+    let mut img_top = Image::blank(1, 1, Depth::Rgba, 0).unwrap();
+    img_top.set_pixel(0, 0, &[200, 10, 10, 255]);
+    let mut cel_top = Cel::image(img_top);
+    cel_top.x = 2;
+    cel_top.y = 2;
+    ls.set_cel(
+        0,
+        base,
+        Cel::image(Image::blank(1, 1, Depth::Rgba, 0).unwrap()),
+    )
+    .unwrap();
+    ls.set_cel(0, top, cel_top).unwrap();
+    ls.set_cel_extra(0, base, Some(extra_a)).unwrap();
+    let dup = ls.duplicate_layer(base).unwrap();
+    assert_eq!(ls.cel_extra(0, dup), Some(&extra_a));
+    ls.merge_layer_down(top).unwrap();
+    assert_eq!(ls.cel_extra(0, dup), None);
+    assert_eq!(ls.cel_extra(0, base), Some(&extra_a));
+    ls.convert_to_background(base, &[0, 0, 0, 255]).unwrap();
+    assert_eq!(ls.cel_extra(0, base), None);
+
+    // 4. scale, crop, paint (growing cel), and edit_image (resizing) clear stale CelExtra.
+    let mut tr = Sprite::empty(4, 4, Depth::Rgba).unwrap();
+    tr.append_frame(100).unwrap();
+    let layer = tr.add_layer(Layer::image("L"), 0).unwrap();
+    tr.set_cel(
+        0,
+        layer,
+        Cel::image(Image::blank(1, 1, Depth::Rgba, 0).unwrap()),
+    )
+    .unwrap();
+    tr.set_cel_extra(0, layer, Some(extra_a)).unwrap();
+    let mut scaled = tr.clone();
+    scaled.scale(2.0).unwrap();
+    assert_eq!(scaled.cel_extra(0, layer), None);
+
+    let mut cropped = tr.clone();
+    cropped
+        .crop(Rect {
+            x: 1,
+            y: 1,
+            w: 2,
+            h: 2,
+        })
+        .unwrap();
+    assert_eq!(cropped.cel_extra(0, layer), None);
+
+    let mut painted = tr.clone();
+    assert!(
+        painted
+            .paint(0, layer, &[(3, 3)], [255, 0, 0, 255])
+            .unwrap()
+    );
+    assert_eq!(painted.cel_extra(0, layer), None);
+
+    let mut edited_img = tr.clone();
+    assert!(
+        edited_img
+            .edit_image(0, layer, |img| {
+                *img = Image::blank(3, 3, Depth::Rgba, 0).unwrap();
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+    );
+    assert_eq!(edited_img.cel_extra(0, layer), None);
+
+    // 5. Stray USER_DATA must not allow a following CEL_EXTRA to attach to an earlier CEL.
+    let stray_ud_then_extra = build_ase(
+        4,
+        4,
+        32,
+        &[vec![
+            layer_chunk("L0"),
+            raw_cel_chunk(0, 0, 0, 1, 1, &[1, 2, 3, 255]),
+            user_data_chunk(Some("cel0"), None),
+            user_data_chunk(Some("stray"), None),
+            cel_extra_chunk(1, 0, 0, 1, 1, [0; 16]),
+        ]],
+    );
+    let stray_proj = Project::from_bytes("ase", stray_ud_then_extra).unwrap();
+    let stray_layer = stray_proj.sprite.layer_id_at(0).unwrap();
+    assert_eq!(stray_proj.sprite.cel_extra(0, stray_layer), None);
+
+    // 6. Raw cel (kind 0) and linked cel (kind 1) with trailing bytes must fail decode.
+    let mut raw_trailing = raw_cel_chunk(0, 0, 0, 1, 1, &[1, 2, 3, 255, 0xaa, 0xbb]);
+    let _ = &mut raw_trailing;
+    let bad_raw = build_ase(4, 4, 32, &[vec![layer_chunk("L0"), raw_trailing]]);
+    assert!(matches!(
+        Project::from_bytes("ase", bad_raw),
+        Err(Error::Invalid(_))
+    ));
+
+    let mut link_payload = Vec::new();
+    link_payload.extend_from_slice(&0_u16.to_le_bytes());
+    link_payload.extend_from_slice(&0_i16.to_le_bytes());
+    link_payload.extend_from_slice(&0_i16.to_le_bytes());
+    link_payload.push(255);
+    link_payload.extend_from_slice(&1_u16.to_le_bytes());
+    link_payload.extend_from_slice(&0_i16.to_le_bytes());
+    link_payload.extend_from_slice(&[0; 5]);
+    link_payload.extend_from_slice(&0_u16.to_le_bytes());
+    link_payload.extend_from_slice(&[0xde, 0xad]);
+    let bad_link = build_ase(
+        4,
+        4,
+        32,
+        &[
+            vec![
+                layer_chunk("L0"),
+                raw_cel_chunk(0, 0, 0, 1, 1, &[1, 2, 3, 255]),
+            ],
+            vec![chunk(0x2005, &link_payload)],
+        ],
+    );
+    assert!(matches!(
+        Project::from_bytes("ase", bad_link),
+        Err(Error::Invalid(_))
+    ));
+
+    // 7. Reserved ASE chunk kind in unknown_chunks must be rejected on encode.
+    let mut reserved_unknown = Sprite::blank(2, 2, Depth::Rgba).unwrap();
+    reserved_unknown
+        .add_unknown_chunk(0, UnknownChunk::new(0x2021, vec![1, 2]).unwrap())
+        .unwrap();
+    assert!(matches!(
+        ase::encode(&reserved_unknown, &mut std::io::Cursor::new(Vec::new())),
+        Err(Error::Invalid(_))
+    ));
+
+    // 8. insert_frame (empty and duplicate), delete_frame_range, reverse_frame_range with unknown_chunks & cel_extras.
+    let mut f_sprite = Sprite::empty(4, 4, Depth::Rgba).unwrap();
+    f_sprite.append_frame(100).unwrap();
+    f_sprite.append_frame(100).unwrap();
+    let fl = f_sprite.add_layer(Layer::image("FL"), 0).unwrap();
+    f_sprite
+        .set_cel(
+            0,
+            fl,
+            Cel::image(Image::blank(1, 1, Depth::Rgba, 0).unwrap()),
+        )
+        .unwrap();
+    f_sprite.set_cel_extra(0, fl, Some(extra_a)).unwrap();
+    f_sprite
+        .add_unknown_chunk(0, UnknownChunk::new(0x7001, b"f0".to_vec()).unwrap())
+        .unwrap();
+    f_sprite
+        .add_unknown_chunk(1, UnknownChunk::new(0x7002, b"f1".to_vec()).unwrap())
+        .unwrap();
+    // Insert empty frame at 0: old frame 0 moves to 1, old frame 1 moves to 2.
+    f_sprite.insert_frame(0, 100, None).unwrap();
+    assert!(f_sprite.unknown_chunks(0).is_empty());
+    assert_eq!(f_sprite.unknown_chunks(1)[0].kind(), 0x7001);
+    assert_eq!(f_sprite.cel_extra(1, fl), Some(&extra_a));
+    assert_eq!(f_sprite.unknown_chunks(2)[0].kind(), 0x7002);
+    // Duplicate frame 1 into frame 3: cel + cel_extra copy, unknown_chunks stay only on original frame 1.
+    f_sprite.insert_frame(3, 100, Some(1)).unwrap();
+    assert_eq!(f_sprite.cel_extra(3, fl), Some(&extra_a));
+    assert!(f_sprite.unknown_chunks(3).is_empty());
+    assert_eq!(f_sprite.unknown_chunks(1)[0].kind(), 0x7001);
+    // Reverse frames 1..=2 swaps their unknown chunks.
+    assert!(f_sprite.reverse_frame_range(1..=2).unwrap());
+    assert_eq!(f_sprite.unknown_chunks(1)[0].kind(), 0x7002);
+    assert_eq!(f_sprite.unknown_chunks(2)[0].kind(), 0x7001);
+    // Delete frame 0 shifts unaffected frames back cleanly.
+    f_sprite.delete_frame_range(0..=0).unwrap();
+    assert_eq!(f_sprite.unknown_chunks(0)[0].kind(), 0x7002);
+    assert_eq!(f_sprite.unknown_chunks(1)[0].kind(), 0x7001);
+    assert_eq!(f_sprite.cel_extra(1, fl), Some(&extra_a));
+
+    // 9. Linked copy clears stale CelExtra on destination; linked edit_image resize clears linked CelExtra.
+    let mut link_sprite = Sprite::empty(4, 4, Depth::Rgba).unwrap();
+    link_sprite.append_frame(100).unwrap();
+    link_sprite.append_frame(100).unwrap();
+    let ll = link_sprite.add_layer(Layer::image("LL"), 0).unwrap();
+    link_sprite
+        .set_cel(
+            0,
+            ll,
+            Cel::image(Image::blank(1, 1, Depth::Rgba, 0).unwrap()),
+        )
+        .unwrap();
+    link_sprite
+        .set_cel(
+            1,
+            ll,
+            Cel::image(Image::blank(2, 2, Depth::Rgba, 0).unwrap()),
+        )
+        .unwrap();
+    link_sprite.set_cel_extra(0, ll, Some(extra_a)).unwrap();
+    link_sprite.set_cel_extra(1, ll, Some(extra_b)).unwrap();
+    assert!(
+        link_sprite
+            .copy_timeline_cel((0, ll), (1, ll), true, None)
+            .unwrap()
+    );
+    assert_eq!(link_sprite.cel_extra(1, ll), None);
+    link_sprite.set_cel_extra(1, ll, Some(extra_b)).unwrap();
+    assert!(
+        link_sprite
+            .edit_image(0, ll, |img| {
+                *img = Image::blank(3, 3, Depth::Rgba, 0).unwrap();
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+    );
+    assert_eq!(link_sprite.cel_extra(0, ll), None);
+    assert_eq!(link_sprite.cel_extra(1, ll), None);
+}

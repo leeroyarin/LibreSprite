@@ -310,6 +310,7 @@ impl Sprite {
             .cel(from.0, from.1)
             .ok_or(Error::Invalid("missing source cel"))?
             .clone();
+        let extra = self.cel_extra(from.0, from.1).copied();
         if linked {
             if from.1 != to.1 || from.0 >= to.0 {
                 return Err(Error::Invalid(
@@ -324,7 +325,13 @@ impl Sprite {
             .ok_or(Error::Invalid("missing source pixels"))?;
         incoming.data = CelData::Pixels(source.clone());
         let from_background = self.layer(from.1).is_some_and(crate::Layer::background);
-        self.put_timeline_cel(to, incoming, from_background, background_fill)
+        let to_background = self.layer(to.1).is_some_and(crate::Layer::background);
+        let mut changed = self.put_timeline_cel(to, incoming, from_background, background_fill)?;
+        if !to_background && self.cel_extra(to.0, to.1).copied() != extra {
+            self.set_cel_extra(to.0, to.1, extra)?;
+            changed = true;
+        }
+        Ok(changed)
     }
 
     /// Puts an unlinked copy of a cel at `to`. The cel may come from another
@@ -371,12 +378,14 @@ impl Sprite {
     }
 
     fn insert_timeline_cel(&mut self, to: (u16, LayerId), incoming: Cel) -> bool {
-        if self.cel(to.0, to.1) == Some(&incoming) {
+        if self.cel(to.0, to.1) == Some(&incoming) && self.cel_extra(to.0, to.1).is_none() {
             return false;
         }
         // Replacing a link with another link must not alter the cels that used its former pixels.
         self.detach_cel_dependents(to);
-        self.frames[usize::from(to.0)].cels.insert(to.1, incoming);
+        let frame = &mut self.frames[usize::from(to.0)];
+        frame.cels.insert(to.1, incoming);
+        frame.cel_extras.remove(&to.1);
         true
     }
 
@@ -487,11 +496,11 @@ impl Sprite {
             object.set_had_cels(true);
         }
         let frame = &mut self.frames[usize::from(at.0)];
+        frame.cel_extras.remove(&at.1);
         if let Some(cel) = cel {
             frame.cels.insert(at.1, cel);
         } else {
             frame.cels.remove(&at.1);
-            frame.cel_extras.remove(&at.1);
         }
     }
 

@@ -399,22 +399,31 @@ impl Sprite {
         layer: LayerId,
         edit: impl FnOnce(&mut Image) -> std::result::Result<(), E>,
     ) -> std::result::Result<bool, E> {
-        let Some(frame) = self.image_frame(frame, layer) else {
+        let Some(root_frame) = self.image_frame(frame, layer) else {
             return Ok(false);
         };
         let Some(Cel {
             data: CelData::Pixels(image),
             ..
-        }) = self.frames[usize::from(frame)].cels.get_mut(&layer)
+        }) = self.frames[usize::from(root_frame)].cels.get_mut(&layer)
         else {
             return Ok(false);
         };
+        let old_size = (image.width(), image.height());
         let mut updated = image.clone();
         edit(&mut updated)?;
         if updated.depth() != image.depth() {
             return Ok(false);
         }
+        let resized = (updated.width(), updated.height()) != old_size;
         *image = updated;
+        if resized {
+            for index in 0..self.frames.len() as u16 {
+                if self.image_frame(index, layer) == Some(root_frame) {
+                    self.frames[usize::from(index)].cel_extras.remove(&layer);
+                }
+            }
+        }
         Ok(true)
     }
 
@@ -502,6 +511,7 @@ impl Sprite {
         scaled.height = dimension(self.height)?;
         image::buffer_len(scaled.width, scaled.height, self.depth)?;
         for frame in &mut scaled.frames {
+            frame.cel_extras.clear();
             for cel in frame.cels.values_mut() {
                 cel.x = scale_coordinate(cel.x, factor)?;
                 cel.y = scale_coordinate(cel.y, factor)?;
@@ -519,6 +529,9 @@ impl Sprite {
         let mut cropped = self.clone();
         cropped.width = area.w;
         cropped.height = area.h;
+        for frame in &mut cropped.frames {
+            frame.cel_extras.clear();
+        }
         for cel in cropped
             .frames
             .iter_mut()
@@ -773,17 +786,19 @@ impl Sprite {
             Ok(())
         };
         if origin.is_some_and(|cel| matches!(cel.data, CelData::Pixels(_))) {
-            let cel = self.frames[usize::from(frame)]
-                .cels
-                .get_mut(&layer)
-                .unwrap();
+            let target = &mut self.frames[usize::from(frame)];
+            let cel = target.cels.get_mut(&layer).unwrap();
             let CelData::Pixels(image) = &mut cel.data else {
                 unreachable!("an existing pixel cel was just checked");
             };
             grow(image)?;
             cel.x = x;
             cel.y = y;
-            return Ok(paint(image));
+            let modified = paint(image);
+            if modified || !same_bounds {
+                target.cel_extras.remove(&layer);
+            }
+            return Ok(modified);
         }
         let mut image = if let Some(previous) = previous {
             let mut image = previous.clone();
@@ -802,7 +817,9 @@ impl Sprite {
                 cel.z = old.z;
                 cel.user_data.clone_from(&old.user_data);
             }
-            self.frames[usize::from(frame)].cels.insert(layer, cel);
+            let target = &mut self.frames[usize::from(frame)];
+            target.cels.insert(layer, cel);
+            target.cel_extras.remove(&layer);
         }
         Ok(changed)
     }

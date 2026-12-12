@@ -277,6 +277,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                 }
                 USER_DATA => {
                     let (data, has_unknown) = read_user_data(&mut chunk)?;
+                    let was_cel = matches!(anchor, Anchor::Cel(_));
                     match anchor {
                         Anchor::Sprite => {
                             sprite.user_data = data;
@@ -301,6 +302,9 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                         Anchor::Opaque => {
                             unhandled.insert(kind);
                         }
+                    }
+                    if !was_cel {
+                        last_cel = None;
                     }
                     if has_unknown {
                         unhandled.insert(kind);
@@ -487,7 +491,13 @@ fn read_cel(
     let z = chunk.i16()?;
     chunk.skip(5)?;
     let data = match kind {
-        1 => CelData::Link(chunk.u16()?),
+        1 => {
+            let link = chunk.u16()?;
+            if !chunk.remaining.is_empty() {
+                return Err(Error::Invalid("trailing bytes in ASE linked cel"));
+            }
+            CelData::Link(link)
+        }
         0 | 2 => {
             let width = chunk.u16()?;
             let height = chunk.u16()?;
@@ -504,6 +514,9 @@ fn read_cel(
             let mut image = Image::blank(width, height, depth, 0)?;
             if kind == 0 {
                 image.replace_bytes(chunk.take(length)?)?;
+                if !chunk.remaining.is_empty() {
+                    return Err(Error::Invalid("trailing bytes in ASE raw cel"));
+                }
             } else {
                 // Reserve one byte to distinguish an exact output from an overlong stream.
                 let required = length + 1;
@@ -853,6 +866,11 @@ pub fn encode_with_options(
             chunks.cel(position, cel, extra, sprite.depth, options.raw_cels)?;
         }
         for unknown in frame.unknown_chunks() {
+            if is_reserved_chunk_kind(unknown.kind()) {
+                return Err(Error::Invalid(
+                    "unknown ASE chunk uses a reserved chunk type",
+                ));
+            }
             chunks.push(unknown.kind(), unknown.data())?;
         }
         let mut frame_header = Vec::with_capacity(16);
@@ -875,6 +893,28 @@ pub fn encode_with_options(
     writer.write_all(&length.to_le_bytes())?;
     writer.seek(SeekFrom::Start(end))?;
     Ok(())
+}
+
+fn is_reserved_chunk_kind(kind: u16) -> bool {
+    matches!(
+        kind,
+        0x0004
+            | 0x000b
+            | 0x0011
+            | LAYER
+            | CEL
+            | CEL_EXTRA
+            | COLOR_PROFILE
+            | EXTERNAL_FILES
+            | MASK_DEPRECATED
+            | PATH_UNUSED
+            | TAGS
+            | PALETTE
+            | USER_DATA
+            | SLICE_DEPRECATED
+            | SLICE
+            | TILESET
+    )
 }
 
 struct Chunks {

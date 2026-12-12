@@ -108,6 +108,9 @@ impl Sprite {
                 if let Some(cel) = frame.cels.get(&original).cloned() {
                     frame.cels.insert(copy.id(), cel);
                 }
+                if let Some(extra) = frame.cel_extras.get(&original).copied() {
+                    frame.cel_extras.insert(copy.id(), extra);
+                }
             }
         }
         self.layers.splice(end..end, copies);
@@ -261,6 +264,7 @@ impl Sprite {
         for (frame, replacement) in self.frames.iter_mut().zip(merged) {
             if let Some(cel) = replacement {
                 frame.cels.insert(dest, cel);
+                frame.cel_extras.remove(&dest);
             }
         }
         self.remove_layer(source)?;
@@ -354,6 +358,7 @@ impl Sprite {
         self.layers.insert(0, background);
         for (frame, cel) in self.frames.iter_mut().zip(cels) {
             frame.cels.insert(layer, cel);
+            frame.cel_extras.remove(&layer);
         }
         Ok(())
     }

@@ -335,7 +335,12 @@ pub struct UnknownChunk {
 
 impl UnknownChunk {
     pub fn new(kind: u16, data: Vec<u8>) -> Result<Self> {
-        if u32::try_from(data.len().saturating_add(6)).is_err() {
+        if data
+            .len()
+            .checked_add(6)
+            .and_then(|size| u32::try_from(size).ok())
+            .is_none()
+        {
             return Err(Error::Invalid("unknown ASE chunk exceeds 32-bit size"));
         }
         Ok(Self { kind, data })
