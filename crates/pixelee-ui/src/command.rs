@@ -8,6 +8,10 @@ pub enum Command {
     Save,
     Script,
     ExportPng,
+    ExportOptions,
+    ImportSheet,
+    ExportSheet,
+    Filter,
     SaveCopy,
     OpenWithApp,
     OpenInFolder,
@@ -110,6 +114,38 @@ pub struct CommandSpec {
 }
 
 pub const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        command: Command::ExportOptions,
+        legacy_id: "ExportFrame",
+        label: "Export Options…",
+        group: Group::File,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::ImportSheet,
+        legacy_id: "ImportSpriteSheet",
+        label: "Import Sprite Sheet…",
+        group: Group::File,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::ExportSheet,
+        legacy_id: "ExportSpriteSheet",
+        label: "Export Sprite Sheet…",
+        group: Group::File,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::Filter,
+        legacy_id: "FilterDialog",
+        label: "Filters…",
+        group: Group::Sprite,
+        toolbar: false,
+        shortcuts: &[],
+    },
     CommandSpec {
         command: Command::CanvasSize,
         legacy_id: "CanvasSize",

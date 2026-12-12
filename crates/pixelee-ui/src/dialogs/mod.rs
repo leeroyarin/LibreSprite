@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+pub(crate) mod output;
+
 use crate::command::{Command, CommandSpec};
 use egui::{Button, Context, Response, Role, Ui, Vec2, WidgetInfo};
 

@@ -4,7 +4,7 @@
 
 Start from the GitHub branch **work**. Read the [agent instructions](../../../AGENTS.md), [migration board](../../../MIGRATION.md#7-task-board), [architecture rules](../../../RULES.md), and [project handoff](../../../HANDOFF.md). Use the current task cards and lane logs to confirm readiness and ownership before editing.
 
-**Next A3 task is U04, the layers panel**, if its scope is still free. [U01](../tasks/U01.md) and [E07](../tasks/E07.md) are Done. [U03](../tasks/U03.md) is integrated at 2c35d1c6d. Its 544 workspace tests and 81 post-commit tests passed. A4 review was requested, and [U12](../tasks/U12.md) covers live desktop input. [U03 test evidence](../coverage/ui-timeline.md)
+**Next A3 task is U08, preferences, shortcuts and themes**, if its scope is still free. U04, U05, U06 and U09 are complete. U06 adds desktop export options, sprite sheet import and export, and live filter previews. U12 covers native desktop acceptance after U08. See the [U06 task card](../tasks/U06.md) and [project handoff](../../../HANDOFF.md) for verification.
 
 [U02](../tasks/U02.md), [A01](../tasks/A01.md), [A07](../tasks/A07.md), and [P07](../tasks/P07.md) are Done. The plan, task cards, and verification notes are tracked on work. Rebuild locally using the pinned Rust toolchain. The handoff requires no local build output or carryover patches.
 

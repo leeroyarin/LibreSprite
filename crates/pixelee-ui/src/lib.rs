@@ -24,7 +24,9 @@ mod toolbox;
 pub mod view;
 
 #[cfg(feature = "desktop")]
-pub use desktop::{ScriptRunner, run};
+pub use desktop::{ScriptRunner, SheetOperation, SheetRunner, run, run_with_sheets};
+#[cfg(feature = "desktop")]
+pub use dialogs::output::{SheetLayout, SheetSettings};
 
 pub const NAME: &str = "Pixelee Studio";
 pub const APP_ID: &str = "io.github.leeroyarin.pixeleestudio";

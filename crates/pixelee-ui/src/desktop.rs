@@ -4,6 +4,7 @@ mod canvas;
 
 use crate::color::{self, ColorPanel};
 use crate::command::{COMMANDS, Command, Group, Modifiers as ShortcutModifiers};
+use crate::dialogs::output::{Output, OutputDialog, SheetSettings};
 use crate::files::{RecentFiles, open_associated, same_path};
 use crate::layers;
 use crate::timeline::{self, OnionSkin, Playback, TagDialog, TagDraft};
@@ -62,7 +63,23 @@ impl DroppedFile for SdlDroppedFile {
 pub type ScriptRunner =
     fn(&Path, Option<&Path>, &mut pixelee_editor::Document) -> Result<Option<pixelee_editor::Edit>>;
 
+pub enum SheetOperation {
+    Import(SheetSettings),
+    Export(PathBuf, SheetSettings),
+}
+
+pub type SheetRunner =
+    fn(&mut pixelee_editor::Document, SheetOperation) -> Result<Option<pixelee_editor::Edit>>;
+
 pub fn run(paths: Vec<PathBuf>, script_runner: Option<ScriptRunner>) -> Result<()> {
+    run_with_sheets(paths, script_runner, None)
+}
+
+pub fn run_with_sheets(
+    paths: Vec<PathBuf>,
+    script_runner: Option<ScriptRunner>,
+    sheet_runner: Option<SheetRunner>,
+) -> Result<()> {
     let _ = sdl3::hint::set("SDL_APP_ID", APP_ID);
     let _ = sdl3::hint::set("SDL_APP_NAME", NAME);
 
@@ -91,6 +108,7 @@ pub fn run(paths: Vec<PathBuf>, script_runner: Option<ScriptRunner>) -> Result<(
     });
 
     let mut editor = Editor::new(paths, Some(video.clone()), script_runner);
+    editor.sheet_runner = sheet_runner;
     if let Some(warning) = font_warning {
         editor.append_status(&warning);
     }
@@ -1042,6 +1060,8 @@ struct Editor {
     about_open: bool,
     new_sprite: Option<crate::dialogs::NewSprite>,
     sprite_dialog: Option<crate::dialogs::SpriteDraft>,
+    output_dialog: OutputDialog,
+    sheet_runner: Option<SheetRunner>,
     grid_dialog: Option<GridSettings>,
     pending_close_view: Option<usize>,
     last_viewport_size: Vec2,
@@ -1103,6 +1123,8 @@ impl Editor {
             about_open: false,
             new_sprite: None,
             sprite_dialog: None,
+            output_dialog: OutputDialog::default(),
+            sheet_runner: None,
             grid_dialog: None,
             pending_close_view: None,
             last_viewport_size: Vec2::new(640.0, 480.0),
@@ -1559,6 +1581,98 @@ impl Editor {
         }
     }
 
+    fn apply_output(&mut self, action: Output, window: Option<&Window>) {
+        let output_path = |ext: &str| {
+            let mut dialog = rfd::FileDialog::new()
+                .add_filter(ext, &[ext])
+                .set_file_name(format!("sprite.{ext}"));
+            if let Some(window) = window {
+                dialog = dialog.set_parent(window);
+            }
+            dialog.save_file().map(|path| path.with_extension(ext))
+        };
+        let result: Result<Option<pixelee_editor::Edit>> = match action {
+            Output::Frame(ext, quality) => {
+                use pixelee_codecs::{ExportOptions, JpegOptions, WebpOptions};
+                let Some(path) = output_path(ext) else { return };
+                if self.output_is_open(&path) {
+                    return;
+                }
+                let options = match ext {
+                    "jpg" => ExportOptions::Jpeg(JpegOptions { quality }),
+                    "webp" => ExportOptions::Webp(WebpOptions {
+                        lossless: false,
+                        quality,
+                        ..WebpOptions::default()
+                    }),
+                    _ => ExportOptions::None,
+                };
+                let doc = &self.doc().editor;
+                match pixelee_codecs::save_frame_with_options(
+                    doc.sprite(),
+                    doc.frame(),
+                    &path,
+                    &options,
+                ) {
+                    Ok(()) => {
+                        self.status = format!("Exported {}", path.display());
+                        Ok(None)
+                    }
+                    Err(error) => Err(error.into()),
+                }
+            }
+            Output::Import(settings) => {
+                let Some(run) = self.sheet_runner else { return };
+                run(&mut self.doc_mut().editor, SheetOperation::Import(settings))
+            }
+            Output::Sheet(settings) => {
+                let Some(run) = self.sheet_runner else { return };
+                let Some(path) = output_path("png") else {
+                    return;
+                };
+                if self.output_is_open(&path)
+                    || (settings.metadata && self.output_is_open(&path.with_extension("json")))
+                {
+                    return;
+                }
+                match run(
+                    &mut self.doc_mut().editor,
+                    SheetOperation::Export(path.clone(), settings),
+                ) {
+                    Ok(edit) => {
+                        self.status = format!("Exported {}", path.display());
+                        Ok(edit)
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            Output::Filter(filter, target) => self
+                .doc_mut()
+                .editor
+                .apply_filter(&filter, target)
+                .map_err(Into::into),
+        };
+        match result {
+            Ok(Some(edit)) => self.record_active_doc_edit(edit),
+            Ok(None) => {}
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    fn output_is_open(&mut self, path: &Path) -> bool {
+        if self.documents.iter().any(|entry| {
+            entry
+                .doc
+                .path
+                .as_ref()
+                .is_some_and(|current| same_path(current, path))
+        }) {
+            self.status = "Choose an export destination that is not open in Pixelee Studio.".into();
+            return true;
+        }
+        false
+    }
+
     fn export_png(&mut self, window: Option<&Window>) {
         let png = export_picker_format();
         let ext = png.primary_extension();
@@ -1695,6 +1809,8 @@ impl Editor {
         match command {
             Command::OpenWithApp | Command::OpenInFolder => self.doc().path.is_some(),
             Command::Script => self.script_runner.is_some(),
+            Command::ImportSheet | Command::ExportSheet => self.sheet_runner.is_some(),
+            Command::Filter => self.doc().editor.layer().is_some(),
             Command::SavePalette => {
                 let editor = &self.doc().editor;
                 !editor.sprite().palette(editor.frame()).is_empty()
@@ -1740,6 +1856,17 @@ impl Editor {
             Command::SaveAs => self.save(true, window),
             Command::Script => self.run_script(window),
             Command::ExportPng => self.export_png(window),
+            Command::ExportOptions
+            | Command::ImportSheet
+            | Command::ExportSheet
+            | Command::Filter => {
+                self.finish_gesture();
+                self.playback = None;
+                self.preview_playback = None;
+                let index = self.doc_index(self.views[self.active_view].doc_id);
+                self.output_dialog
+                    .open(command, self.documents[index].doc.editor.sprite());
+            }
             Command::SaveCopy => self.save_copy(window),
             Command::OpenWithApp => self.show_associated(false),
             Command::OpenInFolder => self.show_associated(true),
@@ -3258,6 +3385,7 @@ impl Editor {
             if self.fullscreen_preview.active
                 || self.new_sprite.is_some()
                 || self.sprite_dialog.is_some()
+                || self.output_dialog.kind.is_some()
                 || self.layers.properties_open()
                 || self.colors.editor_open()
             {
@@ -3307,6 +3435,15 @@ impl Editor {
                 Ok(Some(edit)) => self.record_active_doc_edit(edit),
                 Ok(None) => {}
                 Err(error) => self.status = error.to_string(),
+            }
+        }
+        if self.pending_close_document().is_none() && !self.should_close {
+            let index = self.doc_index(self.views[self.active_view].doc_id);
+            if let Some(action) = self
+                .output_dialog
+                .show(&ctx, &self.documents[index].doc.editor)
+            {
+                self.apply_output(action, window);
             }
         }
         crate::dialogs::about(&ctx, &mut self.about_open);

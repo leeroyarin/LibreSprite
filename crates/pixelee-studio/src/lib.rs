@@ -50,7 +50,69 @@ fn launch(files: Vec<PathBuf>) -> Result<()> {
     });
     #[cfg(not(feature = "scripting"))]
     let runner = None;
-    pixelee_ui::run(files, runner)
+    pixelee_ui::run_with_sheets(files, runner, Some(run_sheet))
+}
+
+#[cfg(feature = "desktop")]
+fn run_sheet(
+    doc: &mut pixelee_editor::Document,
+    operation: pixelee_ui::SheetOperation,
+) -> Result<Option<Edit>> {
+    use pixelee_ui::{SheetLayout, SheetOperation};
+    match operation {
+        SheetOperation::Import(settings) => {
+            let layout = match settings.layout {
+                SheetLayout::Rows | SheetLayout::Packed => atlas::GridLayout::Rows,
+                SheetLayout::Columns => atlas::GridLayout::Columns,
+                SheetLayout::Horizontal => atlas::GridLayout::Horizontal,
+                SheetLayout::Vertical => atlas::GridLayout::Vertical,
+            };
+            let frame = doc.frame();
+            let edit = atlas::import_grid(
+                doc.session_mut(),
+                atlas::GridImport {
+                    frame,
+                    tile: settings.tile,
+                    layout,
+                    partial_tiles: settings.partial,
+                },
+            )?;
+            if edit.is_some() {
+                doc.set_frame(0);
+                if let Some(layer) = doc.sprite().layer_id_at(0) {
+                    doc.set_layer(layer);
+                }
+            }
+            Ok(edit)
+        }
+        SheetOperation::Export(path, settings) => {
+            let layout = match settings.layout {
+                SheetLayout::Rows => atlas::Layout::Rows,
+                SheetLayout::Columns => atlas::Layout::Columns,
+                SheetLayout::Horizontal => atlas::Layout::Horizontal,
+                SheetLayout::Vertical => atlas::Layout::Vertical,
+                SheetLayout::Packed => atlas::Layout::Packed,
+            };
+            let sprite = doc.sprite();
+            let input = atlas::Input {
+                path: std::path::Path::new("sprite.ase"),
+                sprite,
+                layer: None,
+                frames: (0, (sprite.frames().len() - 1) as u16),
+                tag: None,
+            };
+            let options = atlas::Options {
+                data: settings.metadata.then(|| path.with_extension("json")),
+                image: Some(path),
+                layout,
+                trim: settings.trim,
+                shape: settings.spacing,
+                ..atlas::Options::default()
+            };
+            atlas::export(&[input], &options)?;
+            Ok(None)
+        }
+    }
 }
 
 #[cfg(not(feature = "desktop"))]
@@ -72,4 +134,53 @@ fn extract_extension(args: Vec<OsString>) -> Result<()> {
 #[cfg(not(feature = "extensions"))]
 fn extract_extension(_args: Vec<OsString>) -> Result<()> {
     Err("--extract-extension requires a build with --features extensions".into())
+}
+
+#[cfg(all(test, feature = "desktop"))]
+#[test]
+fn desktop_sheet_host_imports_and_exports_with_metadata() {
+    use pixelee_core::{Depth, Image, Rect, Sprite};
+    use pixelee_ui::{SheetLayout, SheetOperation, SheetSettings};
+
+    let mut source = Image::blank(4, 2, Depth::Rgba, 0).unwrap();
+    source.set_pixel(0, 0, &[220, 10, 20, 255]);
+    source.set_pixel(2, 0, &[20, 220, 10, 255]);
+    let original = Sprite::from_image(source).unwrap();
+    let mut doc = pixelee_editor::Document::new(pixelee_codecs::Project::new(original.clone()));
+    let settings = SheetSettings {
+        tile: Rect {
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 2,
+        },
+        layout: SheetLayout::Horizontal,
+        partial: false,
+        trim: false,
+        metadata: true,
+        spacing: 0,
+    };
+    assert!(
+        run_sheet(&mut doc, SheetOperation::Import(settings))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(doc.sprite().frames().len(), 2);
+    let out = tempfile::tempdir().unwrap();
+    let png = out.path().join("sheet.png");
+    assert!(
+        run_sheet(&mut doc, SheetOperation::Export(png.clone(), settings))
+            .unwrap()
+            .is_none()
+    );
+    let exported = pixelee_codecs::Project::open(&png).unwrap();
+    assert_eq!(
+        exported.sprite.render(0, None, false).unwrap(),
+        original.render(0, None, false).unwrap()
+    );
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(png.with_extension("json")).unwrap()).unwrap();
+    assert_eq!(metadata["frames"].as_object().unwrap().len(), 2);
+    doc.undo().unwrap();
+    assert_eq!(doc.sprite(), &original);
 }
