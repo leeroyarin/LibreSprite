@@ -4,7 +4,7 @@
 
 Start from the GitHub branch **work**. Read the [agent instructions](../../../AGENTS.md), [migration board](../../../MIGRATION.md#7-task-board), [architecture rules](../../../RULES.md), and [project handoff](../../../HANDOFF.md). Use the current task cards and lane logs to confirm readiness and ownership before editing.
 
-**Next A3 task is [U12](../tasks/U12.md), native runtime acceptance.** U08 is Done in the shared checkout. Commit bd521a579 expands the migration to existing Pixelee profiles and restores supported legacy settings and assets. The original profile data remains available in the local legacy-libresprite archive. See the [U08 card](../tasks/U08.md) and [project handoff](../../../HANDOFF.md) for the 97 passing Windows tests, verification limits, and source commits.
+**Resume [U12](../tasks/U12.md), native runtime acceptance.** U08 is Done at bd521a579 with 97 passing Windows tests. U12 has two successful native Windows launches and verified persistence of migrated profile data. The [runtime matrix](../runtime-checks.md) records the remaining current-revision interactive Windows checks and macOS and Linux desktop runs.
 
 [U02](../tasks/U02.md), [A01](../tasks/A01.md), [A07](../tasks/A07.md), and [P07](../tasks/P07.md) are Done. The plan, task cards, and verification notes are tracked on work. Rebuild locally using the pinned Rust toolchain. The handoff requires no local build output or carryover patches.
 
