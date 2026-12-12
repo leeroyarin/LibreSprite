@@ -1323,6 +1323,15 @@ impl Editor {
         self.next_doc_id += 1;
         let view_id = self.alloc_view_id();
         let mut view = ViewState::with_zoom(self.default_zoom());
+        let sprite_grid = doc.editor.sprite().grid();
+        if !sprite_grid.is_empty() {
+            view.grid = GridSettings::new(
+                sprite_grid.x(),
+                sprite_grid.y(),
+                sprite_grid.width(),
+                sprite_grid.height(),
+            );
+        }
         if let Some(profile) = &self.profile {
             profile.legacy.apply_view(&mut view);
             if let Some(path) = &doc.path {
@@ -3389,6 +3398,32 @@ impl Editor {
             });
     }
 
+    fn apply_sprite_edit(&mut self, sprite_edit: crate::dialogs::SpriteEdit) {
+        let properties_grid = match &sprite_edit {
+            crate::dialogs::SpriteEdit::Geometry(
+                pixelee_editor::commands::sprite::SpriteCommand::Properties { grid, .. },
+            ) => Some(*grid),
+            _ => None,
+        };
+        let result = sprite_edit.apply(&mut self.doc_mut().editor);
+        match result {
+            Ok(Some(edit)) => {
+                if let Some(grid) = properties_grid {
+                    let view = &mut self.view_mut().view;
+                    if grid.is_empty() {
+                        view.show_grid = false;
+                    } else {
+                        view.grid =
+                            GridSettings::new(grid.x(), grid.y(), grid.width(), grid.height());
+                    }
+                }
+                self.record_active_doc_edit(edit);
+            }
+            Ok(None) => {}
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
     fn grid_settings_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut grid) = self.grid_dialog else {
             return;
@@ -3587,15 +3622,10 @@ impl Editor {
         }
         if self.pending_close_document().is_none()
             && !self.should_close
-            && let Some(edit) =
+            && let Some(sprite_edit) =
                 crate::dialogs::sprite_edit(&ctx, &mut self.sprite_dialog, self.colors.background())
         {
-            let result = edit.apply(&mut self.doc_mut().editor);
-            match result {
-                Ok(Some(edit)) => self.record_active_doc_edit(edit),
-                Ok(None) => {}
-                Err(error) => self.status = error.to_string(),
-            }
+            self.apply_sprite_edit(sprite_edit);
         }
         if self.pending_close_document().is_none() && !self.should_close {
             let index = self.doc_index(self.views[self.active_view].doc_id);
@@ -4733,5 +4763,92 @@ mod tests {
         let mut out = ctx.run_ui(raw, |ui| editor.ui(ui, None));
         out.textures_delta.clear();
         assert_eq!(editor.view().view.zoom, before_zoom);
+    }
+
+    #[test]
+    fn sprite_properties_modal_syncs_grid_and_renders_in_egui() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom_grid.ase");
+        let mut sprite = Sprite::blank(16, 16, Depth::Rgba).unwrap();
+        sprite.set_grid(pixelee_core::SpriteGrid::new(2, -1, 10, 12));
+        sprite.set_pixel_ratio(pixelee_core::PixelRatio::new(2, 1).unwrap());
+        Project::new(sprite).save(&path).unwrap();
+
+        let mut editor = test_editor(vec![path]);
+        assert_eq!(editor.view().view.grid, GridSettings::new(2, -1, 10, 12));
+        assert_eq!(
+            editor.doc().editor.sprite().pixel_ratio(),
+            pixelee_core::PixelRatio::new(2, 1).unwrap()
+        );
+
+        let ctx = egui::Context::default();
+        assert!(load_fonts(&ctx).is_none());
+        let raw = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
+            ..Default::default()
+        };
+
+        editor.dispatch(Command::SpriteProperties, None);
+        assert!(matches!(
+            editor.sprite_dialog,
+            Some(crate::dialogs::SpriteDraft::Properties { .. })
+        ));
+        let mut out = ctx.run_ui(raw(), |ui| editor.ui(ui, None));
+        assert!(!out.shapes.is_empty());
+        out.textures_delta.clear();
+
+        // Cancel via Escape closes the modal without modifying the sprite.
+        let esc = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
+            events: vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(esc, |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        assert!(editor.sprite_dialog.is_none());
+        assert_eq!(
+            editor.doc().editor.sprite().grid(),
+            pixelee_core::SpriteGrid::new(2, -1, 10, 12)
+        );
+
+        // Applying SpriteProperties syncs non-empty grid to view.grid and clears show_grid when empty.
+        editor.view_mut().view.show_grid = true;
+        editor.apply_sprite_edit(crate::dialogs::SpriteEdit::Geometry(
+            pixelee_editor::commands::sprite::SpriteCommand::Properties {
+                pixel_ratio: pixelee_core::PixelRatio::new(1, 2).unwrap(),
+                grid: pixelee_core::SpriteGrid::new(-4, 3, 6, 8),
+                transparent: None,
+            },
+        ));
+        assert_eq!(
+            editor.doc().editor.sprite().pixel_ratio(),
+            pixelee_core::PixelRatio::new(1, 2).unwrap()
+        );
+        assert_eq!(editor.view().view.grid, GridSettings::new(-4, 3, 6, 8));
+        assert!(editor.view().view.show_grid);
+
+        editor.apply_sprite_edit(crate::dialogs::SpriteEdit::Geometry(
+            pixelee_editor::commands::sprite::SpriteCommand::Properties {
+                pixel_ratio: pixelee_core::PixelRatio::new(1, 2).unwrap(),
+                grid: pixelee_core::SpriteGrid::NONE,
+                transparent: None,
+            },
+        ));
+        assert!(!editor.view().view.show_grid);
+        assert_eq!(
+            editor.doc().editor.sprite().grid(),
+            pixelee_core::SpriteGrid::NONE
+        );
+        editor.undo(false);
+        assert_eq!(
+            editor.doc().editor.sprite().grid(),
+            pixelee_core::SpriteGrid::new(-4, 3, 6, 8)
+        );
     }
 }
