@@ -27,13 +27,18 @@ impl Selecting {
         let modifiers = context.modifiers;
         let mode = if modifiers.subtract_selection {
             SelectionMode::Subtract
+        } else if modifiers.intersect_selection {
+            SelectionMode::Intersect
         } else if modifiers.add_selection {
             SelectionMode::Add
         } else {
             mode
         };
         let start = match (mode, context.sprite.selection().active()) {
-            (SelectionMode::Add | SelectionMode::Subtract, Some(mask)) => mask.clone(),
+            (
+                SelectionMode::Add | SelectionMode::Subtract | SelectionMode::Intersect,
+                Some(mask),
+            ) => mask.clone(),
             _ => Mask::default(),
         };
         let command = Command::Select(start.clone());

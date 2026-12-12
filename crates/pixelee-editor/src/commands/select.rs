@@ -7,7 +7,8 @@
 
 use pixelee_codecs::Result;
 use pixelee_core::{
-    BrushType, Depth, Image, LayerId, Mask, Modification, Rect, Rgba, Selection, Sprite,
+    BrushType, Depth, Image, LayerId, Mask, Modification, Rect, Rgba, Selection, SelectionMode,
+    Sprite,
 };
 
 use crate::{Edit, Region, Session};
@@ -25,12 +26,14 @@ pub enum SelectCommand {
     Reselect,
     /// Selects the rest of the canvas, or everything without a selection.
     Invert,
-    /// Selects the pixels of a cel within `tolerance` of `color`.
+    /// Selects the pixels of a cel within `tolerance` of `color`, combined
+    /// with the shown selection by `mode`.
     ByColor {
         frame: u16,
         layer: LayerId,
         color: Rgba,
         tolerance: u8,
+        mode: SelectionMode,
     },
     /// Selects the rectangle around a cel's content.
     Content {
@@ -100,6 +103,7 @@ fn next_selection(sprite: &Sprite, command: SelectCommand) -> Result<Option<Sele
             layer,
             color,
             tolerance,
+            mode,
         } => {
             let (Some(cel), Some(image)) = (sprite.cel(frame, layer), sprite.image(frame, layer))
             else {
@@ -108,7 +112,9 @@ fn next_selection(sprite: &Sprite, command: SelectCommand) -> Result<Option<Sele
             let native = sprite.native_color(frame, color)?;
             let mut mask = Mask::by_color(image, &native, tolerance);
             mask.offset(cel.x.into(), cel.y.into());
-            shown(mask)
+            // Like the selection tools, a hidden selection counts as empty.
+            let start = current.active().cloned().unwrap_or_default();
+            shown(start.combine(&mask, mode))
         }
         SelectCommand::Content { frame, layer } => {
             let (Some(cel), Some(image)) = (sprite.cel(frame, layer), sprite.image(frame, layer))

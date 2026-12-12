@@ -150,8 +150,8 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Intersect | Replace, add, subtract and intersect with each selection tool and with color range. | `selection_modes_with_every_tool` | P26 | Ignored (awaiting P26) |
-| Range transform | With a range of layers, frames or cels, flip, rotate, scale and clear apply to every cel in one undo step; with no range only the active cel changes; the preference turns it off. | `transform_applies_to_timeline_range` | P26 | Ignored (awaiting P26) |
+| Intersect | Replace, add, subtract and intersect with each selection tool and with color range. | `selection_modes::selection_modes_with_every_tool`, `selection_modes::intersect_starts_from_the_shown_selection_only`, `selection_modes::intersect_keys_select_inside_the_selection_and_take_their_turn`, `selection_modes::color_range_honours_every_selection_mode` | P26 | Covered |
+| Range transform | With a range of layers, frames or cels, flip, rotate, scale and clear apply to every cel in one undo step; with no range only the active cel changes; the preference turns it off. | `range_transform::transform_applies_to_timeline_range`, `range_transform::without_a_range_or_with_range_transforms_off_only_the_active_cel_changes`, `range_transform::clear_hides_the_selection_and_reports_locked_layers` | P26 | Covered (the preference is the Document's `set_range_transforms` flag; its Preferences control belongs to U08) |
 | Skew | Skew from the handles with the default and a custom pivot. | `skew_with_pivot` | P27 | Ignored (awaiting P27) |
 | New layer via copy or cut | With and without a selection, and on a background layer. | `new_layer_via_copy_and_cut` | P27 | Ignored (awaiting P27) |
 | Paste Special | Paste as a new sprite, a new layer and a new reference layer. | `paste_special_targets` | P27 | Ignored (awaiting P27) |

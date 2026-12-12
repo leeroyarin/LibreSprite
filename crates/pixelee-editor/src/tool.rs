@@ -90,8 +90,11 @@ pub struct Modifiers {
     /// Adds to the selection instead of the selection tool's mode (Shift).
     pub add_selection: bool,
     /// Subtracts from the selection (Shift+Alt, or the secondary button).
-    /// This wins over `add_selection`.
+    /// This wins over `add_selection` and `intersect_selection`.
     pub subtract_selection: bool,
+    /// Intersects with the selection (Ctrl+Shift, as in Aseprite). This
+    /// wins over `add_selection`.
+    pub intersect_selection: bool,
     /// Starts moving a copy of the selected pixels instead of cutting them
     /// (Ctrl).
     pub copy_selection: bool,

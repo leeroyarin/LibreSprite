@@ -29,6 +29,8 @@ pub enum SelectionMode {
     Replace,
     Add,
     Subtract,
+    /// Keeps only the pixels in both the selection and the shape.
+    Intersect,
 }
 
 /// How [`Mask::modify`] changes the selection edge.
@@ -402,6 +404,7 @@ impl Mask {
             SelectionMode::Replace => shape.clone(),
             SelectionMode::Add => self.union(shape),
             SelectionMode::Subtract => self.subtract(shape),
+            SelectionMode::Intersect => self.intersect(shape),
         }
     }
 

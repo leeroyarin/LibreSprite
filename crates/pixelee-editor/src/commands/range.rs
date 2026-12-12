@@ -12,7 +12,7 @@ use pixelee_core::{
     Rgba, Selection, Sprite, TiledMode,
 };
 
-use crate::commands::clipboard::clear_value;
+use crate::commands::clipboard::{clear_mask, clear_value};
 use crate::commands::transform::{
     area_region, background_value, flip_mask, flip_pixels, intersect, linked_frames, position,
     turned_cels, turned_mask,
@@ -229,6 +229,46 @@ impl Session {
                 changed |= sprite.clear_timeline_cel((at.frame, at.layer), None)?;
             }
             Ok(changed.then_some(Region::Document))
+        })?;
+        Ok(RangeCut {
+            edit,
+            locked_layers,
+        })
+    }
+
+    /// Clears the selected pixels of each pixel-editable range cel, like
+    /// LibreSprite's Clear: pixels that linked frames share are cleared
+    /// once, background layers take `background`, other layers are trimmed,
+    /// and the selection is then hidden. Without a shown selection the
+    /// range's cels are cleared as by [`Session::cut_range`]. One undo step.
+    pub fn clear_range(&mut self, range: &CelRange, background: Rgba) -> Result<RangeCut> {
+        let sprite = self.sprite();
+        let Some(mask) = sprite.selection().active().cloned() else {
+            return self.cut_range(range, background);
+        };
+        let targets = range.cels_for(sprite, CelTarget::Pixels);
+        let picked = range.layers_in(sprite, GroupExpansion::WithoutSelectedDescendants);
+        let frames = range.frames_in(sprite);
+        let locked_layers = sprite.layer_states().iter().any(|state| {
+            let id = state.layer.id();
+            picked.contains(&id)
+                && !state.layer.is_group()
+                && state.visible
+                && !state.editable
+                && frames.iter().any(|&frame| sprite.cel(frame, id).is_some())
+        });
+        let edit = self.apply(|sprite| {
+            let mut region = None;
+            for CelRef { layer, frame } in targets {
+                if let Some(cleared) = clear_mask(sprite, frame, layer, &mask, background)? {
+                    region = Some(merge(region, cleared));
+                }
+            }
+            sprite.set_selection(Selection {
+                mask,
+                visible: false,
+            });
+            Ok(Some(merge(region, Region::Metadata)))
         })?;
         Ok(RangeCut {
             edit,

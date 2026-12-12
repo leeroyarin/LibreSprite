@@ -3,6 +3,7 @@
 use crate::commands::clipboard::{
     Clipboard, ClipboardCels, ClipboardContent, ClipboardImage, PasteTarget,
 };
+use crate::commands::range::RangeCut;
 use crate::commands::select::SelectCommand;
 use crate::commands::transform::{
     Flip, Handle, MovingPixels, RotationAlgorithm, Transformation, Turn,
@@ -13,7 +14,8 @@ use crate::{Button, Command, Edit, Modifiers, Point, Position, Session, Tool, To
 use pixelee_codecs::{Project, Result};
 use pixelee_core::ink::wrap;
 use pixelee_core::{
-    CelRange, CelRef, CelTarget, Image, Layer, LayerId, Mask, Rect, Rgba, Sprite, TiledMode,
+    CelRange, CelRef, CelTarget, Image, Layer, LayerId, Mask, Rect, Rgba, SelectionMode, Sprite,
+    TiledMode,
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -39,6 +41,9 @@ pub struct Document {
     rotation: RotationAlgorithm,
     opaque: Option<bool>,
     range: Option<CelRange>,
+    /// Whether flips, turns, shifts, lifted pixels and Clear apply to the
+    /// whole range or only to the current cel.
+    range_transforms: bool,
     move_snap: Option<Rect>,
     gesture: Option<Gesture>,
 }
@@ -85,6 +90,7 @@ impl Document {
             rotation: RotationAlgorithm::default(),
             opaque: None,
             range: None,
+            range_transforms: true,
             move_snap: None,
             gesture: None,
         }
@@ -162,6 +168,17 @@ impl Document {
 
     /// Selects the pixels of the current cel within `tolerance` of `color`.
     pub fn select_by_color(&mut self, color: Rgba, tolerance: u8) -> Result<Option<Edit>> {
+        self.select_by_color_with(color, tolerance, SelectionMode::Replace)
+    }
+
+    /// Like [`Document::select_by_color`], combining the pixels with the
+    /// shown selection by `mode`.
+    pub fn select_by_color_with(
+        &mut self,
+        color: Rgba,
+        tolerance: u8,
+        mode: SelectionMode,
+    ) -> Result<Option<Edit>> {
         let Some(layer) = self.layer else {
             return Ok(None);
         };
@@ -170,6 +187,7 @@ impl Document {
             layer,
             color,
             tolerance,
+            mode,
         })
     }
 
@@ -529,6 +547,50 @@ impl Document {
 
     pub fn range(&self) -> Option<&CelRange> {
         self.range.as_ref()
+    }
+
+    /// Whether flips, turns, shifts, lifted pixels (moved, scaled or
+    /// rotated) and Clear apply to every cel of the range, as they do by
+    /// default. When off they change only the current cel. Move-tool cel
+    /// moves and range paint strokes always use the range.
+    pub fn set_range_transforms(&mut self, enabled: bool) {
+        self.range_transforms = enabled;
+    }
+
+    pub fn range_transforms(&self) -> bool {
+        self.range_transforms
+    }
+
+    /// Clears the selected pixels, like LibreSprite's Clear (Delete).
+    /// Floating pixels are dropped. Otherwise every pixel target of the
+    /// range, or the current cel, loses its selected pixels, or its whole
+    /// cel without a shown selection, as one undo step; a shown selection
+    /// is then hidden. `locked_layers` reports range cels left alone.
+    pub fn clear(&mut self) -> Result<RangeCut> {
+        if let Some(Gesture::Pixels(moving)) = &self.gesture {
+            let edit = moving.discard(&mut self.session)?;
+            self.finish();
+            return Ok(RangeCut {
+                edit,
+                locked_layers: false,
+            });
+        }
+        self.finish();
+        let range = match self.range.as_ref().filter(|_| self.range_transforms) {
+            Some(range) => range.clone(),
+            None => match self.layer {
+                Some(layer) if self.sprite().layer(layer).is_some_and(|l| !l.is_group()) => {
+                    CelRange::of_cels([layer], [self.frame])
+                }
+                _ => {
+                    return Ok(RangeCut {
+                        edit: None,
+                        locked_layers: false,
+                    });
+                }
+            },
+        };
+        self.session.clear_range(&range, self.background)
     }
 
     /// The grid a range move snaps to on release; see `move_snap`.
@@ -964,7 +1026,7 @@ impl Document {
             return result;
         }
         self.finish();
-        if let Some(range) = &self.range {
+        if let Some(range) = self.range.as_ref().filter(|_| self.range_transforms) {
             return self.session.flip_range(range, flip, self.background);
         }
         let layer = self
@@ -983,7 +1045,7 @@ impl Document {
             return result;
         }
         self.finish();
-        if let Some(range) = &self.range {
+        if let Some(range) = self.range.as_ref().filter(|_| self.range_transforms) {
             if self.session.sprite().selection().active().is_none() {
                 return self.session.rotate_range(range, degrees);
             }
@@ -1021,7 +1083,7 @@ impl Document {
         }
         if wrap {
             self.finish();
-            if let Some(range) = &self.range {
+            if let Some(range) = self.range.as_ref().filter(|_| self.range_transforms) {
                 return self.session.shift_range(range, dx, dy);
             }
             let layer = self
@@ -1050,7 +1112,7 @@ impl Document {
             &mut self.session,
             self.frame,
             self.layer,
-            self.range.as_ref(),
+            self.range.as_ref().filter(|_| self.range_transforms),
             self.modifiers.copy_selection,
             self.background,
             self.opaque,
@@ -1080,7 +1142,8 @@ impl Document {
             && self.button == Button::Primary
             && !self.modifiers.add_selection
             && !self.modifiers.subtract_selection
-            && (self.layer.is_some() || self.range.is_some())
+            && !self.modifiers.intersect_selection
+            && (self.layer.is_some() || (self.range.is_some() && self.range_transforms))
             && self.mask().is_some_and(|mask| mask.contains(at.0, at.1))
     }
 
