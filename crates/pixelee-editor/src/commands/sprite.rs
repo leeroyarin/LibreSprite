@@ -14,6 +14,7 @@ use pixelee_core::resize::{
     ResizeColors, ResizeMethod, fixup_image_transparent_colors, resize_bitmap, resize_image,
 };
 use pixelee_core::rotate::{Bitmap, Flip, Turn, flip_bitmap, flip_image, turn_bitmap, turn_image};
+use pixelee_core::smart_object::CanvasChange;
 use pixelee_core::{
     Cel, CelData, Depth, Image, Layer, LayerFlag, LayerId, Mask, Rect, Rgba, Selection, Sprite,
 };
@@ -285,9 +286,11 @@ fn resize_sprite(sprite: &mut Sprite, width: u16, height: u16, method: ResizeMet
     Ok(())
 }
 
-/// Like LibreSprite's `RotateJob::onJob` for the whole sprite.
-fn rotate_sprite(sprite: &mut Sprite, turn: Turn) -> Result<()> {
+/// Like LibreSprite's `RotateJob::onJob` for the whole sprite. Smart
+/// Objects keep their look: the baked cels turn and so do the transforms.
+pub(crate) fn rotate_sprite(sprite: &mut Sprite, turn: Turn) -> Result<()> {
     let (sw, sh) = (i64::from(sprite.width), i64::from(sprite.height));
+    sprite.change_smart_object_canvas(CanvasChange::Turn(turn), (sprite.width, sprite.height))?;
     let place = |x: i64, y: i64, w: i64, h: i64| match turn {
         Turn::Half => (sw - x - w, sh - y - h),
         Turn::Clockwise => (sh - y - h, x),
@@ -322,9 +325,11 @@ fn rotate_sprite(sprite: &mut Sprite, turn: Turn) -> Result<()> {
     Ok(())
 }
 
-/// Like the canvas branch of LibreSprite's `FlipCommand::onExecute`.
-fn flip_sprite(sprite: &mut Sprite, flip: Flip) -> Result<()> {
+/// Like the canvas branch of LibreSprite's `FlipCommand::onExecute`, with
+/// Smart Objects mirrored as in [`rotate_sprite`].
+pub(crate) fn flip_sprite(sprite: &mut Sprite, flip: Flip) -> Result<()> {
     let (sw, sh) = (i64::from(sprite.width), i64::from(sprite.height));
+    sprite.change_smart_object_canvas(CanvasChange::Flip(flip), (sprite.width, sprite.height))?;
     for (frame, layer, mut cel, w, h) in cels(sprite) {
         match flip {
             Flip::Horizontal => cel.x = coordinate(sw - i64::from(w) - i64::from(cel.x))?,

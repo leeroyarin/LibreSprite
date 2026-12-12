@@ -152,6 +152,101 @@ impl FrameTransform {
     }
 }
 
+impl FrameTransform {
+    /// Turned `degrees` clockwise around the pivot: the angle wraps so that
+    /// a whole turn is 0, then snaps.
+    pub fn turned(self, degrees: f64) -> Self {
+        Self {
+            angle: turned_angle(self.angle, degrees),
+            ..self
+        }
+    }
+
+    /// Mirrored around the pivot: the flip toggles and a non-zero angle
+    /// changes sign, so 180 becomes -180.
+    pub fn mirrored(self, flip: Flip) -> Self {
+        let mut mirrored = self;
+        match flip {
+            Flip::Horizontal => mirrored.flip_h = !mirrored.flip_h,
+            Flip::Vertical => mirrored.flip_v = !mirrored.flip_v,
+        }
+        if mirrored.angle != 0.0 {
+            mirrored.angle = -mirrored.angle;
+        }
+        mirrored
+    }
+}
+
+/// `angle` plus `degrees`, wrapped to less than a whole turn either way and
+/// snapped; a whole turn is 0.
+pub fn turned_angle(angle: f64, degrees: f64) -> f64 {
+    let wrapped = snap_affine((angle + degrees) % 360.0);
+    if wrapped.abs() == 360.0 { 0.0 } else { wrapped }
+}
+
+/// A turn or mirror of the whole canvas.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CanvasChange {
+    Turn(Turn),
+    Flip(Flip),
+}
+
+impl CanvasChange {
+    /// Where a `w` by `h` area at (`x`, `y`) of a `width` by `height` canvas
+    /// lands.
+    fn place(self, (width, height): (f64, f64), (x, y, w, h): (f64, f64, f64, f64)) -> (f64, f64) {
+        match self {
+            Self::Turn(Turn::Half) => (width - x - w, height - y - h),
+            Self::Turn(Turn::Clockwise) => (height - y - h, x),
+            Self::Turn(Turn::Counterclockwise) => (y, width - x - w),
+            Self::Flip(Flip::Horizontal) => (width - x - w, y),
+            Self::Flip(Flip::Vertical) => (x, height - y - h),
+        }
+    }
+
+    /// `frame` turned or mirrored with the canvas, then moved so that it
+    /// covers the area it covered before, turned or mirrored.
+    fn frame(
+        self,
+        frame: FrameTransform,
+        pivot: (f64, f64),
+        (width, height): (u32, u32),
+        canvas: (u16, u16),
+    ) -> Result<FrameTransform> {
+        let before = Transform { frame, pivot };
+        let mut after = before;
+        after.frame = match self {
+            Self::Turn(turn) => frame.turned(f64::from(turn.degrees())),
+            Self::Flip(flip) => frame.mirrored(flip),
+        };
+        let canvas = (f64::from(canvas.0), f64::from(canvas.1));
+        let size = u16::try_from(width).ok().zip(u16::try_from(height).ok());
+        let bounds = |transform: &Transform| match size {
+            Some((w, h)) => transformed_bounds(w, h, transform),
+            None => Ok(None),
+        };
+        let (dx, dy) = match (bounds(&before)?, bounds(&after)?) {
+            (Some(old), Some(new)) => {
+                let area = |rect: Rect| {
+                    let (x, y) = (f64::from(rect.x), f64::from(rect.y));
+                    (x, y, f64::from(rect.w), f64::from(rect.h))
+                };
+                let (x, y) = self.place(canvas, area(old));
+                (x - f64::from(new.x), y - f64::from(new.y))
+            }
+            // Without a source size the position moves as a point.
+            _ => {
+                let (x, y) = frame.position;
+                let (to_x, to_y) = self.place(canvas, (x, y, 0.0, 0.0));
+                (to_x - x, to_y - y)
+            }
+        };
+        after.frame.position.0 += dx;
+        after.frame.position.1 += dy;
+        Ok(after.frame)
+    }
+}
+
 impl Transform {
     /// Every value snapped by [`snap_affine`]; `None` when one is not
     /// finite.
@@ -304,6 +399,28 @@ impl SmartObject {
         }
     }
 
+    /// Turns or mirrors the layer transform and every override with a
+    /// `canvas` sized canvas, so that each covers the turned or mirrored
+    /// area it covered before.
+    pub fn change_canvas(&mut self, change: CanvasChange, canvas: (u16, u16)) -> Result<()> {
+        let pivot = self.transform.pivot;
+        let moved = |frame| change.frame(frame, pivot, self.source_size, canvas);
+        let layer = moved(self.transform.frame)?;
+        let overrides = self
+            .overrides
+            .iter()
+            .map(|(&frame, &transform)| Ok((frame, moved(transform)?)))
+            .collect::<Result<Vec<_>>>()?;
+        self.set_transform(Transform {
+            frame: layer,
+            pivot,
+        })?;
+        for (frame, transform) in overrides {
+            self.set_frame_override(frame, Some(transform))?;
+        }
+        Ok(())
+    }
+
     pub fn mapping(&self) -> TimelineMapping {
         self.mapping
     }
@@ -453,6 +570,34 @@ impl Sprite {
         updated.had_cels |= old.had_cels;
         updated.pending_frames.clone_from(&old.pending_frames);
         self.rebuild_smart_object_cels(layer, source, updated, Some(&old))
+    }
+
+    /// Turns or mirrors the transforms of every Smart Object, locked ones
+    /// included, with a canvas that was `canvas` pixels before the change;
+    /// the cels are left as they are.
+    pub fn change_smart_object_canvas(
+        &mut self,
+        change: CanvasChange,
+        canvas: (u16, u16),
+    ) -> Result<()> {
+        let mut changed = Vec::new();
+        for layer in &self.layers {
+            if let Some(object) = layer.smart_object_data() {
+                let mut object = object.clone();
+                object.change_canvas(change, canvas)?;
+                changed.push((layer.id(), object));
+            }
+        }
+        for (id, object) in changed {
+            let stored = self
+                .layers
+                .iter_mut()
+                .find(|layer| layer.id() == id)
+                .and_then(crate::Layer::smart_object_data_mut)
+                .expect("Smart Object still exists");
+            *stored = object;
+        }
+        Ok(())
     }
 
     /// Applies a transform edit without the source, using the baked pixels.

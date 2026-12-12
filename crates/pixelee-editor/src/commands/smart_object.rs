@@ -2,16 +2,23 @@
 
 //! Place Linked (Smart Object) and Convert To: Smart Object, Separate Smart
 //! Objects and Group. Frontends show the file dialogs and pass the chosen
-//! paths; these commands supply the defaults.
+//! paths; these commands supply the defaults. Rotate, Flip and the Layer
+//! Properties fields edit a Smart Object's transform instead of its pixels.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pixelee_codecs::{Error, Project, Result};
-use pixelee_core::smart_object::{SourceStamp, protected_layer as protected};
-use pixelee_core::{Layer, LayerFlag, LayerId, SmartObject, Sprite};
+use pixelee_core::rotate::{Flip, Turn};
+use pixelee_core::smart_object::{FrameTransform, SourceStamp, protected_layer as protected};
+use pixelee_core::{
+    CelRange, CelRef, CelTarget, GroupExpansion, Layer, LayerFlag, LayerId, LinkedCels, Rect, Rgba,
+    SmartObject, Sprite,
+};
 
+use crate::commands::range::{FlipPlan, LOCKED, TurnPlan, merge, turn_for};
+use crate::commands::sprite::{flip_sprite, rotate_sprite};
 use crate::smart_object::{Sources, normalize, resolve_source_path};
 use crate::{Document, Edit, Region, Session};
 
@@ -184,7 +191,388 @@ pub fn background_blocked(sprite: &Sprite, layer: LayerId) -> bool {
     sprite.layer(layer).is_some_and(protected)
 }
 
+/// A transform edit of Smart Objects.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SmartTransform {
+    /// Turn clockwise by any finite number of degrees.
+    Rotate(f64),
+    Flip(Flip),
+    /// The Layer Properties fields.
+    Fields(TransformFields),
+}
+
+/// The Layer Properties transform fields the user changed; `None` keeps a
+/// field as it is in each targeted frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TransformFields {
+    /// Reset Transform: scale 1, angle 0 and no flips, keeping the
+    /// position. The other fields apply after it.
+    pub reset: bool,
+    pub angle: Option<f64>,
+    /// Ignored when less than 0.01 either way.
+    pub scale_x: Option<f64>,
+    /// Ignored when less than 0.01 either way.
+    pub scale_y: Option<f64>,
+    pub flip_h: Option<bool>,
+    pub flip_v: Option<bool>,
+}
+
+impl TransformFields {
+    fn apply(&self, mut frame: FrameTransform) -> FrameTransform {
+        if self.reset {
+            frame.scale = (1.0, 1.0);
+            frame.angle = 0.0;
+            (frame.flip_h, frame.flip_v) = (false, false);
+        }
+        if let Some(angle) = self.angle {
+            frame.angle = angle;
+        }
+        let usable = |scale: &f64| scale.abs() >= 0.01;
+        if let Some(scale) = self.scale_x.filter(usable) {
+            frame.scale.0 = scale;
+        }
+        if let Some(scale) = self.scale_y.filter(usable) {
+            frame.scale.1 = scale;
+        }
+        frame.flip_h = self.flip_h.unwrap_or(frame.flip_h);
+        frame.flip_v = self.flip_v.unwrap_or(frame.flip_v);
+        frame
+    }
+}
+
+impl SmartTransform {
+    fn frame(&self, frame: FrameTransform) -> FrameTransform {
+        match self {
+            Self::Rotate(degrees) => frame.turned(*degrees),
+            Self::Flip(flip) => frame.mirrored(*flip),
+            Self::Fields(fields) => fields.apply(frame),
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        match self {
+            Self::Rotate(degrees) if !degrees.is_finite() => turn_for(*degrees).map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Which Smart Objects a transform edit targets.
+#[derive(Clone, Copy, Debug)]
+pub enum TransformScope<'a> {
+    /// Every visible, editable Smart Object of the range, with groups
+    /// expanded unless a descendant is selected, in each selected frame
+    /// that has a cel.
+    Range(&'a CelRange),
+    /// One cel.
+    Cel { layer: LayerId, frame: u16 },
+}
+
+/// A Smart Object a transform edit changes, with its loaded source.
+struct SmartEdit {
+    layer: LayerId,
+    /// The frames that get overrides, or `None` for the layer transform.
+    frames: Option<Vec<u16>>,
+    source: Arc<Sprite>,
+}
+
+/// The visible, editable Smart Objects of `range` with the selected frames
+/// that have a cel.
+fn range_targets(sprite: &Sprite, range: &CelRange) -> Vec<(LayerId, Vec<u16>)> {
+    let cels = range.cels_where(
+        sprite,
+        GroupExpansion::WithoutSelectedDescendants,
+        LinkedCels::EachFrame,
+        |state| state.visible && state.editable && state.layer.is_smart_object(),
+    );
+    let mut targets: Vec<(LayerId, Vec<u16>)> = Vec::new();
+    for CelRef { layer, frame } in cels {
+        match targets.last_mut() {
+            Some((last, frames)) if *last == layer => frames.push(frame),
+            _ => targets.push((layer, vec![frame])),
+        }
+    }
+    targets
+}
+
+/// The targets of `scope`. A cel must exist in the sprite; a hidden or
+/// locked Smart Object is refused, and an empty slot targets nothing.
+fn scope_targets(sprite: &Sprite, scope: TransformScope) -> Result<Vec<(LayerId, Vec<u16>)>> {
+    match scope {
+        TransformScope::Range(range) => Ok(range_targets(sprite, range)),
+        TransformScope::Cel { layer, frame } => {
+            if usize::from(frame) >= sprite.frames().len() {
+                return Err(Error::Invalid("missing frame"));
+            }
+            let states = sprite.layer_states();
+            let state = states
+                .iter()
+                .find(|state| state.layer.id() == layer)
+                .ok_or(Error::Invalid("missing layer"))?;
+            if !state.layer.is_smart_object() {
+                return Err(Error::Invalid("Layer is not a smart object"));
+            }
+            if !state.visible || !state.editable {
+                return Err(Error::Invalid(LOCKED));
+            }
+            Ok(match sprite.cel(frame, layer) {
+                Some(_) => vec![(layer, vec![frame])],
+                None => Vec::new(),
+            })
+        }
+    }
+}
+
+/// The edits for `targets`, skipping Smart Objects whose source cannot be
+/// loaded so their transform keeps matching their pixels. With a range or
+/// several frames each frame gets an override; otherwise the layer
+/// transform changes.
+fn plan_edits(
+    sprite: &Sprite,
+    targets: Vec<(LayerId, Vec<u16>)>,
+    per_frame: bool,
+    sources: &mut Sources,
+) -> Vec<SmartEdit> {
+    let per_frame = per_frame || sprite.frames().len() > 1;
+    targets
+        .into_iter()
+        .filter_map(|(layer, frames)| {
+            let object = sprite.layer(layer)?.smart_object_data()?;
+            let source = load_source(object, sources).ok()?;
+            Some(SmartEdit {
+                layer,
+                frames: per_frame.then_some(frames),
+                source,
+            })
+        })
+        .collect()
+}
+
+/// Applies `change` to each edit's transforms and renders the frames that
+/// changed. A layer-wide edit also changes the frame 0 override, if any.
+fn run_edits(
+    sprite: &mut Sprite,
+    edits: &[SmartEdit],
+    change: &SmartTransform,
+) -> Result<Option<Region>> {
+    let mut region = None;
+    for edit in edits {
+        let old = sprite
+            .layer(edit.layer)
+            .and_then(Layer::smart_object_data)
+            .ok_or(Error::Invalid("missing Smart Object layer"))?
+            .clone();
+        let mut updated = old.clone();
+        match &edit.frames {
+            None => {
+                let mut transform = updated.transform();
+                transform.frame = change.frame(transform.frame);
+                updated.set_transform(transform)?;
+                if let Some(frame) = updated.frame_override(0) {
+                    updated.set_frame_override(0, Some(change.frame(frame)))?;
+                }
+            }
+            Some(frames) => {
+                for &frame in frames {
+                    let base = updated.frame_transform(frame).frame;
+                    updated.set_frame_override(frame, Some(change.frame(base)))?;
+                }
+            }
+        }
+        if updated == old {
+            continue;
+        }
+        let before = drawn_cels(sprite, edit.layer);
+        sprite.update_smart_object_timeline(edit.layer, &edit.source, |object| {
+            *object = updated;
+            Ok(())
+        })?;
+        let changed = changed_frames(&before, &drawn_cels(sprite, edit.layer));
+        let layer_region = match (&edit.frames, changed.as_slice()) {
+            (_, []) => Region::Metadata,
+            (Some(_), [(frame, area)]) => Region::Frame {
+                frame: *frame,
+                area: *area,
+            },
+            _ => Region::Document,
+        };
+        region = Some(merge(region, layer_region));
+    }
+    Ok(region)
+}
+
+type DrawnCel = Option<(Rect, pixelee_core::Image)>;
+
+/// Each frame's cel of `layer`: its canvas area and pixels.
+fn drawn_cels(sprite: &Sprite, layer: LayerId) -> Vec<DrawnCel> {
+    (0..sprite.frames().len() as u16)
+        .map(|frame| {
+            let cel = sprite.cel(frame, layer)?;
+            let image = sprite.image(frame, layer)?;
+            let area = Rect {
+                x: i32::from(cel.x),
+                y: i32::from(cel.y),
+                w: image.width(),
+                h: image.height(),
+            };
+            Some((area, image.clone()))
+        })
+        .collect()
+}
+
+/// The frames whose cel changed, each with the area it covered before and
+/// after.
+fn changed_frames(before: &[DrawnCel], after: &[DrawnCel]) -> Vec<(u16, Rect)> {
+    let area = |cel: &DrawnCel| cel.as_ref().map(|(area, _)| *area);
+    before
+        .iter()
+        .zip(after)
+        .enumerate()
+        .filter(|(_, (old, new))| old != new)
+        .filter_map(|(frame, (old, new))| {
+            let area = match (area(old), area(new)) {
+                (Some(a), Some(b)) => crate::session::union(a, b),
+                (a, b) => a.or(b)?,
+            };
+            Some((frame as u16, area))
+        })
+        .collect()
+}
+
 impl Session {
+    /// Rotates, flips or sets the Layer Properties fields of the Smart
+    /// Objects of `scope`, as one undo step. A Smart Object whose source
+    /// cannot be loaded is skipped. Any finite angle is allowed.
+    pub fn transform_smart_objects(
+        &mut self,
+        scope: TransformScope,
+        change: SmartTransform,
+        mut sources: Sources,
+    ) -> Result<Option<Edit>> {
+        change.check()?;
+        let sprite = self.sprite();
+        let targets = scope_targets(sprite, scope)?;
+        if targets.is_empty() {
+            return match scope {
+                TransformScope::Range(_) => Err(Error::Invalid(LOCKED)),
+                TransformScope::Cel { .. } => Ok(None),
+            };
+        }
+        let per_frame = matches!(scope, TransformScope::Range(_));
+        let edits = plan_edits(sprite, targets, per_frame, &mut sources);
+        self.apply(|sprite| run_edits(sprite, &edits, &change))
+    }
+
+    /// [`Session::flip_range`] that also mirrors the range's Smart Objects
+    /// when no selection is shown, as one undo step.
+    pub fn flip_range_with_sources(
+        &mut self,
+        range: &CelRange,
+        flip: Flip,
+        background: Rgba,
+        mut sources: Sources,
+    ) -> Result<Option<Edit>> {
+        let sprite = self.sprite();
+        let plan = FlipPlan::new(sprite, range, background)?;
+        let targets = match sprite.selection().active() {
+            Some(_) => Vec::new(),
+            None => range_targets(sprite, range),
+        };
+        if plan.is_empty() && targets.is_empty() {
+            return Err(Error::Invalid(LOCKED));
+        }
+        let edits = plan_edits(sprite, targets, true, &mut sources);
+        self.apply(|sprite| {
+            let pixels = plan.run(sprite, flip)?;
+            let smart = run_edits(sprite, &edits, &SmartTransform::Flip(flip))?;
+            Ok(match (pixels, smart) {
+                (Some(pixels), Some(smart)) => Some(pixels.merge(smart)),
+                (pixels, smart) => pixels.or(smart),
+            })
+        })
+    }
+
+    /// [`Session::rotate_range`] that also turns the range's Smart Objects
+    /// when no selection is shown, as one undo step. Any finite angle is
+    /// allowed when only Smart Objects are targeted.
+    pub fn rotate_range_with_sources(
+        &mut self,
+        range: &CelRange,
+        degrees: f64,
+        mut sources: Sources,
+    ) -> Result<Option<Edit>> {
+        let sprite = self.sprite();
+        let cels = range.cels_for(sprite, CelTarget::Pixels);
+        let targets = match sprite.selection().active() {
+            Some(_) => Vec::new(),
+            None => range_targets(sprite, range),
+        };
+        if cels.is_empty() && targets.is_empty() {
+            return Err(Error::Invalid(LOCKED));
+        }
+        let change = SmartTransform::Rotate(degrees);
+        change.check()?;
+        let plan = match cels.is_empty() {
+            true => None,
+            false => turn_for(degrees)?
+                .map(|turn| TurnPlan::new(sprite, &cels, turn))
+                .transpose()?,
+        };
+        let edits = plan_edits(sprite, targets, true, &mut sources);
+        self.apply(|sprite| {
+            let pixels = plan.map(|plan| plan.run(sprite)).transpose()?;
+            let smart = run_edits(sprite, &edits, &change)?;
+            Ok(match (pixels, smart) {
+                (Some(pixels), Some(smart)) => Some(pixels.merge(smart)),
+                (pixels, smart) => pixels.or(smart),
+            })
+        })
+    }
+
+    /// Turns the whole canvas like `SpriteCommand::Rotate`, then renders
+    /// each Smart Object whose source loads from its turned transform. The
+    /// others keep their turned pixels.
+    pub fn rotate_canvas_with_sources(
+        &mut self,
+        turn: Turn,
+        sources: Sources,
+    ) -> Result<Option<Edit>> {
+        self.change_canvas(|sprite| rotate_sprite(sprite, turn), sources)
+    }
+
+    /// Mirrors the whole canvas like `SpriteCommand::Flip`, with Smart
+    /// Objects as in [`Session::rotate_canvas_with_sources`].
+    pub fn flip_canvas_with_sources(
+        &mut self,
+        flip: Flip,
+        sources: Sources,
+    ) -> Result<Option<Edit>> {
+        self.change_canvas(|sprite| flip_sprite(sprite, flip), sources)
+    }
+
+    fn change_canvas(
+        &mut self,
+        change: impl FnOnce(&mut Sprite) -> Result<()>,
+        mut sources: Sources,
+    ) -> Result<Option<Edit>> {
+        let loaded: Vec<(LayerId, Arc<Sprite>)> = self
+            .sprite()
+            .layers()
+            .iter()
+            .filter_map(|layer| {
+                let object = layer.smart_object_data()?;
+                Some((layer.id(), load_source(object, &mut sources).ok()?))
+            })
+            .collect();
+        self.apply(|sprite| {
+            change(sprite)?;
+            for (layer, source) in &loaded {
+                sprite.sync_smart_object_timeline(*layer, source)?;
+            }
+            Ok(Some(Region::Document))
+        })
+    }
+
     /// Places the file as a new Smart Object above the active layer, with a
     /// cel for every host frame, as one undo step.
     pub fn place_smart_object(&mut self, place: Place, sources: Sources) -> Result<Placed> {
@@ -404,6 +792,126 @@ impl Document {
             .separate_smart_objects(layers, folder, sources)
     }
 
+    /// Flip that edits Smart Objects' transforms. Floating pixels, a shown
+    /// selection or a plain current layer use [`Document::flip_selection`],
+    /// which leaves Smart Objects alone; a range uses
+    /// [`Session::flip_range_with_sources`].
+    pub fn flip_with_sources(&mut self, flip: Flip, sources: Sources) -> Result<Option<Edit>> {
+        if self.moving_pixels() {
+            return self.flip_selection(flip);
+        }
+        self.finish();
+        if let Some(range) = self.range_for_transforms() {
+            let background = self.background_color();
+            return self
+                .session_mut()
+                .flip_range_with_sources(&range, flip, background, sources);
+        }
+        match self.smart_cel() {
+            Some(scope) if self.mask().is_none() => self.session_mut().transform_smart_objects(
+                scope,
+                SmartTransform::Flip(flip),
+                sources,
+            ),
+            _ => self.flip_selection(flip),
+        }
+    }
+
+    /// Rotate by any angle that edits Smart Objects' transforms; other cels
+    /// need a multiple of 90 degrees. Routed like
+    /// [`Document::flip_with_sources`].
+    pub fn rotate_with_sources(&mut self, degrees: f64, sources: Sources) -> Result<Option<Edit>> {
+        let pixels = |document: &mut Self| match turn_for(degrees)? {
+            Some(turn) => document.rotate_selection(turn),
+            None => Ok(None),
+        };
+        if self.moving_pixels() {
+            return pixels(self);
+        }
+        self.finish();
+        if let Some(range) = self.range_for_transforms() {
+            if self.mask().is_none() {
+                return self
+                    .session_mut()
+                    .rotate_range_with_sources(&range, degrees, sources);
+            }
+            return pixels(self);
+        }
+        match self.smart_cel() {
+            Some(scope) if self.mask().is_none() => self.session_mut().transform_smart_objects(
+                scope,
+                SmartTransform::Rotate(degrees),
+                sources,
+            ),
+            _ => pixels(self),
+        }
+    }
+
+    /// Applies the Layer Properties transform fields to the range's Smart
+    /// Objects, or else to the current cel's. See
+    /// [`Session::transform_smart_objects`].
+    pub fn set_smart_object_fields(
+        &mut self,
+        fields: TransformFields,
+        sources: Sources,
+    ) -> Result<Option<Edit>> {
+        self.finish();
+        let change = SmartTransform::Fields(fields);
+        match self.range_for_transforms() {
+            Some(range) => self.session_mut().transform_smart_objects(
+                TransformScope::Range(&range),
+                change,
+                sources,
+            ),
+            None => {
+                let layer = self.layer().ok_or(Error::Invalid("missing layer"))?;
+                let frame = self.frame();
+                self.session_mut().transform_smart_objects(
+                    TransformScope::Cel { layer, frame },
+                    change,
+                    sources,
+                )
+            }
+        }
+    }
+
+    /// See [`Session::rotate_canvas_with_sources`].
+    pub fn rotate_canvas_with_sources(
+        &mut self,
+        turn: Turn,
+        sources: Sources,
+    ) -> Result<Option<Edit>> {
+        self.finish();
+        self.session_mut().rotate_canvas_with_sources(turn, sources)
+    }
+
+    /// See [`Session::flip_canvas_with_sources`].
+    pub fn flip_canvas_with_sources(
+        &mut self,
+        flip: Flip,
+        sources: Sources,
+    ) -> Result<Option<Edit>> {
+        self.finish();
+        self.session_mut().flip_canvas_with_sources(flip, sources)
+    }
+
+    /// The range Rotate and Flip work on, if the range drives transforms.
+    fn range_for_transforms(&self) -> Option<CelRange> {
+        self.range().filter(|_| self.range_transforms()).cloned()
+    }
+
+    /// The current cel, when its layer is a Smart Object.
+    fn smart_cel(&self) -> Option<TransformScope<'static>> {
+        let layer = self.layer()?;
+        self.sprite()
+            .layer(layer)
+            .filter(|info| info.is_smart_object())
+            .map(|_| TransformScope::Cel {
+                layer,
+                frame: self.frame(),
+            })
+    }
+
     /// See [`Session::convert_to_group`].
     pub fn convert_to_group(
         &mut self,
@@ -475,6 +983,17 @@ fn save_source(
 
 /// The loaded source of `object`, or else the one on disk.
 fn load_for_unpack(object: &SmartObject, sources: &mut Sources) -> Result<Arc<Sprite>> {
+    load_source(object, sources).map_err(|_| {
+        failure(format!(
+            "Cannot convert to group: linked file could not be loaded: {}",
+            object.filepath()
+        ))
+    })
+}
+
+/// The Smart Object's source: cached by its resolved or stored path, or
+/// else loaded.
+fn load_source(object: &SmartObject, sources: &mut Sources) -> Result<Arc<Sprite>> {
     let path = resolve_source_path(object, sources.host_folder, sources.files);
     let cache = &mut *sources.cache;
     if let Some(source) = cache
@@ -483,13 +1002,5 @@ fn load_for_unpack(object: &SmartObject, sources: &mut Sources) -> Result<Arc<Sp
     {
         return Ok(source);
     }
-    cache
-        .source(&path, sources.files)
-        .map(|(source, _)| source)
-        .map_err(|_| {
-            failure(format!(
-                "Cannot convert to group: linked file could not be loaded: {}",
-                object.filepath()
-            ))
-        })
+    cache.source(&path, sources.files).map(|(source, _)| source)
 }

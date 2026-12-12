@@ -8,8 +8,8 @@ use std::convert::Infallible;
 use pixelee_codecs::{Error, Result};
 use pixelee_core::rotate::{Flip, Turn, shift_image_with_mask};
 use pixelee_core::{
-    CelRange, CelRef, CelTarget, GroupExpansion, Ink, InkPaint, LayerFlag, LayerId, Mask, Rect,
-    Rgba, Selection, Sprite, TiledMode,
+    Cel, CelRange, CelRef, CelTarget, GroupExpansion, Ink, InkPaint, LayerFlag, LayerId, Mask,
+    Rect, Rgba, Selection, Sprite, TiledMode,
 };
 
 use crate::commands::clipboard::{clear_mask, clear_value};
@@ -20,7 +20,7 @@ use crate::commands::transform::{
 use crate::session::{cel_bounds, clip, paint_region, union};
 use crate::{Edit, Region, Session};
 
-const LOCKED: &str = "All selected layers are locked";
+pub(crate) const LOCKED: &str = "All selected layers are locked";
 
 /// The result of [`Session::cut_range`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -352,36 +352,11 @@ impl Session {
         flip: Flip,
         background: Rgba,
     ) -> Result<Option<Edit>> {
-        let sprite = self.sprite();
-        let targets = range.cels_for(sprite, CelTarget::Pixels);
-        if targets.is_empty() {
+        let plan = FlipPlan::new(self.sprite(), range, background)?;
+        if plan.is_empty() {
             return Err(Error::Invalid(LOCKED));
         }
-        let mask = sprite.selection().active().cloned();
-        let mut flips = Vec::new();
-        for CelRef { layer, frame } in targets {
-            let fill = background_value(sprite, frame, layer, background)?;
-            let linked = linked_frames(sprite, frame, layer).len() > 1;
-            flips.push((layer, frame, fill, linked));
-        }
-        self.apply(|sprite| {
-            let mut region = None;
-            for (layer, frame, fill, linked) in flips {
-                let area = flip_pixels(sprite, frame, layer, flip, mask.as_ref(), &fill)?;
-                if area.is_some() {
-                    region = Some(merge(region, area_region(sprite, frame, area, linked)));
-                }
-            }
-            let selection = sprite.selection().clone();
-            if !selection.mask.is_empty() {
-                let mask = flip_mask(&selection.mask, flip);
-                if mask != selection.mask {
-                    sprite.set_selection(Selection { mask, ..selection });
-                    region = Some(merge(region, Region::Metadata));
-                }
-            }
-            Ok(region)
-        })
+        self.apply(|sprite| plan.run(sprite, flip))
     }
 
     /// Turns each pixel-editable range cel once on the canvas by `degrees`,
@@ -397,25 +372,8 @@ impl Session {
         let Some(turn) = turn else {
             return Ok(None);
         };
-        let mut cels = Vec::new();
-        for CelRef { layer, frame } in targets {
-            for (linked, cel) in turned_cels(sprite, frame, layer, turn)? {
-                cels.push((layer, linked, cel));
-            }
-        }
-        self.apply(|sprite| {
-            for (layer, frame, cel) in cels {
-                sprite.set_cel(frame, layer, cel)?;
-            }
-            if let Some(mask) = sprite.selection().active() {
-                let mask = turned_mask(sprite, mask, turn);
-                sprite.set_selection(Selection {
-                    mask,
-                    visible: true,
-                });
-            }
-            Ok(Some(Region::Document))
-        })
+        let plan = TurnPlan::new(sprite, &targets, turn)?;
+        self.apply(|sprite| plan.run(sprite).map(Some))
     }
 
     fn paint_range(&mut self, range: &CelRange, color: Rgba, edge: bool) -> Result<Option<Edit>> {
@@ -450,7 +408,86 @@ impl Session {
     }
 }
 
-fn merge(region: Option<Region>, other: Region) -> Region {
+/// The pixel part of a range Flip, worked out before the document changes.
+pub(crate) struct FlipPlan {
+    cels: Vec<(LayerId, u16, Vec<u8>, bool)>,
+    mask: Option<Mask>,
+}
+
+impl FlipPlan {
+    pub(crate) fn new(sprite: &Sprite, range: &CelRange, background: Rgba) -> Result<Self> {
+        let mut cels = Vec::new();
+        for CelRef { layer, frame } in range.cels_for(sprite, CelTarget::Pixels) {
+            let fill = background_value(sprite, frame, layer, background)?;
+            let linked = linked_frames(sprite, frame, layer).len() > 1;
+            cels.push((layer, frame, fill, linked));
+        }
+        Ok(Self {
+            cels,
+            mask: sprite.selection().active().cloned(),
+        })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.cels.is_empty()
+    }
+
+    /// Mirrors the cels, then the selection inside its bounds.
+    pub(crate) fn run(self, sprite: &mut Sprite, flip: Flip) -> Result<Option<Region>> {
+        let mut region = None;
+        for (layer, frame, fill, linked) in self.cels {
+            let area = flip_pixels(sprite, frame, layer, flip, self.mask.as_ref(), &fill)?;
+            if area.is_some() {
+                region = Some(merge(region, area_region(sprite, frame, area, linked)));
+            }
+        }
+        let selection = sprite.selection().clone();
+        if !selection.mask.is_empty() {
+            let mask = flip_mask(&selection.mask, flip);
+            if mask != selection.mask {
+                sprite.set_selection(Selection { mask, ..selection });
+                region = Some(merge(region, Region::Metadata));
+            }
+        }
+        Ok(region)
+    }
+}
+
+/// The pixel part of a range Rotate, worked out before the document
+/// changes.
+pub(crate) struct TurnPlan {
+    cels: Vec<(LayerId, u16, Cel)>,
+    turn: Turn,
+}
+
+impl TurnPlan {
+    pub(crate) fn new(sprite: &Sprite, targets: &[CelRef], turn: Turn) -> Result<Self> {
+        let mut cels = Vec::new();
+        for &CelRef { layer, frame } in targets {
+            for (linked, cel) in turned_cels(sprite, frame, layer, turn)? {
+                cels.push((layer, linked, cel));
+            }
+        }
+        Ok(Self { cels, turn })
+    }
+
+    /// Turns the cels and the shown selection.
+    pub(crate) fn run(self, sprite: &mut Sprite) -> Result<Region> {
+        for (layer, frame, cel) in self.cels {
+            sprite.set_cel(frame, layer, cel)?;
+        }
+        if let Some(mask) = sprite.selection().active() {
+            let mask = turned_mask(sprite, mask, self.turn);
+            sprite.set_selection(Selection {
+                mask,
+                visible: true,
+            });
+        }
+        Ok(Region::Document)
+    }
+}
+
+pub(crate) fn merge(region: Option<Region>, other: Region) -> Region {
     region.map_or(other, |region| region.merge(other))
 }
 

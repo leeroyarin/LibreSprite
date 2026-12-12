@@ -229,6 +229,11 @@ impl Document {
         self.background = color;
     }
 
+    /// The background color tools see.
+    pub fn background_color(&self) -> Rgba {
+        self.background
+    }
+
     /// The pointer button of the following gestures.
     pub fn set_button(&mut self, button: Button) {
         self.button = button;
