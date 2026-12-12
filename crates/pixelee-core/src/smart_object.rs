@@ -9,6 +9,8 @@ use crate::rotate::{Flip, Turn, flip_image, parallelogram, rotsprite_image_subpi
 use crate::{Cel, CelData, Depth, Error, Image, LayerId, Rect, Result, Sprite};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod tag_states;
+
 /// Values this close to an integer are stored as that integer.
 pub const SNAP_EPSILON: f64 = 1e-9;
 
@@ -289,8 +291,39 @@ impl SmartObject {
         &self.animation_states
     }
 
+    /// Stores `states` unchecked, as when reading a file. See
+    /// [`tag_states::parse`] for the syntax check a reader applies.
     pub fn set_animation_states(&mut self, states: impl Into<String>) {
         self.animation_states = states.into();
+    }
+
+    /// Stores `states` after checking its syntax and that every cue names
+    /// a tag of `source`, as an edit must.
+    pub fn set_animation_states_for(&mut self, states: &str, source: &Sprite) -> Result<()> {
+        tag_states::validate(states, source)?;
+        self.animation_states = states.to_owned();
+        Ok(())
+    }
+
+    /// The zero-based source frame shown at host frame `frame`. `cues` are
+    /// this object's parsed tag states.
+    fn source_frame_with(&self, cues: &[tag_states::Cue], frame: u16, source: &Sprite) -> u16 {
+        tag_states::source_frame(cues, frame, self.mapping, source).unwrap_or_else(|| {
+            self.mapping
+                .source_frame(i32::from(frame), source.frames().len() as u16)
+                .expect("source has at least one frame")
+        })
+    }
+
+    /// The zero-based source frame shown at host frame `frame`, through the
+    /// tag states or else the timeline mapping. A stored string that fails
+    /// the syntax check counts as no states.
+    pub fn map_frame(&self, frame: u16, source: &Sprite) -> Option<u16> {
+        if source.frames().is_empty() {
+            return None;
+        }
+        let cues = tag_states::parse(&self.animation_states).unwrap_or_default();
+        Some(self.source_frame_with(&cues, frame, source))
     }
 
     /// The source canvas size when it was last loaded.
@@ -471,6 +504,7 @@ impl Sprite {
         }
         let initialized =
             object.had_cels || self.frames().iter().any(|frame| frame.cel(layer).is_some());
+        let cues = tag_states::parse(&object.animation_states).unwrap_or_default();
         let mut rendered = BTreeMap::new();
         let mut anchors = BTreeMap::new();
         let mut updates = Vec::new();
@@ -480,10 +514,7 @@ impl Sprite {
             if initialized && existing.is_none() && !object.pending_frames.contains(&frame) {
                 continue;
             }
-            let mapped = object
-                .mapping
-                .source_frame(i32::from(frame), source_frames)
-                .expect("source has at least one frame");
+            let mapped = object.source_frame_with(&cues, frame, source);
             // Only a plain timeline records anchors.
             let cel = if let Some((earlier, x, y)) = anchors.get(&mapped) {
                 let mut cel = existing.cloned().unwrap_or_else(|| Cel {
@@ -501,7 +532,8 @@ impl Sprite {
                 let can_reuse = reuse.is_some_and(|old| {
                     old.filepath == object.filepath
                         && old.baked_source_frames == source_frames
-                        && old.mapping.source_frame(i32::from(frame), source_frames) == Some(mapped)
+                        // Reuse needs equal tag states, so the old frame uses the same cues.
+                        && old.source_frame_with(&cues, frame, source) == mapped
                         && old.frame_transform(frame) == transform
                         && old.animation_states == object.animation_states
                 });
