@@ -594,8 +594,43 @@ fn sheet_json_includes_user_properties() {
     layer_ud
         .set_user_property("solid", pixelee_core::PropertyValue::Bool(true))
         .unwrap();
+    layer_ud
+        .set_user_property("scale", pixelee_core::PropertyValue::Fixed(0x0001_8000))
+        .unwrap();
+    layer_ud
+        .set_user_property(
+            "origin",
+            pixelee_core::PropertyValue::Point(pixelee_core::PropertyPoint { x: -2, y: 5 }),
+        )
+        .unwrap();
+    layer_ud
+        .set_user_property(
+            "bounds",
+            pixelee_core::PropertyValue::Rect(pixelee_core::PropertyRect {
+                x: 1,
+                y: 2,
+                w: 3,
+                h: 4,
+            }),
+        )
+        .unwrap();
+    layer_ud
+        .set_user_property(
+            "uuid",
+            pixelee_core::PropertyValue::Uuid([
+                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+                0xee, 0xff,
+            ]),
+        )
+        .unwrap();
     let mut ext_map = pixelee_core::PropertyMap::new();
     ext_map.insert("id".into(), pixelee_core::PropertyValue::I32(7));
+    let mut nested = pixelee_core::PropertyMap::new();
+    nested.insert(
+        "size".into(),
+        pixelee_core::PropertyValue::Size(pixelee_core::PropertySize { w: 8, h: 16 }),
+    );
+    ext_map.insert("nested".into(), pixelee_core::PropertyValue::Map(nested));
     layer_ud.set_property_map(1, ext_map).unwrap();
     sprite
         .edit_layer(layer, |info| info.set_user_data(layer_ud))
@@ -604,6 +639,15 @@ fn sheet_json_includes_user_properties() {
     let mut cel_ud = pixelee_core::UserData::default();
     cel_ud
         .set_user_property("damage", pixelee_core::PropertyValue::I16(15))
+        .unwrap();
+    cel_ud
+        .set_user_property(
+            "tags",
+            pixelee_core::PropertyValue::Vector(vec![
+                pixelee_core::PropertyValue::String("hit".into()),
+                pixelee_core::PropertyValue::U64(99),
+            ]),
+        )
         .unwrap();
     sprite.set_cel_user_data(0, layer, cel_ud).unwrap();
 
@@ -618,36 +662,61 @@ fn sheet_json_includes_user_properties() {
     let src = dir.path().join("props.ase");
     Project::new(sprite).save(&src).unwrap();
 
-    let data_path = dir.path().join("sheet.json");
-    let sheet_path = dir.path().join("sheet.png");
-    let output = studio()
-        .current_dir(dir.path())
-        .args([
-            "-b",
-            src.to_str().unwrap(),
-            "--sheet",
-            sheet_path.to_str().unwrap(),
-            "--data",
-            data_path.to_str().unwrap(),
-            "--list-layers",
-            "--list-tags",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: Value = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
-    assert_eq!(json["meta"]["layers"][0]["data"], "layer-note");
-    assert_eq!(json["meta"]["layers"][0]["color"], "#010203ff");
-    assert_eq!(json["meta"]["layers"][0]["properties"]["solid"], true);
-    assert_eq!(json["meta"]["layers"][0]["properties"]["1"]["id"], 7);
-    assert_eq!(
-        json["meta"]["layers"][0]["cels"][0]["properties"]["damage"],
-        15
-    );
-    assert_eq!(json["meta"]["frameTags"][0]["color"], "#c86432ff");
-    assert_eq!(json["meta"]["frameTags"][0]["properties"]["combo"], 3);
+    for format in ["json-hash", "json-array"] {
+        let data_path = dir.path().join(format!("sheet-{format}.json"));
+        let sheet_path = dir.path().join(format!("sheet-{format}.png"));
+        let output = studio()
+            .current_dir(dir.path())
+            .args([
+                "-b",
+                src.to_str().unwrap(),
+                "--format",
+                format,
+                "--sheet",
+                sheet_path.to_str().unwrap(),
+                "--data",
+                data_path.to_str().unwrap(),
+                "--list-layers",
+                "--list-tags",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: Value = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+        assert_eq!(json["meta"]["layers"][0]["data"], "layer-note");
+        assert_eq!(json["meta"]["layers"][0]["color"], "#010203ff");
+        assert_eq!(json["meta"]["layers"][0]["properties"]["solid"], true);
+        assert_eq!(json["meta"]["layers"][0]["properties"]["scale"], 1.5);
+        assert_eq!(
+            json["meta"]["layers"][0]["properties"]["origin"],
+            serde_json::json!({ "x": -2, "y": 5 })
+        );
+        assert_eq!(
+            json["meta"]["layers"][0]["properties"]["bounds"],
+            serde_json::json!({ "x": 1, "y": 2, "w": 3, "h": 4 })
+        );
+        assert_eq!(
+            json["meta"]["layers"][0]["properties"]["uuid"],
+            "00112233-4455-6677-8899-aabbccddeeff"
+        );
+        assert_eq!(json["meta"]["layers"][0]["properties"]["1"]["id"], 7);
+        assert_eq!(
+            json["meta"]["layers"][0]["properties"]["1"]["nested"]["size"],
+            serde_json::json!({ "w": 8, "h": 16 })
+        );
+        assert_eq!(
+            json["meta"]["layers"][0]["cels"][0]["properties"]["damage"],
+            15
+        );
+        assert_eq!(
+            json["meta"]["layers"][0]["cels"][0]["properties"]["tags"],
+            serde_json::json!(["hit", 99])
+        );
+        assert_eq!(json["meta"]["frameTags"][0]["color"], "#c86432ff");
+        assert_eq!(json["meta"]["frameTags"][0]["properties"]["combo"], 3);
+    }
 }

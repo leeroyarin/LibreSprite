@@ -2,8 +2,9 @@
 
 use pixelee_codecs::ase;
 use pixelee_core::{
-    Cel, ColorProfile, Depth, Image, MAX_PROPERTY_DEPTH, PaletteEntry, PropertyMap, PropertyMaps,
-    PropertyPoint, PropertyRect, PropertySize, PropertyValue, Sprite, Tag, TagDirection, UserData,
+    Cel, CelData, ColorProfile, Depth, Image, Layer, MAX_PROPERTY_DEPTH, PaletteEntry, PropertyMap,
+    PropertyMaps, PropertyPoint, PropertyRect, PropertySize, PropertyValue, Sprite, Tag,
+    TagDirection, UserData,
 };
 use std::io::Cursor;
 
@@ -134,11 +135,29 @@ fn user_data_round_trips_on_every_object() {
         .edit_layer(layer, |l| l.set_user_data(layer_ud.clone()))
         .unwrap();
 
+    let mut group = Layer::group("Group");
+    let mut group_ud = UserData::with_color([5, 6, 7, 8]);
+    group_ud
+        .set_user_property("folder", PropertyValue::U8(1))
+        .unwrap();
+    group.set_user_data(group_ud.clone());
+    let group_id = sprite.add_layer(group, 0).unwrap();
+
     let mut cel_ud = UserData::with_color([11, 22, 33, 44]);
     cel_ud
         .set_user_property("frame_hp", PropertyValue::I16(99))
         .unwrap();
     sprite.set_cel_user_data(0, layer, cel_ud.clone()).unwrap();
+
+    let frame1 = sprite.append_frame(100).unwrap();
+    let mut link = Cel::image(Image::blank(1, 1, Depth::Rgba, 0).unwrap());
+    link.data = CelData::Link(0);
+    let mut link_ud = UserData::with_text("linked cel");
+    link_ud
+        .set_user_property("ghost", PropertyValue::Bool(false))
+        .unwrap();
+    link.user_data = link_ud.clone();
+    sprite.set_cel(frame1, layer, link).unwrap();
 
     let mut tag = Tag::new("Idle", 0, 0, TagDirection::Forward, 0, [50, 60, 70]).unwrap();
     let mut tag_ud = UserData::new(Some("tag text".into()), Some([200, 150, 100, 255]));
@@ -151,7 +170,9 @@ fn user_data_round_trips_on_every_object() {
     let decoded = round_trip(&sprite);
     assert_eq!(decoded.user_data, sprite_ud);
     assert_eq!(decoded.layer(layer).unwrap().user_data(), &layer_ud);
+    assert_eq!(decoded.layer(group_id).unwrap().user_data(), &group_ud);
     assert_eq!(decoded.cel(0, layer).unwrap().user_data, cel_ud);
+    assert_eq!(decoded.cel(frame1, layer).unwrap().user_data, link_ud);
     assert_eq!(decoded.tags()[0].user_data(), &tag_ud);
     assert_eq!(decoded.tags()[0].color(), [200, 150, 100]);
     assert_eq!(decoded.tags()[0].legacy_color(), [50, 60, 70]);
@@ -189,34 +210,65 @@ fn user_data_flag_combinations() {
 fn user_properties_every_type_round_trips() {
     let mut sprite = Sprite::from_image(Image::blank(2, 2, Depth::Rgba, 0).unwrap()).unwrap();
     let mut map = PropertyMap::new();
-    map.insert("01_bool".into(), PropertyValue::Bool(true));
-    map.insert("02_i8".into(), PropertyValue::I8(-123));
-    map.insert("03_u8".into(), PropertyValue::U8(245));
-    map.insert("04_i16".into(), PropertyValue::I16(-31_000));
-    map.insert("05_u16".into(), PropertyValue::U16(61_000));
-    map.insert("06_i32".into(), PropertyValue::I32(-2_000_000_000));
-    map.insert("07_u32".into(), PropertyValue::U32(4_000_000_000));
-    map.insert("08_i64".into(), PropertyValue::I64(-9_000_000_000_000));
-    map.insert("09_u64".into(), PropertyValue::U64(18_000_000_000_000));
-    map.insert("10_fixed".into(), PropertyValue::Fixed(0x0002_4000));
-    map.insert("11_f32".into(), PropertyValue::F32(3.25));
-    map.insert("12_f64".into(), PropertyValue::F64(-128.625));
+    map.insert("01_bool_false".into(), PropertyValue::Bool(false));
+    map.insert("01_bool_true".into(), PropertyValue::Bool(true));
+    map.insert("02_i8_min".into(), PropertyValue::I8(i8::MIN));
+    map.insert("02_i8_max".into(), PropertyValue::I8(i8::MAX));
+    map.insert("03_u8_min".into(), PropertyValue::U8(u8::MIN));
+    map.insert("03_u8_max".into(), PropertyValue::U8(u8::MAX));
+    map.insert("04_i16_min".into(), PropertyValue::I16(i16::MIN));
+    map.insert("04_i16_max".into(), PropertyValue::I16(i16::MAX));
+    map.insert("05_u16_min".into(), PropertyValue::U16(u16::MIN));
+    map.insert("05_u16_max".into(), PropertyValue::U16(u16::MAX));
+    map.insert("06_i32_min".into(), PropertyValue::I32(i32::MIN));
+    map.insert("06_i32_max".into(), PropertyValue::I32(i32::MAX));
+    map.insert("07_u32_min".into(), PropertyValue::U32(u32::MIN));
+    map.insert("07_u32_max".into(), PropertyValue::U32(u32::MAX));
+    map.insert("08_i64_min".into(), PropertyValue::I64(i64::MIN));
+    map.insert("08_i64_max".into(), PropertyValue::I64(i64::MAX));
+    map.insert("09_u64_min".into(), PropertyValue::U64(u64::MIN));
+    map.insert("09_u64_max".into(), PropertyValue::U64(u64::MAX));
+    map.insert("10_fixed_min".into(), PropertyValue::Fixed(i32::MIN));
+    map.insert("10_fixed_max".into(), PropertyValue::Fixed(i32::MAX));
+    map.insert("11_f32_min".into(), PropertyValue::F32(f32::MIN));
+    map.insert("11_f32_max".into(), PropertyValue::F32(f32::MAX));
+    map.insert("11_f32_neg_zero".into(), PropertyValue::F32(-0.0));
+    map.insert("11_f32_inf".into(), PropertyValue::F32(f32::INFINITY));
+    map.insert("11_f32_nan".into(), PropertyValue::F32(f32::NAN));
+    map.insert("12_f64_min".into(), PropertyValue::F64(f64::MIN));
+    map.insert("12_f64_max".into(), PropertyValue::F64(f64::MAX));
+    map.insert("12_f64_neg_zero".into(), PropertyValue::F64(-0.0));
+    map.insert(
+        "12_f64_neg_inf".into(),
+        PropertyValue::F64(f64::NEG_INFINITY),
+    );
+    map.insert("12_f64_nan".into(), PropertyValue::F64(f64::NAN));
+    map.insert(
+        "13_string_empty".into(),
+        PropertyValue::String(String::new()),
+    );
     map.insert("13_string".into(), PropertyValue::String("pixelee".into()));
     map.insert(
-        "14_point".into(),
-        PropertyValue::Point(PropertyPoint { x: -10, y: 25 }),
+        "14_point_ext".into(),
+        PropertyValue::Point(PropertyPoint {
+            x: i32::MIN,
+            y: i32::MAX,
+        }),
     );
     map.insert(
-        "15_size".into(),
-        PropertyValue::Size(PropertySize { w: 64, h: 128 }),
+        "15_size_ext".into(),
+        PropertyValue::Size(PropertySize {
+            w: i32::MIN,
+            h: i32::MAX,
+        }),
     );
     map.insert(
-        "16_rect".into(),
+        "16_rect_ext".into(),
         PropertyValue::Rect(PropertyRect {
-            x: -5,
-            y: 6,
-            w: 32,
-            h: 48,
+            x: i32::MIN,
+            y: i32::MAX,
+            w: 0,
+            h: i32::MAX,
         }),
     );
     map.insert(
@@ -226,13 +278,8 @@ fn user_properties_every_type_round_trips() {
     let mut inner = PropertyMap::new();
     inner.insert("sub".into(), PropertyValue::U8(9));
     map.insert("18_map".into(), PropertyValue::Map(inner));
-    map.insert(
-        "19_uuid".into(),
-        PropertyValue::Uuid([
-            0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
-            0x77, 0x88,
-        ]),
-    );
+    map.insert("19_uuid_zero".into(), PropertyValue::Uuid([0; 16]));
+    map.insert("19_uuid_max".into(), PropertyValue::Uuid([0xff; 16]));
 
     sprite.user_data.set_property_map(0, map).unwrap();
     let decoded = round_trip(&sprite);
@@ -270,6 +317,12 @@ fn user_properties_vectors_and_nested_maps() {
         deep_val = PropertyValue::Map(parent);
     }
     map.insert("max_depth".into(), deep_val);
+
+    let mut deep_vec = PropertyValue::Vector(vec![PropertyValue::U8(7)]);
+    for _ in 1..MAX_PROPERTY_DEPTH {
+        deep_vec = PropertyValue::Vector(vec![deep_vec]);
+    }
+    map.insert("max_vec_depth".into(), deep_vec);
     sprite.user_data.set_property_map(0, map).unwrap();
 
     let decoded = round_trip(&sprite);
@@ -299,13 +352,40 @@ fn user_properties_extension_keyed_maps() {
 
 #[test]
 fn user_data_association_order() {
-    // Sprite user data placed AFTER color profile and palette on frame 0 still binds to sprite,
-    // while a palette mid-frame clears layer anchor so trailing user data stays unhandled.
+    // 1. Sprite user data placed AFTER color profile and palette on frame 0 binds to sprite,
+    //    tags bind in order across sparse 0x2020 placeholders without overwriting layer user data,
+    //    and a palette mid-frame clears layer anchor so trailing user data stays unhandled.
     let mut color_profile_body = Vec::new();
     color_profile_body.extend_from_slice(&1u16.to_le_bytes()); // sRGB
     color_profile_body.extend_from_slice(&0u16.to_le_bytes());
     color_profile_body.extend_from_slice(&0u32.to_le_bytes());
     color_profile_body.extend_from_slice(&[0u8; 8]);
+
+    let mut tags_body = Vec::new();
+    tags_body.extend_from_slice(&3u16.to_le_bytes());
+    tags_body.extend_from_slice(&[0u8; 8]);
+    for (name, color) in [("T0", [1, 2, 3]), ("T1", [4, 5, 6]), ("T2", [7, 8, 9])] {
+        tags_body.extend_from_slice(&0u16.to_le_bytes());
+        tags_body.extend_from_slice(&0u16.to_le_bytes());
+        tags_body.push(0);
+        tags_body.extend_from_slice(&0u16.to_le_bytes());
+        tags_body.extend_from_slice(&[0u8; 6]);
+        tags_body.extend_from_slice(&color);
+        tags_body.push(0);
+        tags_body.extend_from_slice(&ase_string(name));
+    }
+
+    let mut cel_body = Vec::new();
+    cel_body.extend_from_slice(&0u16.to_le_bytes());
+    cel_body.extend_from_slice(&0i16.to_le_bytes());
+    cel_body.extend_from_slice(&0i16.to_le_bytes());
+    cel_body.push(255);
+    cel_body.extend_from_slice(&0u16.to_le_bytes()); // raw cel
+    cel_body.extend_from_slice(&0i16.to_le_bytes());
+    cel_body.extend_from_slice(&[0u8; 5]);
+    cel_body.extend_from_slice(&1u16.to_le_bytes());
+    cel_body.extend_from_slice(&1u16.to_le_bytes());
+    cel_body.extend_from_slice(&[10, 20, 30, 255]);
 
     let frame0 = [
         chunk(0x2007, &color_profile_body),
@@ -313,6 +393,12 @@ fn user_data_association_order() {
         user_data_chunk(Some("sprite after palette"), None, None),
         layer_chunk("Hero"),
         user_data_chunk(Some("hero layer"), None, None),
+        chunk(0x2018, &tags_body),
+        user_data_chunk(Some("tag0"), None, None),
+        user_data_chunk(None, None, None),
+        user_data_chunk(Some("tag2"), Some([20, 30, 40, 255]), None),
+        chunk(0x2005, &cel_body),
+        user_data_chunk(Some("cel note"), None, None),
         palette_chunk([1, 2, 3, 255]),
         user_data_chunk(Some("stray after palette"), None, None),
     ];
@@ -327,10 +413,46 @@ fn user_data_association_order() {
         project.sprite.layers()[0].user_data().text.as_deref(),
         Some("hero layer")
     );
-    // Stray user data after mid-frame palette was not attached to layer and is marked unhandled.
+    assert_eq!(
+        project.sprite.tags()[0].user_data().text.as_deref(),
+        Some("tag0")
+    );
+    assert_eq!(project.sprite.tags()[1].user_data(), &UserData::default());
+    assert_eq!(
+        project.sprite.tags()[2].user_data().text.as_deref(),
+        Some("tag2")
+    );
+    assert_eq!(project.sprite.tags()[2].color(), [20, 30, 40]);
+    let layer_id = project.sprite.layer_id_at(0).unwrap();
+    assert_eq!(
+        project
+            .sprite
+            .cel(0, layer_id)
+            .unwrap()
+            .user_data
+            .text
+            .as_deref(),
+        Some("cel note")
+    );
+    // Stray user data after mid-frame palette was not attached to cel/layer and is marked unhandled.
     let mut edited = project.sprite.clone();
     edited.set_frame_duration(0, 123).unwrap();
     assert!(project.to_bytes_sprite(&edited, "ase").is_err());
+
+    // 2. Color profile after a layer clears layer anchor so a trailing user data chunk stays unhandled.
+    let mid_profile_frame = [
+        layer_chunk("Base"),
+        chunk(0x2007, &color_profile_body),
+        user_data_chunk(Some("stray after mid-frame color profile"), None, None),
+    ];
+    let mid_profile = ase::decode(build_ase(&[&mid_profile_frame])).unwrap();
+    assert_eq!(
+        mid_profile.sprite.layers()[0].user_data(),
+        &UserData::default()
+    );
+    let mut mid_edited = mid_profile.sprite.clone();
+    mid_edited.set_frame_duration(0, 123).unwrap();
+    assert!(mid_profile.to_bytes_sprite(&mid_edited, "ase").is_err());
 }
 
 #[test]
@@ -406,6 +528,40 @@ fn malformed_user_data_properties_are_rejected() {
     huge_block.extend_from_slice(&huge_payload);
     let bad_huge = build_ase(&[&[user_data_chunk(None, None, Some(&huge_block))]]);
     assert!(ase::decode(bad_huge).is_err());
+
+    // 6. Empty vector with unknown element type is rejected
+    let mut bad_vec_payload = Vec::new();
+    bad_vec_payload.extend_from_slice(&1u32.to_le_bytes()); // 1 map
+    bad_vec_payload.extend_from_slice(&0u32.to_le_bytes()); // key 0
+    bad_vec_payload.extend_from_slice(&1u32.to_le_bytes()); // 1 prop
+    bad_vec_payload.extend_from_slice(&ase_string("v"));
+    bad_vec_payload.extend_from_slice(&0x0011u16.to_le_bytes()); // Vector
+    bad_vec_payload.extend_from_slice(&0u32.to_le_bytes()); // len 0
+    bad_vec_payload.extend_from_slice(&0xFFFFu16.to_le_bytes()); // bogus elem_type
+    let mut bad_vec_block = Vec::new();
+    bad_vec_block.extend_from_slice(&((4 + bad_vec_payload.len()) as u32).to_le_bytes());
+    bad_vec_block.extend_from_slice(&bad_vec_payload);
+    let bad_vec = build_ase(&[&[user_data_chunk(None, None, Some(&bad_vec_block))]]);
+    assert!(ase::decode(bad_vec).is_err());
+
+    // 7. Nested vector > 128 levels rejected on decode
+    let mut deep_vec_payload = Vec::new();
+    deep_vec_payload.extend_from_slice(&1u32.to_le_bytes()); // 1 map
+    deep_vec_payload.extend_from_slice(&0u32.to_le_bytes()); // key 0
+    deep_vec_payload.extend_from_slice(&1u32.to_le_bytes()); // 1 prop
+    deep_vec_payload.extend_from_slice(&ase_string("vv"));
+    for _ in 0..=MAX_PROPERTY_DEPTH {
+        deep_vec_payload.extend_from_slice(&0x0011u16.to_le_bytes()); // Vector
+        deep_vec_payload.extend_from_slice(&1u32.to_le_bytes()); // 1 element
+        deep_vec_payload.extend_from_slice(&0u16.to_le_bytes()); // per-element type
+    }
+    deep_vec_payload.extend_from_slice(&0x0001u16.to_le_bytes()); // Bool at depth 129
+    deep_vec_payload.push(1);
+    let mut deep_vec_block = Vec::new();
+    deep_vec_block.extend_from_slice(&((4 + deep_vec_payload.len()) as u32).to_le_bytes());
+    deep_vec_block.extend_from_slice(&deep_vec_payload);
+    let bad_deep_vec = build_ase(&[&[user_data_chunk(None, None, Some(&deep_vec_block))]]);
+    assert!(ase::decode(bad_deep_vec).is_err());
 }
 
 #[test]

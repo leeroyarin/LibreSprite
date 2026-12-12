@@ -229,6 +229,9 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                         && let Some(profile) = read_color_profile(&mut chunk)?
                     {
                         sprite.set_color_profile(Some(profile));
+                        if !matches!(anchor, Anchor::Sprite) {
+                            anchor = Anchor::Opaque;
+                        }
                     } else {
                         unhandled.insert(kind);
                         anchor = Anchor::Opaque;
@@ -678,6 +681,9 @@ fn read_property_value(
             }
             let len = bytes.u32()? as usize;
             let elem_type = bytes.u16()?;
+            if elem_type != 0 && !(0x0001..=0x0013).contains(&elem_type) {
+                return Err(Error::Invalid("unknown ASE user property type"));
+            }
             let min_item_bytes = if elem_type == 0 { 2usize } else { 1usize };
             if len.saturating_mul(min_item_bytes) > bytes.remaining.len() {
                 return Err(Error::Invalid(

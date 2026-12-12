@@ -239,11 +239,14 @@ pub(crate) struct TagDraft {
     direction: TagDirection,
     repeat: u16,
     color: [u8; 3],
+    initial_color: [u8; 3],
+    legacy_color: [u8; 3],
     user_data: UserData,
 }
 
 impl TagDraft {
     pub(crate) fn new(frame: u16) -> Self {
+        let color = [107, 200, 143];
         Self {
             index: None,
             name: String::new(),
@@ -251,12 +254,15 @@ impl TagDraft {
             to: frame + 1,
             direction: TagDirection::Forward,
             repeat: 0,
-            color: [107, 200, 143],
+            color,
+            initial_color: color,
+            legacy_color: color,
             user_data: UserData::default(),
         }
     }
 
     pub(crate) fn edit(index: usize, tag: &Tag) -> Self {
+        let color = tag.color();
         Self {
             index: Some(index),
             name: tag.name().into(),
@@ -264,21 +270,33 @@ impl TagDraft {
             to: tag.to() + 1,
             direction: tag.direction(),
             repeat: tag.repeat(),
-            color: tag.color(),
+            color,
+            initial_color: color,
+            legacy_color: tag.legacy_color(),
             user_data: tag.user_data().clone(),
         }
     }
 
     fn command(&self) -> Result<FrameCommand> {
+        let mut user_data = self.user_data.clone();
+        let color_changed = self.color != self.initial_color;
+        let legacy_color = if color_changed || user_data.color.is_none() {
+            if let Some([_, _, _, alpha]) = user_data.color {
+                user_data.color = Some([self.color[0], self.color[1], self.color[2], alpha]);
+            }
+            self.color
+        } else {
+            self.legacy_color
+        };
         let mut tag = Tag::new(
             self.name.trim(),
             self.from - 1,
             self.to - 1,
             self.direction,
             self.repeat,
-            self.color,
+            legacy_color,
         )?;
-        tag.set_user_data(self.user_data.clone());
+        tag.set_user_data(user_data);
         Ok(match self.index {
             Some(index) => FrameCommand::EditTag { index, tag },
             None => FrameCommand::AddTag(tag),
@@ -621,6 +639,33 @@ mod tests {
         assert_eq!(doc.sprite().tags()[0].user_data(), before.user_data());
         doc.undo().unwrap();
         assert_eq!(&doc.sprite().tags()[0], &before);
+    }
+
+    #[test]
+    fn tag_draft_edits_color_when_user_data_color_is_present() {
+        let mut doc = document(TagDirection::Forward);
+        let mut tag = Tag::new("Idle", 0, 1, TagDirection::Forward, 0, [10, 20, 30]).unwrap();
+        tag.set_user_data(UserData::new(
+            Some("Note".into()),
+            Some([200, 100, 50, 180]),
+        ));
+        doc.edit_frame(FrameCommand::EditTag { index: 0, tag })
+            .unwrap();
+
+        // Editing non-color fields keeps legacy_color and user_data.color intact.
+        let mut rename = TagDraft::edit(0, &doc.sprite().tags()[0]);
+        rename.name = "Walk".into();
+        doc.edit_frame(rename.command().unwrap()).unwrap();
+        assert_eq!(doc.sprite().tags()[0].color(), [200, 100, 50]);
+        assert_eq!(doc.sprite().tags()[0].legacy_color(), [10, 20, 30]);
+        assert_eq!(doc.sprite().tags()[0].rgba(), [200, 100, 50, 180]);
+
+        // Editing the color updates user_data.color (preserving alpha) so tag.color() changes.
+        let mut recolor = TagDraft::edit(0, &doc.sprite().tags()[0]);
+        recolor.color = [15, 225, 90];
+        doc.edit_frame(recolor.command().unwrap()).unwrap();
+        assert_eq!(doc.sprite().tags()[0].color(), [15, 225, 90]);
+        assert_eq!(doc.sprite().tags()[0].rgba(), [15, 225, 90, 180]);
     }
 
     #[test]
