@@ -6,6 +6,7 @@ mod timeline_edit;
 
 use std::collections::BTreeMap;
 
+use crate::smart_object::SmartObject;
 use crate::{Error, Image, Result, Rgba, UserData};
 
 /// Opaque identity for a layer in one sprite.
@@ -71,6 +72,8 @@ pub enum LayerFlag {
     PreferLinkedCels = 16,
     Collapsed = 32,
     Reference = 64,
+    /// The layer shows a [`SmartObject`]'s rendered source.
+    SmartObject = 128,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,6 +108,7 @@ pub struct Layer {
     blend: BlendMode,
     opacity: u8,
     user_data: UserData,
+    smart_object: Option<Box<SmartObject>>,
 }
 
 impl Layer {
@@ -121,7 +125,16 @@ impl Layer {
             blend: BlendMode::Normal,
             opacity: 255,
             user_data: UserData::default(),
+            smart_object: None,
         }
+    }
+
+    /// An image layer whose cels show `smart_object`'s rendered source.
+    pub fn smart_object(name: impl Into<String>, smart_object: SmartObject) -> Self {
+        let mut layer = Self::image(name);
+        layer.flags.set(LayerFlag::SmartObject, true);
+        layer.smart_object = Some(Box::new(smart_object));
+        layer
     }
 
     pub fn group(name: impl Into<String>) -> Self {
@@ -173,6 +186,19 @@ impl Layer {
 
     pub fn is_group(&self) -> bool {
         self.group
+    }
+
+    /// The Smart Object data of a Smart Object layer.
+    pub fn smart_object_data(&self) -> Option<&SmartObject> {
+        self.smart_object.as_deref()
+    }
+
+    pub fn smart_object_data_mut(&mut self) -> Option<&mut SmartObject> {
+        self.smart_object.as_deref_mut()
+    }
+
+    pub fn is_smart_object(&self) -> bool {
+        self.smart_object.is_some()
     }
 
     pub fn level(&self) -> u16 {

@@ -16,6 +16,7 @@ mod range;
 mod render;
 pub mod resize;
 pub mod rotate;
+pub mod smart_object;
 mod tile;
 
 pub use brush::{Brush, BrushType, Freehand, FreehandAlgorithm};
@@ -28,6 +29,7 @@ pub use model::{
 };
 pub use range::{CelRange, CelRef, CelTarget, GroupExpansion, LayerState, LinkedCels, RangeKind};
 pub use render::{PreviewPass, PreviewScope, RenderPreviews};
+pub use smart_object::SmartObject;
 
 use std::collections::BTreeMap;
 use thiserror::Error;
