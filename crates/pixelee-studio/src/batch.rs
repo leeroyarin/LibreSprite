@@ -7,8 +7,10 @@ use pixelee_core::quantize::{
 };
 use pixelee_core::{Depth, LayerId, Rect, Sprite};
 use pixelee_editor::Document;
+use pixelee_editor::state_json::StateReport;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 pub const HELP: &str = "Pixelee Studio | Sprite editor and batch exporter
@@ -54,6 +56,8 @@ Usage: pixelee-studio [OPTIONS] [FILES]...
       --filename-format FMT   Name output frames using placeholders
       --list-layers           List layers and add them to sheet metadata
       --list-tags             List tags and add them to sheet metadata
+      --state-json[=FILE]     Print or write document-state JSON (version 1)
+      --state-out FILE        Write --state-json output to FILE instead of stdout
   -v, --verbose, --debug      Report batch progress
 ";
 
@@ -95,6 +99,8 @@ pub enum Action {
     ColorMode(Depth),
     DitheringAlgorithm(DitheringAlgorithm),
     DitheringMatrix(DitheringMatrix),
+    StateJson(Option<PathBuf>),
+    StateOut(PathBuf),
     Verbose,
 }
 
@@ -266,6 +272,15 @@ pub fn parse(args: Vec<OsString>) -> Result<Invocation> {
                     )
                 })?)
             }
+            "--state-json" => {
+                let out = match inline {
+                    Some("") => return Err("--state-json= requires a file path".into()),
+                    Some(path) => Some(PathBuf::from(path)),
+                    None => None,
+                };
+                Action::StateJson(out)
+            }
+            "--state-out" => Action::StateOut(value()?.into()),
             _ => return Err(format!("unknown option {option:?}; see --help").into()),
         };
         actions.push(action);
@@ -339,6 +354,7 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
     let mut storage = BTreeMap::new();
     let mut dithering = DitheringAlgorithm::None;
     let mut matrix = DitheringMatrix::default();
+    let mut state_out = None::<PathBuf>;
     for action in actions {
         match action {
             Action::Open(path) => {
@@ -476,6 +492,39 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
             Action::ListTags => {
                 list_tags = true;
                 options.list_tags = true;
+            }
+            Action::StateOut(path) => state_out = Some(path),
+            Action::StateJson(explicit_out) => {
+                let report = if let Some(doc) = documents.last() {
+                    let active_layer = (doc.layers.len() == 1)
+                        .then_some(doc.layers[0])
+                        .flatten()
+                        .or_else(|| doc.editor.layer());
+                    let frame = doc.range.map_or(doc.editor.frame(), |(from, _)| from);
+                    StateReport::from_sprite(
+                        doc.editor.sprite(),
+                        frame,
+                        active_layer,
+                        doc.path.to_string_lossy().into_owned(),
+                        false,
+                        None,
+                    )
+                } else {
+                    StateReport::empty(false, None)
+                };
+                let json = report.to_json();
+                if let Some(target) = explicit_out.as_ref().or(state_out.as_ref()) {
+                    if verbose {
+                        eprintln!("Writing state JSON to {}", target.display());
+                    }
+                    pixelee_codecs::atomic_write(target, |file| {
+                        file.write_all(json.as_bytes())?;
+                        file.write_all(b"\n")?;
+                        Ok(())
+                    })?;
+                } else {
+                    println!("{json}");
+                }
             }
             Action::Verbose => verbose = true,
         }

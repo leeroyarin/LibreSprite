@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use pixelee_codecs::Project;
-use pixelee_core::{Cel, CelData, Depth, Image, Sprite, Tag, TagDirection};
+use pixelee_core::{Cel, CelData, Depth, Image, Layer, Sprite, Tag, TagDirection};
 use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
@@ -719,4 +719,122 @@ fn sheet_json_includes_user_properties() {
         assert_eq!(json["meta"]["frameTags"][0]["color"], "#c86432ff");
         assert_eq!(json["meta"]["frameTags"][0]["properties"]["combo"], 3);
     }
+}
+
+#[test]
+fn state_json_headless_cli_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("scene.ase");
+    let out_file = dir.path().join("state.json");
+    let out_inline = dir.path().join("state_inline.json");
+
+    let mut sprite = Sprite::empty(10, 6, Depth::Rgba).unwrap();
+    sprite.append_frame(100).unwrap();
+    sprite.append_frame(150).unwrap();
+    let bg = sprite.add_layer(Layer::image("BG"), 0).unwrap();
+    let fg = sprite.add_layer(Layer::image("FG"), 0).unwrap();
+    let mut cel = Cel::image(Image::blank(4, 3, Depth::Rgba, 0).unwrap());
+    cel.x = 2;
+    cel.y = 1;
+    sprite.set_cel(0, bg, cel).unwrap();
+    sprite
+        .set_cel(
+            1,
+            fg,
+            Cel::image(Image::blank(2, 2, Depth::Rgba, 0).unwrap()),
+        )
+        .unwrap();
+    Project::new(sprite).save(&input).unwrap();
+
+    // 1. No open document: sprite is null and layers is empty on stdout.
+    let empty_out = studio().args(["-b", "--state-json"]).output().unwrap();
+    assert!(
+        empty_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&empty_out.stderr)
+    );
+    let empty_json: Value = serde_json::from_slice(&empty_out.stdout).unwrap();
+    assert_eq!(empty_json["version"], 1);
+    assert_eq!(empty_json["uiAvailable"], false);
+    assert!(empty_json["sprite"].is_null());
+    assert_eq!(empty_json["layers"], serde_json::json!([]));
+
+    // 2. Open sprite with stdout output.
+    let stdout_run = studio()
+        .args([
+            "-b",
+            "--layer",
+            "FG",
+            "--frame-range",
+            "1,1",
+            input.to_str().unwrap(),
+            "--state-json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        stdout_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stdout_run.stderr)
+    );
+    let stdout_json: Value = serde_json::from_slice(&stdout_run.stdout).unwrap();
+    assert_eq!(stdout_json["version"], 1);
+    assert_eq!(stdout_json["uiAvailable"], false);
+    assert_eq!(stdout_json["sprite"]["width"], 10);
+    assert_eq!(stdout_json["sprite"]["height"], 6);
+    assert_eq!(stdout_json["sprite"]["frames"], 2);
+    assert_eq!(stdout_json["sprite"]["frame"], 1);
+    assert_eq!(stdout_json["activeLayer"], "FG");
+    assert_eq!(stdout_json["layers"][0]["hasCel"], false);
+    assert_eq!(stdout_json["layers"][1]["active"], true);
+    assert_eq!(
+        stdout_json["layers"][1]["cel"],
+        serde_json::json!([0, 0, 2, 2])
+    );
+
+    // 3. Same JSON written to file via --state-out and via --state-json=FILE.
+    let file_run = studio()
+        .args([
+            "-b",
+            "--layer",
+            "FG",
+            "--frame-range",
+            "1,1",
+            input.to_str().unwrap(),
+            "--state-out",
+            out_file.to_str().unwrap(),
+            "--state-json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        file_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&file_run.stderr)
+    );
+    assert!(file_run.stdout.is_empty());
+    let file_json: Value = serde_json::from_slice(&std::fs::read(&out_file).unwrap()).unwrap();
+    assert_eq!(file_json, stdout_json);
+
+    let inline_flag = format!("--state-json={}", out_inline.display());
+    let inline_run = studio()
+        .args([
+            "-b",
+            "--layer",
+            "FG",
+            "--frame-range",
+            "1,1",
+            input.to_str().unwrap(),
+            &inline_flag,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        inline_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inline_run.stderr)
+    );
+    assert!(inline_run.stdout.is_empty());
+    let inline_json: Value = serde_json::from_slice(&std::fs::read(&out_inline).unwrap()).unwrap();
+    assert_eq!(inline_json, stdout_json);
 }

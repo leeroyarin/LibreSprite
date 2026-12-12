@@ -138,12 +138,12 @@ Where aseprite2 names an environment variable `ASEPRITE_*`, the Rust port uses `
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Schema | Version 1 with `version`, `uiAvailable`, `sprite` (width, height, frames, 0-based frame, filename) and `layers` (name, kind, visible, editable, active, cel bounds when present), `activeLayer` and `tool`. | `state_json_generic_schema` | H01 | Ignored (awaiting H01) |
-| No document | With no open document, `sprite` is null and `layers` is empty. | `state_json_without_document` | H01 | Ignored (awaiting H01) |
-| Layer kinds | Group, image and other layers report `group`, `image` and `other`; nested layers are listed in order. | `state_json_layer_kinds` | H01 | Ignored (awaiting H01) |
-| Hash | The pixel hash is 16 lowercase hex digits of 64-bit FNV-1a over every pixel value in the rectangle, transparent included, with pixels outside the cel counted as 0 and the cel offset applied. Check against a hand-computed value. | `state_json_pixel_hash_is_fnv1a` | H01 | Ignored (awaiting H01) |
-| Headless | The same JSON is available from the CLI without a window, written to a file or to standard output when no file is given. | `state_json_headless_cli_output` | H01 | Ignored (awaiting H01) |
-| Extensions | A feature, such as Six Surface Studio, can add its own section without changing the generic part. | `state_json_accepts_extension_sections` | H01 | Ignored (awaiting H01) |
+| Schema | Version 1 with `version`, `uiAvailable`, `sprite` (width, height, frames, 0-based frame, filename) and `layers` (name, kind, visible, editable, active, cel bounds when present), `activeLayer` and `tool`. | `state_json_generic_schema` | H01 | Covered (`crates/pixelee-editor/tests/state_json.rs`) |
+| No document | With no open document, `sprite` is null and `layers` is empty. | `state_json_without_document` | H01 | Covered (`crates/pixelee-editor/tests/state_json.rs`) |
+| Layer kinds | Group, image and other layers report `group`, `image` and `other`; nested layers are listed in order. | `state_json_layer_kinds` | H01 | Covered (`crates/pixelee-editor/tests/state_json.rs`) |
+| Hash | The pixel hash is 16 lowercase hex digits of 64-bit FNV-1a over every pixel value in the rectangle, transparent included, with pixels outside the cel counted as 0 and the cel offset applied. Check against a hand-computed value. | `state_json_pixel_hash_is_fnv1a` | H01 | Covered (`crates/pixelee-editor/tests/state_json.rs`) |
+| Headless | The same JSON is available from the CLI without a window, written to a file or to standard output when no file is given. | `state_json_headless_cli_output` | H01 | Covered (`crates/pixelee-studio/tests/batch.rs`) |
+| Extensions | A feature, such as Six Surface Studio, can add its own section without changing the generic part. | `state_json_accepts_extension_sections` | H01 | Covered (`crates/pixelee-editor/tests/state_json.rs`) |
 | Studio faces | Whether `studio.faces` is an array or keyed by face is decided first. | `state_json_studio_faces_shape` | H01 | Decision needed (Q39) |
 
 ### [H02](../tasks/H02.md) · File-protocol test server
