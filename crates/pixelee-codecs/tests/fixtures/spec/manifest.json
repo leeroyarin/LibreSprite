@@ -328,7 +328,7 @@
         "0x2005",
         "0x2007"
       ],
-      "round_trip_mode": "preserve_unhandled_on_edit",
+      "round_trip_mode": "editable",
       "sha256": "397f22ac4ae555993aa1be72184173c3e1e22a117fa712814954c8cd72ec86c7"
     },
     {
@@ -348,7 +348,7 @@
         "0x2005",
         "0x2007"
       ],
-      "round_trip_mode": "preserve_unhandled_on_edit",
+      "round_trip_mode": "editable",
       "sha256": "37aceb317b9a3b636bb5702ba25895d47a7a8a1e0a6eed2de883ed9460538e26"
     },
     {

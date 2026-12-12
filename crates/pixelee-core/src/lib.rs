@@ -4,6 +4,7 @@
 
 mod blend;
 pub mod brush;
+pub mod color_profile;
 pub mod convert;
 pub mod fixmath;
 pub mod floodfill;
@@ -20,6 +21,7 @@ pub mod smart_object;
 mod tile;
 
 pub use brush::{Brush, BrushType, Freehand, FreehandAlgorithm};
+pub use color_profile::{ColorProfile, ColorProfileKind};
 pub use image::{Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Rect, Rgba};
 pub use ink::{Ink, InkPaint, InkType, TiledMode};
 pub use mask::{Mask, Modification, Selection, SelectionMode};
@@ -66,6 +68,7 @@ pub struct Sprite {
     pub palettes: BTreeMap<u16, Vec<PaletteEntry>>,
     tags: Vec<Tag>,
     selection: Selection,
+    color_profile: Option<ColorProfile>,
 }
 
 impl Sprite {
@@ -94,6 +97,7 @@ impl Sprite {
             palettes: BTreeMap::new(),
             tags: Vec::new(),
             selection: Selection::default(),
+            color_profile: None,
         })
     }
 
@@ -104,6 +108,14 @@ impl Sprite {
 
     pub fn set_selection(&mut self, selection: Selection) {
         self.selection = selection;
+    }
+
+    pub fn color_profile(&self) -> Option<&ColorProfile> {
+        self.color_profile.as_ref()
+    }
+
+    pub fn set_color_profile(&mut self, profile: Option<ColorProfile>) {
+        self.color_profile = profile;
     }
 
     pub fn from_image(image: Image) -> Result<Self> {

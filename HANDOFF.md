@@ -91,6 +91,8 @@ The task board in [MIGRATION.md](MIGRATION.md) breaks these steps and the rest o
 
 ## Verification and continuation
 
+[P13](docs/migration/tasks/P13.md) preserves explicit None, sRGB, fixed gamma, and ICC data in ASE. PNG and JPEG now carry embedded ICC bytes through import and export. P14 owns appearance-changing conversion. The five color-profile tests and three ASE corpus tests passed on Windows x64 with Rust 1.95.0. The corpus generator verified all 40 fixtures without byte changes. All 661 workspace tests passed with one existing ignored helper alongside the U09 and O04 files, as did strict Clippy, browser-target library compilation, and both offline LibreSprite fixture verifiers. The optimized ASE codec smoke bench on a Ryzen 5 4500U decoded splash at a 1.443 ms median and the 256 × 256 composite fixture at a 5.476 ms median.
+
 
 [U09](docs/migration/tasks/U09.md) adds persistent recent files, shared handling for multi-file open and drops, per-document Save/Discard/Cancel prompts, Save a Copy, associated-file and folder commands, and repeat PNG export. The picker derives its format choices from the registry. The Windows x64 audited desktop build opened a sample through the native window, persisted the path in its isolated profile, closed with exit code zero, and exported PNG in batch. Both offline LibreSprite fixture suites passed. The shared-checkout workspace run passed 661 all-feature tests with one existing Pixly child harness ignored. It included the seven new file workflow tests and the pre-existing picker and desktop coverage. U06 owns sprite-sheet export settings for Repeat Last Export. U12 owns manual native picker, drop, association, and folder checks. [File workflow coverage](docs/migration/coverage/ui-files.md)
 

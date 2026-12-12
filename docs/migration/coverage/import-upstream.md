@@ -97,8 +97,8 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Profile chunk | None, sRGB and embedded ICC round-trip, including the fixed-gamma flag and value. | `color_profile_chunk_round_trips` | P13 | Ignored (awaiting P13) |
-| Images | An ICC profile embedded in PNG and JPEG is read and written back. | `png_jpeg_embedded_icc_round_trips` | P13 | Ignored (awaiting P13) |
+| Profile chunk | None, sRGB and embedded ICC round-trip, including the fixed-gamma flag and value. | `color_profile_chunk_round_trips` | P13 | Covered |
+| Images | An ICC profile embedded in PNG and JPEG is read and written back. | `png_jpeg_embedded_icc_round_trips` | P13 | Covered |
 | Assign | Assigning a profile keeps pixel values. | `assign_profile_keeps_pixel_values` | P14 | Ignored (awaiting P14) |
 | Convert | Converting keeps the appearance: a known color in one profile maps to its expected value in the other within a tolerance. | `convert_profile_keeps_appearance` | P14 | Ignored (awaiting P14) |
 | Edge cases | Rendering intent, missing or unknown profiles, and the screen profile. | `color_profile_edge_cases` | P14 | Observe first (11) |

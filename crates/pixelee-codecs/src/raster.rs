@@ -12,7 +12,7 @@ use image::{
     ColorType, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat,
     ImageReader, RgbaImage,
 };
-use pixelee_core::{Cel, Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Sprite};
+use pixelee_core::{Cel, ColorProfile, Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Sprite};
 use std::io::{Cursor, Seek, Write};
 use std::time::Duration;
 
@@ -245,10 +245,15 @@ fn decode_ico_24bpp_dib(entry: &[u8], payload: &[u8]) -> Result<Option<Image>> {
 fn decode_jpeg(bytes: &[u8]) -> Result<Sprite> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Jpeg);
     reader.limits(limits());
-    let decoder = reader.into_decoder().map_err(raster_error)?;
+    let mut decoder = reader.into_decoder().map_err(raster_error)?;
     let (width, height) = decoder.dimensions();
     let (w, h) = dimensions(width, height)?;
-    if decoder.color_type() == ColorType::L8 {
+    let profile = decoder
+        .icc_profile()
+        .map_err(raster_error)?
+        .map(ColorProfile::icc)
+        .transpose()?;
+    let image = if decoder.color_type() == ColorType::L8 {
         let luma = DynamicImage::from_decoder(decoder)
             .map_err(raster_error)?
             .into_luma8();
@@ -257,17 +262,16 @@ fn decode_jpeg(bytes: &[u8]) -> Result<Sprite> {
             gray.push(value);
             gray.push(255);
         }
-        return Ok(Sprite::from_image(Image::from_bytes(
-            w,
-            h,
-            Depth::Grayscale,
-            gray,
-        )?)?);
-    }
-    let rgba = DynamicImage::from_decoder(decoder)
-        .map_err(raster_error)?
-        .into_rgba8();
-    Ok(Sprite::from_image(from_rgba(rgba)?)?)
+        Image::from_bytes(w, h, Depth::Grayscale, gray)?
+    } else {
+        let rgba = DynamicImage::from_decoder(decoder)
+            .map_err(raster_error)?
+            .into_rgba8();
+        from_rgba(rgba)?
+    };
+    let mut sprite = Sprite::from_image(image)?;
+    sprite.set_color_profile(profile);
+    Ok(sprite)
 }
 
 pub fn encode_sprite_with_options(
@@ -442,10 +446,11 @@ fn encode_png(sprite: &Sprite, frame: u16, writer: &mut impl Write) -> Result<()
         }
         _ => sprite.render(frame, None, false)?,
     };
-    png_codec::encode(
+    png_codec::encode_with_icc(
         &image,
         palette,
         (!background).then_some(sprite.transparent),
+        sprite.color_profile().and_then(ColorProfile::icc_bytes),
         writer,
     )
 }
@@ -466,7 +471,12 @@ fn encode_jpeg(
     }
     let w = u32::from(rendered.width());
     let h = u32::from(rendered.height());
-    let encoder = JpegEncoder::new_with_quality(writer, options.quality);
+    let mut encoder = JpegEncoder::new_with_quality(writer, options.quality);
+    if let Some(icc) = sprite.color_profile().and_then(ColorProfile::icc_bytes) {
+        encoder
+            .set_icc_profile(icc.to_vec())
+            .map_err(|error| Error::Codec(error.to_string()))?;
+    }
     if sprite.depth == Depth::Grayscale {
         let luma: Vec<u8> = rendered_bytes.chunks_exact(4).map(|px| px[0]).collect();
         encoder

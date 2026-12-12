@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use crate::{Error, Result};
-use pixelee_core::{Depth, Image, PaletteEntry, Sprite};
-use png::{BitDepth, ColorType, Decoder, Encoder, Limits, Transformations};
+use pixelee_core::{ColorProfile, Depth, Image, PaletteEntry, Sprite};
+use png::{BitDepth, ColorType, Decoder, Encoder, Info, Limits, Transformations};
+use std::borrow::Cow;
 use std::io::{Cursor, Write};
 
 pub fn decode(bytes: &[u8]) -> Result<Sprite> {
@@ -47,7 +48,13 @@ pub(crate) fn decode_with_source_palette(
     let mut packed = vec![0; length];
     let frame = reader.next_frame(&mut packed)?;
     packed.truncate(frame.buffer_size());
-    match frame.color_type {
+    let profile = reader
+        .info()
+        .icc_profile
+        .as_deref()
+        .map(ColorProfile::icc)
+        .transpose()?;
+    let mut sprite = match frame.color_type {
         ColorType::Indexed => {
             let palette = reader
                 .info()
@@ -84,7 +91,9 @@ pub(crate) fn decode_with_source_palette(
                         source.extend_from_slice(&palette);
                     }
                     if palette.len() == 256 {
-                        return opaque_indexed_as_rgba(width, height, &pixels, &palette);
+                        let mut sprite = opaque_indexed_as_rgba(width, height, &pixels, &palette)?;
+                        sprite.set_color_profile(profile);
+                        return Ok(sprite);
                     }
                     let index = palette.len() as u8;
                     palette.push(PaletteEntry {
@@ -97,23 +106,20 @@ pub(crate) fn decode_with_source_palette(
             let mut sprite = Sprite::from_image(image)?;
             sprite.transparent = transparent;
             sprite.palettes.insert(0, palette);
-            Ok(sprite)
+            sprite
         }
         ColorType::Rgba => {
-            Sprite::from_image(Image::from_bytes(width, height, Depth::Rgba, packed)?)
-                .map_err(Into::into)
+            Sprite::from_image(Image::from_bytes(width, height, Depth::Rgba, packed)?)?
         }
         ColorType::GrayscaleAlpha => {
-            Sprite::from_image(Image::from_bytes(width, height, Depth::Grayscale, packed)?)
-                .map_err(Into::into)
+            Sprite::from_image(Image::from_bytes(width, height, Depth::Grayscale, packed)?)?
         }
         ColorType::Rgb => {
             let rgba = packed
                 .chunks_exact(3)
                 .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
                 .collect();
-            Sprite::from_image(Image::from_bytes(width, height, Depth::Rgba, rgba)?)
-                .map_err(Into::into)
+            Sprite::from_image(Image::from_bytes(width, height, Depth::Rgba, rgba)?)?
         }
         ColorType::Grayscale => {
             let gray_alpha = packed.into_iter().flat_map(|gray| [gray, 255]).collect();
@@ -122,10 +128,11 @@ pub(crate) fn decode_with_source_palette(
                 height,
                 Depth::Grayscale,
                 gray_alpha,
-            )?)
-            .map_err(Into::into)
+            )?)?
         }
-    }
+    };
+    sprite.set_color_profile(profile);
+    Ok(sprite)
 }
 
 fn dimension(value: u32) -> Result<u16> {
@@ -175,8 +182,20 @@ pub fn encode(
     transparent: Option<u8>,
     writer: impl Write,
 ) -> Result<()> {
+    encode_with_icc(image, palette, transparent, None, writer)
+}
+
+pub(crate) fn encode_with_icc(
+    image: &Image,
+    palette: &[PaletteEntry],
+    transparent: Option<u8>,
+    icc: Option<&[u8]>,
+    writer: impl Write,
+) -> Result<()> {
     let bytes = image.to_bytes();
-    let mut encoder = Encoder::new(writer, image.width().into(), image.height().into());
+    let mut info = Info::with_size(image.width().into(), image.height().into());
+    info.icc_profile = icc.map(Cow::Borrowed);
+    let mut encoder = Encoder::with_info(writer, info)?;
     encoder.set_depth(BitDepth::Eight);
     match image.depth() {
         Depth::Rgba => encoder.set_color(ColorType::Rgba),

@@ -4,8 +4,8 @@
 use crate::{Error, Project, Result};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use pixelee_core::{
-    BlendMode, Cel, CelData, Depth, Image, Layer, LayerFlags, LayerId, PaletteEntry, Sprite, Tag,
-    TagDirection, UserData,
+    BlendMode, Cel, CelData, ColorProfile, ColorProfileKind, Depth, Image, Layer, LayerFlags,
+    LayerId, PaletteEntry, Sprite, Tag, TagDirection, UserData,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Seek, SeekFrom, Write};
@@ -14,6 +14,9 @@ const MAGIC: u16 = 0xa5e0;
 const FRAME_MAGIC: u16 = 0xf1fa;
 const LAYER: u16 = 0x2004;
 const CEL: u16 = 0x2005;
+const COLOR_PROFILE: u16 = 0x2007;
+const FIXED_GAMMA_FLAG: u16 = 1;
+const FIXED_GAMMA_SCALE: f64 = 65_536.0;
 const TAGS: u16 = 0x2018;
 const PALETTE: u16 = 0x2019;
 const USER_DATA: u16 = 0x2020;
@@ -208,6 +211,16 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                     }
                     anchor = Anchor::Cel(layer);
                 }
+                COLOR_PROFILE => {
+                    if sprite.color_profile().is_none()
+                        && let Some(profile) = read_color_profile(&mut chunk)?
+                    {
+                        sprite.set_color_profile(Some(profile));
+                    } else {
+                        unhandled.insert(kind);
+                        anchor = Anchor::Opaque;
+                    }
+                }
                 TAGS => {
                     let start = tags.len();
                     read_tags(&mut chunk, frames, &mut tags)?;
@@ -306,6 +319,38 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
         source_palette: Vec::new(),
         sprite,
     })
+}
+
+fn read_color_profile(chunk: &mut Bytes<'_>) -> Result<Option<ColorProfile>> {
+    let kind = chunk.u16()?;
+    let flags = chunk.u16()?;
+    let gamma = chunk.u32()?;
+    let reserved = chunk.array::<8>()?;
+    if flags & !FIXED_GAMMA_FLAG != 0 || reserved != [0; 8] {
+        return Ok(None);
+    }
+    let profile = match kind {
+        0 => ColorProfile::unspecified(),
+        1 => ColorProfile::srgb(),
+        2 => {
+            let length = chunk.u32()? as usize;
+            if length == 0 || length > pixelee_core::MAX_IMAGE_BYTES {
+                return Err(Error::Invalid("invalid ASE ICC profile size"));
+            }
+            ColorProfile::icc(chunk.take(length)?)?
+        }
+        _ => return Ok(None),
+    };
+    if !chunk.remaining.is_empty() {
+        return Ok(None);
+    }
+    if flags & FIXED_GAMMA_FLAG != 0 {
+        Ok(Some(
+            profile.with_fixed_gamma(f64::from(gamma) / FIXED_GAMMA_SCALE)?,
+        ))
+    } else {
+        Ok(Some(profile))
+    }
 }
 
 fn read_layer(chunk: &mut Bytes<'_>) -> Result<(Layer, u16)> {
@@ -564,6 +609,9 @@ pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
         };
         if index == 0 {
             chunks.user_data(&sprite.user_data, false)?;
+            if let Some(profile) = sprite.color_profile() {
+                chunks.color_profile(profile)?;
+            }
             for layer in sprite.layers() {
                 chunks.layer(layer)?;
             }
@@ -619,6 +667,32 @@ impl Chunks {
         self.bytes.extend_from_slice(bytes);
         self.count += 1;
         Ok(())
+    }
+
+    fn color_profile(&mut self, profile: &ColorProfile) -> Result<()> {
+        let icc = profile.icc_bytes();
+        let mut bytes = Vec::with_capacity(16 + icc.map_or(0, |bytes| 4 + bytes.len()));
+        let kind = match profile.kind() {
+            ColorProfileKind::Unspecified => 0,
+            ColorProfileKind::Srgb => 1,
+            ColorProfileKind::Icc => 2,
+        };
+        push16(&mut bytes, kind);
+        let gamma = profile.fixed_gamma();
+        push16(
+            &mut bytes,
+            if gamma.is_some() { FIXED_GAMMA_FLAG } else { 0 },
+        );
+        push32(
+            &mut bytes,
+            gamma.map_or(0, |value| (value * FIXED_GAMMA_SCALE) as u32),
+        );
+        bytes.extend_from_slice(&[0; 8]);
+        if let Some(icc) = icc {
+            push32(&mut bytes, count32(icc.len())?);
+            bytes.extend_from_slice(icc);
+        }
+        self.push(COLOR_PROFILE, &bytes)
     }
 
     fn user_data(&mut self, data: &UserData, force: bool) -> Result<()> {
