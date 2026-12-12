@@ -20,6 +20,8 @@ mod prefs;
 #[cfg(feature = "desktop")]
 mod profile;
 #[cfg(feature = "desktop")]
+pub mod smart_object_watch;
+#[cfg(feature = "desktop")]
 mod timeline;
 #[cfg(feature = "desktop")]
 mod toolbox;

@@ -607,6 +607,12 @@ impl Document {
         matches!(self.gesture, Some(Gesture::Tool { .. }))
     }
 
+    /// Whether any gesture is open: a stroke, a Move drag, floating pixels
+    /// or a control drag. Background work that would end it waits.
+    pub fn gesture_open(&self) -> bool {
+        self.gesture.is_some()
+    }
+
     /// Starts grouping continuous control changes into one undo step.
     pub fn begin_control(&mut self) {
         if !matches!(self.gesture, Some(Gesture::Control)) {

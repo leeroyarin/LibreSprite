@@ -148,9 +148,11 @@ O09 makes Rotate, Flip and the Layer Properties transform fields edit a Smart Ob
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Watcher | Register documents on open, place and convert. Verify site-switch check and polling while a tracked document has objects, with an injected timer. | `smart_object_watcher_runs_only_for_tracked_documents` | O10 | Ignored (awaiting O10) |
-| Watcher | Exercise move-cel, move-object, moving-pixels, drawing, write-lock contention, and host self-reference separately across multiple panes. Retry after each condition clears. | `smart_object_watcher_defers_during_active_gestures_or_lock` | O10 | Ignored (awaiting O10) |
-| Watcher | After a successful reload, verify one redraw and updated visible pixels on relevant hosts. Equal timestamps and failed reloads avoid redraw. Resolve timestamp precision before fixing boundary expectations. | `smart_object_watcher_reloads_outdated_sources_and_requests_redraw` | O10 | Ignored (awaiting O10) |
+| Watcher | Register documents on open, place and convert. Verify site-switch check and polling while a tracked document has objects, with an injected timer. | ui `smart_object_watch::smart_object_watcher_runs_only_for_tracked_documents` | O10 | Covered (the frontend calls `track` on open, place and convert; the desktop hookup waits for desktop.rs) |
+| Watcher | Exercise move-cel, move-object, moving-pixels, drawing, write-lock contention, and host self-reference separately across multiple panes. Retry after each condition clears. | ui `smart_object_watch::smart_object_watcher_defers_during_active_gestures_or_lock` | O10 | Covered (panes share one `Document`, so its open gesture covers them all; a handle drag and the write lock are the frontend's `held` flag) |
+| Watcher | After a successful reload, verify one redraw and updated visible pixels on relevant hosts. Equal timestamps and failed reloads avoid redraw. Resolve timestamp precision before fixing boundary expectations. | ui `smart_object_watch::smart_object_watcher_reloads_outdated_sources_and_requests_redraw` | O10 | Covered (nanosecond and size stamps, as decided for O06; a reload is one undo step) |
+
+O10 adds `Watcher` in `pixelee-ui/src/smart_object_watch.rs`, with an injected clock. Its timer runs every second only while a tracked document has a Smart Object, and `site_changed` checks at once. A document is skipped while `Document::gesture_open` is true or the frontend marks it held, and a layer linked to the host's own file is skipped. Changed files reload through `refresh_smart_objects`, and each document that changed is returned for a redraw. Each of 17 mutants of these rules fails a test. A forced reload first survived and gained a check that unchanged files are not read; two redundant checks were removed after their mutants survived.
 
 ### [O11](../tasks/O11.md) · Handles and drag
 
