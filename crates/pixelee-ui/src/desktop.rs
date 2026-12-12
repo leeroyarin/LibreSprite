@@ -99,7 +99,6 @@ pub fn run_with_sheets(
 
     let egui_ctx = egui::Context::default();
     let font_warning = load_fonts(&egui_ctx);
-    apply_theme(&egui_ctx);
 
     let next_repaint: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(Some(Instant::now())));
     let repaint_signal = Arc::clone(&next_repaint);
@@ -109,6 +108,7 @@ pub fn run_with_sheets(
 
     let mut editor = Editor::new(paths, Some(video.clone()), script_runner);
     editor.sheet_runner = sheet_runner;
+    apply_theme(&egui_ctx, editor.preferences.theme);
     if let Some(warning) = font_warning {
         editor.append_status(&warning);
     }
@@ -964,7 +964,19 @@ fn icon_rgba() -> Vec<u8> {
     rgba
 }
 
-fn apply_theme(ctx: &egui::Context) {
+fn apply_theme(ctx: &egui::Context, theme: crate::prefs::Theme) {
+    use crate::prefs::Theme;
+    match theme {
+        Theme::Dark => {
+            ctx.set_visuals(egui::Visuals::dark());
+            return;
+        }
+        Theme::Light => {
+            ctx.set_visuals(egui::Visuals::light());
+            return;
+        }
+        Theme::Pixelee => {}
+    }
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = Color32::from_rgb(28, 39, 35);
     visuals.window_fill = visuals.panel_fill;
@@ -1058,6 +1070,9 @@ struct Editor {
     preview_playback: Option<Playback>,
     fullscreen_preview: FullscreenPreviewState,
     about_open: bool,
+    preferences: crate::prefs::Preferences,
+    preferences_dialog: Option<crate::prefs::Draft>,
+    bindings: crate::prefs::Bindings,
     new_sprite: Option<crate::dialogs::NewSprite>,
     sprite_dialog: Option<crate::dialogs::SpriteDraft>,
     output_dialog: OutputDialog,
@@ -1097,7 +1112,15 @@ impl Editor {
         profile: Option<crate::profile::Profile>,
         profile_error: String,
     ) -> Self {
-        let onion = profile.as_ref().is_some_and(|profile| profile.onion);
+        let preferences = profile
+            .as_ref()
+            .map(|profile| profile.preferences)
+            .unwrap_or_default();
+        let bindings = profile
+            .as_ref()
+            .map(|profile| profile.bindings.clone())
+            .unwrap_or_default();
+        let onion = preferences.onion;
         let mut app = Self {
             documents: Vec::new(),
             next_doc_id: 1,
@@ -1121,6 +1144,9 @@ impl Editor {
             preview_playback: None,
             fullscreen_preview: FullscreenPreviewState::default(),
             about_open: false,
+            preferences,
+            preferences_dialog: None,
+            bindings,
             new_sprite: None,
             sprite_dialog: None,
             output_dialog: OutputDialog::default(),
@@ -1152,7 +1178,7 @@ impl Editor {
     }
 
     fn default_zoom(&self) -> f32 {
-        self.profile.as_ref().map_or(8.0, |profile| profile.zoom)
+        self.preferences.zoom
     }
 
     fn append_status(&mut self, note: &str) {
@@ -1243,7 +1269,9 @@ impl Editor {
         });
     }
 
-    fn push_document(&mut self, doc: Document) {
+    fn push_document(&mut self, mut doc: Document) {
+        doc.editor
+            .set_range_transforms(self.preferences.range_transforms);
         let doc_id = self.next_doc_id;
         self.next_doc_id += 1;
         let view_id = self.alloc_view_id();
@@ -1259,10 +1287,7 @@ impl Editor {
     }
 
     fn new_sprite_defaults(&self) -> crate::dialogs::NewSprite {
-        let (width, height) = self
-            .profile
-            .as_ref()
-            .map_or((32, 32), |profile| profile.dimensions);
+        let (width, height) = self.preferences.dimensions;
         crate::dialogs::NewSprite::new(width, height)
     }
 
@@ -1804,6 +1829,7 @@ impl Editor {
                     | Command::PrevTab
                     | Command::CloseTab
                     | Command::CloseAll
+                    | Command::Preferences
             );
         }
         match command {
@@ -1844,6 +1870,17 @@ impl Editor {
     fn dispatch(&mut self, command: Command, window: Option<&Window>) {
         match command {
             Command::New => self.new_sprite = Some(self.new_sprite_defaults()),
+            Command::Preferences => {
+                self.finish_gesture();
+                self.preferences_dialog = Some(crate::prefs::Draft::new(
+                    crate::prefs::Preferences {
+                        onion: self.onion.enabled,
+                        zoom: self.view().view.zoom,
+                        ..self.preferences
+                    },
+                    self.bindings.clone(),
+                ));
+            }
             Command::CanvasSize | Command::SpriteSize | Command::ColorMode => {
                 self.finish_gesture();
                 self.playback = None;
@@ -1999,6 +2036,9 @@ impl Editor {
     }
 
     fn playback_uses_default_space(&self) -> bool {
+        if self.bindings.contains_key("PlayAnimation") {
+            return false;
+        }
         let Some(profile) = &self.profile else {
             return true;
         };
@@ -2009,12 +2049,11 @@ impl Editor {
         !has_override
     }
 
-    fn modifiers_match_shortcut(actual: Modifiers, expected: Modifiers, key: Key) -> bool {
-        actual.alt == expected.alt
-            && actual.ctrl == expected.ctrl
-            && actual.mac_cmd == expected.mac_cmd
-            && (actual.shift == expected.shift
-                || matches!(key, Key::Equals | Key::Plus | Key::Minus))
+    fn modifiers_match_shortcut(mut actual: Modifiers, expected: Modifiers, key: Key) -> bool {
+        if matches!(key, Key::Equals | Key::Plus | Key::Minus) && !expected.shift {
+            actual.shift = false;
+        }
+        actual.matches_exact(expected)
     }
 
     fn take_shortcut(
@@ -2023,6 +2062,17 @@ impl Editor {
         id: &str,
         defaults: impl IntoIterator<Item = (Modifiers, Key)>,
     ) -> bool {
+        if let Some(binding) = self.bindings.get(id) {
+            return binding
+                .as_deref()
+                .and_then(crate::profile::parse_shortcut)
+                .is_some_and(|(modifiers, key)| {
+                    ctx.input_mut(|input| {
+                        Self::modifiers_match_shortcut(input.modifiers, modifiers, key)
+                            && input.consume_key(modifiers, key)
+                    })
+                });
+        }
         let overrides = self
             .profile
             .as_ref()
@@ -2080,7 +2130,13 @@ impl Editor {
             self.space_panned = false;
         }
 
-        for spec in COMMANDS {
+        for (spec, custom) in [true, false]
+            .into_iter()
+            .flat_map(|custom| COMMANDS.iter().map(move |spec| (spec, custom)))
+        {
+            if self.bindings.contains_key(spec.legacy_id) != custom {
+                continue;
+            }
             if spec.command == Command::Playback && default_space_playback {
                 continue;
             }
@@ -2131,7 +2187,12 @@ impl Editor {
 
     fn toolbar(&mut self, ui: &mut egui::Ui, window: Option<&Window>) {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(NAME).strong().color(ACCENT).size(19.0));
+            ui.label(
+                egui::RichText::new(NAME)
+                    .strong()
+                    .color(ui.visuals().hyperlink_color)
+                    .size(19.0),
+            );
             ui.separator();
             for group in Group::ALL {
                 ui.menu_button(group.label(), |ui| {
@@ -2942,10 +3003,15 @@ impl Editor {
     fn home_view(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(28.0);
-            ui.heading(egui::RichText::new(NAME).size(26.0).color(ACCENT));
+            ui.heading(
+                egui::RichText::new(NAME)
+                    .size(26.0)
+                    .color(ui.visuals().hyperlink_color),
+            );
             ui.add_space(6.0);
             ui.label(
-                egui::RichText::new("Create a new sprite or resume an open view.").color(MUTED),
+                egui::RichText::new("Create a new sprite or resume an open view.")
+                    .color(ui.visuals().weak_text_color()),
             );
             ui.add_space(16.0);
             ui.horizontal(|ui| {
@@ -3383,6 +3449,7 @@ impl Editor {
                 self.pending_close_view = None;
             }
             if self.fullscreen_preview.active
+                || self.preferences_dialog.is_some()
                 || self.new_sprite.is_some()
                 || self.sprite_dialog.is_some()
                 || self.output_dialog.kind.is_some()
@@ -3446,6 +3513,32 @@ impl Editor {
                 self.apply_output(action, window);
             }
         }
+        if self.pending_close_document().is_none()
+            && !self.should_close
+            && let Some(draft) = crate::prefs::show(&ctx, &mut self.preferences_dialog)
+        {
+            let prefs = draft.preferences;
+            self.bindings = draft.bindings;
+            self.preferences = prefs;
+            for entry in &mut self.documents {
+                entry
+                    .doc
+                    .editor
+                    .set_range_transforms(prefs.range_transforms);
+            }
+            self.onion.enabled = prefs.onion;
+            self.view_mut().view.zoom = prefs.zoom;
+            apply_theme(&ctx, prefs.theme);
+            if let Some(profile) = &mut self.profile {
+                match profile.save_preferences(prefs, &self.bindings) {
+                    Ok(()) => {
+                        profile.preferences = prefs;
+                        profile.bindings.clone_from(&self.bindings);
+                    }
+                    Err(error) => self.status = format!("Could not save preferences. {error}"),
+                }
+            }
+        }
         crate::dialogs::about(&ctx, &mut self.about_open);
         self.grid_settings_dialog(&ctx);
         self.tag_editor(&ctx);
@@ -3462,7 +3555,7 @@ impl Drop for Editor {
             && let Err(error) = profile.save_view(
                 self.views
                     .get(self.active_view)
-                    .map_or(8.0, |tab| tab.view.zoom),
+                    .map_or(self.preferences.zoom, |tab| tab.view.zoom),
                 self.onion.enabled,
             )
         {
@@ -4322,6 +4415,47 @@ mod tests {
             bounds.x,
             bounds.y
         );
+    }
+
+    #[test]
+    fn command_shortcut_override_wins_over_a_default_and_can_be_disabled() {
+        let mut editor = test_editor(Vec::new());
+        editor.new_document();
+        let ctx = egui::Context::default();
+        let id = COMMANDS
+            .iter()
+            .find(|spec| spec.command == Command::ShowGrid)
+            .unwrap()
+            .legacy_id;
+        let key = Key::G;
+        let mods = Modifiers::ALT | Modifiers::SHIFT;
+        let raw = egui::RawInput {
+            events: vec![
+                egui::Event::ModifiersChanged(mods),
+                egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: mods,
+                },
+            ],
+            ..Default::default()
+        };
+        editor
+            .bindings
+            .insert(id.into(), Some("Alt+Shift+G".into()));
+        ctx.run_ui(raw.clone(), |_| editor.shortcuts(&ctx, None))
+            .textures_delta
+            .clear();
+        assert!(editor.view().view.show_grid);
+        assert!(!editor.view().view.show_pixel_grid);
+        editor.bindings.insert(id.into(), None);
+        ctx.run_ui(raw, |_| editor.shortcuts(&ctx, None))
+            .textures_delta
+            .clear();
+        assert!(editor.view().view.show_grid);
+        assert!(editor.view().view.show_pixel_grid);
     }
 
     #[test]

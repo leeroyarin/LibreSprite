@@ -16,6 +16,8 @@ mod files;
 #[cfg(feature = "desktop")]
 mod layers;
 #[cfg(feature = "desktop")]
+mod prefs;
+#[cfg(feature = "desktop")]
 mod profile;
 #[cfg(feature = "desktop")]
 mod timeline;

@@ -37,6 +37,7 @@ pub enum Command {
     CanvasSize,
     SpriteSize,
     ColorMode,
+    Preferences,
     ZoomIn,
     ZoomOut,
     Zoom100,
@@ -114,6 +115,14 @@ pub struct CommandSpec {
 }
 
 pub const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        command: Command::Preferences,
+        legacy_id: "Options",
+        label: "Preferences…",
+        group: Group::Edit,
+        toolbar: false,
+        shortcuts: &[],
+    },
     CommandSpec {
         command: Command::ExportOptions,
         legacy_id: "ExportFrame",
