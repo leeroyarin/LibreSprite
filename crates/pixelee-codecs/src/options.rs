@@ -118,9 +118,15 @@ impl IcoOptions {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AseOptions {
+    pub raw_cels: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ExportOptions {
     #[default]
     None,
+    Ase(AseOptions),
     Gif(GifOptions),
     Webp(WebpOptions),
     Jpeg(JpegOptions),

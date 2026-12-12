@@ -308,7 +308,7 @@
         "0x2005",
         "0x2006"
       ],
-      "round_trip_mode": "preserve_unhandled_on_edit",
+      "round_trip_mode": "editable",
       "sha256": "e359c92f242228ef379f6b05e7440177087915c513db10d2d036e0490ef7e1b6"
     },
     {
@@ -495,7 +495,7 @@
     },
     {
       "file": "valid/chunk-2021-slice-deprecated.aseprite",
-      "description": "Chunk 0x2021 (Deprecated Slice chunk) handled as unsupported on edited save without silent drop.",
+      "description": "Chunk 0x2021 (Deprecated Slice chunk) ignored on read and omitted on edited save.",
       "header_flags": [
         1
       ],
@@ -510,7 +510,7 @@
         "0x2005",
         "0x2021"
       ],
-      "round_trip_mode": "preserve_unhandled_on_edit",
+      "round_trip_mode": "editable",
       "sha256": "3cd4868f29d1b70b4137479e268712942389c2bd8df8e071f3038645a6a44123"
     },
     {
@@ -629,7 +629,7 @@
     },
     {
       "file": "malformed/unknown-chunk-0x7fff.aseprite",
-      "description": "Unknown chunk type 0x7FFF; preserved on unchanged save and rejected with Error::Unsupported on edited save.",
+      "description": "Unknown chunk type 0x7FFF; preserved in the same frame across unchanged and edited saves.",
       "category": "unknown_chunk_type",
       "sha256": "de67fb835b3b07c2b6d41e1fa7478c139e048a6ae25185035bacdebeac143cb1"
     }

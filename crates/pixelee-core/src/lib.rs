@@ -27,8 +27,8 @@ pub use image::{Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Rect, Rgba};
 pub use ink::{Ink, InkPaint, InkType, TiledMode};
 pub use mask::{Mask, Modification, Selection, SelectionMode};
 pub use model::{
-    BlendMode, Cel, CelData, Frame, Layer, LayerFlag, LayerFlags, LayerId, PaletteEntry, Tag,
-    TagDirection,
+    BlendMode, Cel, CelData, CelExtra, Frame, Layer, LayerFlag, LayerFlags, LayerId, PaletteEntry,
+    Tag, TagDirection, UnknownChunk,
 };
 pub use range::{CelRange, CelRef, CelTarget, GroupExpansion, LayerState, LinkedCels, RangeKind};
 pub use render::{PreviewPass, PreviewScope, RenderPreviews};
@@ -205,6 +205,7 @@ impl Sprite {
         for layer in self.layers.drain(start..end) {
             for frame in &mut self.frames {
                 frame.cels.remove(&layer.id());
+                frame.cel_extras.remove(&layer.id());
             }
         }
         Ok(())
@@ -307,6 +308,7 @@ impl Sprite {
             .frames
             .get_mut(usize::from(frame))
             .ok_or(Error::Invalid("missing frame"))?;
+        destination.cel_extras.remove(&layer);
         Ok(destination.cels.insert(layer, cel))
     }
 
@@ -317,6 +319,47 @@ impl Sprite {
             .and_then(|frame| frame.cels.get_mut(&layer))
             .ok_or(Error::Invalid("missing cel"))?;
         cel.user_data = data;
+        Ok(())
+    }
+
+    pub fn cel_extra(&self, frame: u16, layer: LayerId) -> Option<&CelExtra> {
+        self.frame(frame)?.cel_extra(layer)
+    }
+
+    pub fn set_cel_extra(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        extra: Option<CelExtra>,
+    ) -> Result<()> {
+        let frame = self
+            .frames
+            .get_mut(usize::from(frame))
+            .ok_or(Error::Invalid("missing frame"))?;
+        if !frame.cels.contains_key(&layer) {
+            return Err(Error::Invalid("missing cel"));
+        }
+        match extra {
+            Some(extra) => {
+                frame.cel_extras.insert(layer, extra);
+            }
+            None => {
+                frame.cel_extras.remove(&layer);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn unknown_chunks(&self, frame: u16) -> &[UnknownChunk] {
+        self.frame(frame).map_or(&[], Frame::unknown_chunks)
+    }
+
+    pub fn add_unknown_chunk(&mut self, frame: u16, chunk: UnknownChunk) -> Result<()> {
+        let frame = self
+            .frames
+            .get_mut(usize::from(frame))
+            .ok_or(Error::Invalid("missing frame"))?;
+        frame.unknown_chunks.push(chunk);
         Ok(())
     }
 

@@ -764,7 +764,7 @@ def build_valid_fixtures() -> list[tuple[dict[str, object], bytes]]:
         layer_types=[0],
         cel_types=[2],
         chunks=["0x2004", "0x2005", "0x2006"],
-        round_trip_mode="preserve_unhandled_on_edit",
+        round_trip_mode="editable",
         data=encode_ase(
             width=4,
             height=4,
@@ -1052,12 +1052,12 @@ def build_valid_fixtures() -> list[tuple[dict[str, object], bytes]]:
     # 24. Chunk 0x2021 Slice (deprecated)
     add(
         "chunk-2021-slice-deprecated.aseprite",
-        "Chunk 0x2021 (Deprecated Slice chunk) handled as unsupported on edited save without silent drop.",
+        "Chunk 0x2021 (Deprecated Slice chunk) ignored on read and omitted on edited save.",
         header_flags=[1],
         layer_types=[0],
         cel_types=[2],
         chunks=["0x2004", "0x2005", "0x2021"],
-        round_trip_mode="preserve_unhandled_on_edit",
+        round_trip_mode="editable",
         data=encode_ase(
             width=4,
             height=4,
@@ -1270,7 +1270,7 @@ def build_malformed_fixtures() -> list[tuple[dict[str, object], bytes]]:
     )
     add("unknown-cel-type.aseprite", "Cel chunk with unknown cel_type=99.", "unknown_subtype", bad_cel_type)
 
-    # Unknown chunk type 0x7FFF (preserved on unchanged save, rejected on edited save)
+    # Unknown chunk type 0x7FFF (preserved across unchanged and edited saves)
     unknown_chunk_file = encode_ase(
         width=2,
         height=2,
@@ -1286,7 +1286,7 @@ def build_malformed_fixtures() -> list[tuple[dict[str, object], bytes]]:
     )
     add(
         "unknown-chunk-0x7fff.aseprite",
-        "Unknown chunk type 0x7FFF; preserved on unchanged save and rejected with Error::Unsupported on edited save.",
+        "Unknown chunk type 0x7FFF; preserved in the same frame across unchanged and edited saves.",
         "unknown_chunk_type",
         unknown_chunk_file,
     )

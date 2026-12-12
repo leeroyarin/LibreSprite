@@ -20,11 +20,11 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Unknown chunks | An unknown chunk survives load and save unchanged and in the same frame. | `unknown_chunks_are_preserved` | P02 | Ignored (awaiting P02) |
-| Deprecated chunk | The old slice chunk 0x2021 is ignored on read and not written. | `deprecated_slice_chunk_is_ignored` | P02 | Ignored (awaiting P02) |
-| Cel extra | Precise cel bounds (0x2006) round-trip with the cel they follow. | `cel_extra_round_trips` | P02 | Ignored (awaiting P02) |
-| Uncompressed save | With the raw cel preference, cels are written as type 0; by default they are compressed. The reader accepts both, and both reopen to the same pixels. | `ase_writes_raw_or_compressed_cels` | P02 | Ignored (awaiting P02) |
-| Tag user data | A file with user data after the tags chunk assigns each user-data chunk to its tag in order, and leaves the last layer's and cel's user data unchanged. This guards against the LibreSprite association bug. | `tag_user_data_attaches_to_tags_not_layers` | P02 | Ignored (awaiting P02) |
+| Unknown chunks | An unknown chunk survives load and save unchanged and in the same frame. | `unknown_chunks_are_preserved` | P02 | Covered (`crates/pixelee-codecs/tests/ase_extras.rs`, `ase_spec::spec_corpus_rejects_malformed_chunks`) |
+| Deprecated chunk | The old slice chunk 0x2021 is ignored on read and not written. | `deprecated_slice_chunk_is_ignored` | P02 | Covered (`crates/pixelee-codecs/tests/ase_extras.rs`, `ase_spec::spec_corpus_round_trips`) |
+| Cel extra | Precise cel bounds (0x2006) round-trip with the cel they follow. | `cel_extra_round_trips` | P02 | Covered (`crates/pixelee-codecs/tests/ase_extras.rs`, `ase_spec::spec_corpus_round_trips`) |
+| Uncompressed save | With the raw cel preference, cels are written as type 0; by default they are compressed. The reader accepts both, and both reopen to the same pixels. | `ase_writes_raw_or_compressed_cels` | P02 | Covered (`crates/pixelee-codecs/tests/ase_extras.rs`) |
+| Tag user data | A file with user data after the tags chunk assigns each user-data chunk to its tag in order, and leaves the last layer's and cel's user data unchanged. This guards against the LibreSprite association bug. | `tag_user_data_attaches_to_tags_not_layers` | P02 | Covered (`crates/pixelee-codecs/tests/ase_extras.rs`) |
 
 ### [P03](../tasks/P03.md) · User data and typed properties
 

@@ -202,6 +202,29 @@ impl Format {
             )));
         }
         match self.id {
+            FormatId::Ase => {
+                let ase_options = match options {
+                    ExportOptions::None => None,
+                    ExportOptions::Ase(opts) => Some(opts),
+                    _ => {
+                        return Err(Error::Invalid(
+                            "format does not accept these export options",
+                        ));
+                    }
+                };
+                let mut buffer = Cursor::new(Vec::new());
+                if let Some(project) = project {
+                    project.write_ase_with_options(sprite, ase_options, &mut buffer)?;
+                } else if let Some(opts) = ase_options {
+                    ase::encode_with_options(sprite, opts, &mut buffer)?;
+                } else {
+                    ase::encode(sprite, &mut buffer)?;
+                }
+                Ok(EncodedFile {
+                    primary: buffer.into_inner(),
+                    sidecar: None,
+                })
+            }
             FormatId::Gif | FormatId::Webp | FormatId::Jpeg | FormatId::Ico => {
                 let mut buffer = Cursor::new(Vec::new());
                 raster::encode_sprite_with_options(self.id, sprite, options, &mut buffer)?;

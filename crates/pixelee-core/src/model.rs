@@ -263,10 +263,99 @@ impl Cel {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CelExtra {
+    flags: u32,
+    precise_x: i32,
+    precise_y: i32,
+    precise_width: i32,
+    precise_height: i32,
+}
+
+impl CelExtra {
+    pub fn new(
+        flags: u32,
+        precise_x: i32,
+        precise_y: i32,
+        precise_width: i32,
+        precise_height: i32,
+    ) -> Result<Self> {
+        if flags & !1 != 0 {
+            return Err(Error::Invalid("unsupported ASE cel extra flags"));
+        }
+        Ok(Self {
+            flags,
+            precise_x,
+            precise_y,
+            precise_width,
+            precise_height,
+        })
+    }
+
+    pub fn precise_bounds(x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self {
+            flags: 1,
+            precise_x: x,
+            precise_y: y,
+            precise_width: width,
+            precise_height: height,
+        }
+    }
+
+    pub fn flags(&self) -> u32 {
+        self.flags
+    }
+
+    pub fn has_precise_bounds(&self) -> bool {
+        self.flags & 1 != 0
+    }
+
+    pub fn precise_x(&self) -> i32 {
+        self.precise_x
+    }
+
+    pub fn precise_y(&self) -> i32 {
+        self.precise_y
+    }
+
+    pub fn precise_width(&self) -> i32 {
+        self.precise_width
+    }
+
+    pub fn precise_height(&self) -> i32 {
+        self.precise_height
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnknownChunk {
+    kind: u16,
+    data: Vec<u8>,
+}
+
+impl UnknownChunk {
+    pub fn new(kind: u16, data: Vec<u8>) -> Result<Self> {
+        if u32::try_from(data.len().saturating_add(6)).is_err() {
+            return Err(Error::Invalid("unknown ASE chunk exceeds 32-bit size"));
+        }
+        Ok(Self { kind, data })
+    }
+
+    pub fn kind(&self) -> u16 {
+        self.kind
+    }
+
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Frame {
     pub(crate) duration: u16,
     pub(crate) cels: BTreeMap<LayerId, Cel>,
+    pub(crate) cel_extras: BTreeMap<LayerId, CelExtra>,
+    pub(crate) unknown_chunks: Vec<UnknownChunk>,
 }
 
 impl Frame {
@@ -274,6 +363,8 @@ impl Frame {
         Self {
             duration,
             cels: BTreeMap::new(),
+            cel_extras: BTreeMap::new(),
+            unknown_chunks: Vec::new(),
         }
     }
 
@@ -287,6 +378,14 @@ impl Frame {
 
     pub fn cel(&self, layer: LayerId) -> Option<&Cel> {
         self.cels.get(&layer)
+    }
+
+    pub fn cel_extra(&self, layer: LayerId) -> Option<&CelExtra> {
+        self.cel_extras.get(&layer)
+    }
+
+    pub fn unknown_chunks(&self) -> &[UnknownChunk] {
+        &self.unknown_chunks
     }
 }
 

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Format references include the original ASE specification, copyright 2001-2015 David Capello.
 
+use crate::options::AseOptions;
 use crate::{Error, Project, Result};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use pixelee_core::{
-    BlendMode, Cel, CelData, ColorProfile, ColorProfileKind, Depth, Image, Layer, LayerFlags,
-    LayerId, MAX_PROPERTY_DEPTH, PaletteEntry, PropertyMap, PropertyMaps, PropertyPoint,
-    PropertyRect, PropertySize, PropertyType, PropertyValue, Sprite, Tag, TagDirection, UserData,
+    BlendMode, Cel, CelData, CelExtra, ColorProfile, ColorProfileKind, Depth, Image, Layer,
+    LayerFlags, LayerId, MAX_PROPERTY_DEPTH, PaletteEntry, PropertyMap, PropertyMaps,
+    PropertyPoint, PropertyRect, PropertySize, PropertyType, PropertyValue, Sprite, Tag,
+    TagDirection, UnknownChunk, UserData,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Seek, SeekFrom, Write};
@@ -15,12 +17,19 @@ const MAGIC: u16 = 0xa5e0;
 const FRAME_MAGIC: u16 = 0xf1fa;
 const LAYER: u16 = 0x2004;
 const CEL: u16 = 0x2005;
+const CEL_EXTRA: u16 = 0x2006;
 const COLOR_PROFILE: u16 = 0x2007;
+const EXTERNAL_FILES: u16 = 0x2008;
+const MASK_DEPRECATED: u16 = 0x2016;
+const PATH_UNUSED: u16 = 0x2017;
 const FIXED_GAMMA_FLAG: u16 = 1;
 const FIXED_GAMMA_SCALE: f64 = 65_536.0;
 const TAGS: u16 = 0x2018;
 const PALETTE: u16 = 0x2019;
 const USER_DATA: u16 = 0x2020;
+const SLICE_DEPRECATED: u16 = 0x2021;
+const SLICE: u16 = 0x2022;
+const TILESET: u16 = 0x2023;
 const MAX_PALETTE: usize = 65_536;
 const MAX_DECODED_BYTES: usize = 256 * 1024 * 1024;
 
@@ -197,6 +206,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
         } else {
             Anchor::Opaque
         };
+        let mut last_cel: Option<LayerId> = None;
         let mut palette = None;
         for _ in 0..count {
             let size = section
@@ -212,6 +222,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                     }
                     let (layer, level) = read_layer(&mut chunk)?;
                     anchor = Anchor::Layer(sprite.add_layer(layer, level)?);
+                    last_cel = None;
                 }
                 CEL => {
                     let (index, cel) =
@@ -223,6 +234,22 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                         return Err(Error::Invalid("duplicate cel in the same frame and layer"));
                     }
                     anchor = Anchor::Cel(layer);
+                    last_cel = Some(layer);
+                }
+                CEL_EXTRA => {
+                    let extra = read_cel_extra(&mut chunk)?;
+                    match (last_cel, extra) {
+                        (Some(layer), Some(extra))
+                            if sprite.cel_extra(frame_index, layer).is_none() =>
+                        {
+                            sprite.set_cel_extra(frame_index, layer, Some(extra))?;
+                        }
+                        _ => {
+                            unhandled.insert(kind);
+                            anchor = Anchor::Opaque;
+                        }
+                    }
+                    last_cel = None;
                 }
                 COLOR_PROFILE => {
                     if sprite.color_profile().is_none()
@@ -236,6 +263,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                         unhandled.insert(kind);
                         anchor = Anchor::Opaque;
                     }
+                    last_cel = None;
                 }
                 TAGS => {
                     let start = tags.len();
@@ -245,6 +273,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                     } else {
                         Anchor::Opaque
                     };
+                    last_cel = None;
                 }
                 USER_DATA => {
                     let (data, has_unknown) = read_user_data(&mut chunk)?;
@@ -290,6 +319,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                     if !matches!(anchor, Anchor::Sprite) {
                         anchor = Anchor::Opaque;
                     }
+                    last_cel = None;
                 }
                 0x0004 | 0x000b | 0x0011 if !modern_palette => {
                     let entries = palette.get_or_insert_with(|| {
@@ -303,15 +333,28 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                     if !matches!(anchor, Anchor::Sprite) {
                         anchor = Anchor::Opaque;
                     }
+                    last_cel = None;
                 }
                 0x0004 | 0x000b | 0x0011 => {
                     if !matches!(anchor, Anchor::Sprite) {
                         anchor = Anchor::Opaque;
                     }
+                    last_cel = None;
                 }
-                _ => {
+                SLICE_DEPRECATED => {
+                    anchor = Anchor::Opaque;
+                    last_cel = None;
+                }
+                EXTERNAL_FILES | MASK_DEPRECATED | PATH_UNUSED | SLICE | TILESET => {
                     unhandled.insert(kind);
                     anchor = Anchor::Opaque;
+                    last_cel = None;
+                }
+                _ => {
+                    let data = chunk.remaining.to_vec();
+                    sprite.add_unknown_chunk(frame_index, UnknownChunk::new(kind, data)?)?;
+                    anchor = Anchor::Opaque;
+                    last_cel = None;
                 }
             }
         }
@@ -345,6 +388,25 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
         source_palette: Vec::new(),
         sprite,
     })
+}
+
+fn read_cel_extra(chunk: &mut Bytes<'_>) -> Result<Option<CelExtra>> {
+    let flags = chunk.u32()?;
+    let precise_x = chunk.i32()?;
+    let precise_y = chunk.i32()?;
+    let precise_width = chunk.i32()?;
+    let precise_height = chunk.i32()?;
+    let reserved = chunk.array::<16>()?;
+    if flags & !1 != 0 || reserved != [0; 16] || !chunk.remaining.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(CelExtra::new(
+        flags,
+        precise_x,
+        precise_y,
+        precise_width,
+        precise_height,
+    )?))
 }
 
 fn read_color_profile(chunk: &mut Bytes<'_>) -> Result<Option<ColorProfile>> {
@@ -715,6 +777,14 @@ fn read_property_value(
 }
 
 pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
+    encode_with_options(sprite, &AseOptions::default(), writer)
+}
+
+pub fn encode_with_options(
+    sprite: &Sprite,
+    options: &AseOptions,
+    writer: &mut (impl Write + Seek),
+) -> Result<()> {
     let frames = count16(sprite.frames().len())?;
     if frames == 0 || sprite.width == 0 || sprite.height == 0 {
         return Err(Error::Invalid("empty sprite"));
@@ -776,11 +846,14 @@ pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
             let position = *layer_indices
                 .get(layer)
                 .ok_or(Error::Invalid("cel refers to a missing image layer"))?;
-            ordered.push((position, cel));
+            ordered.push((position, cel, frame.cel_extra(*layer)));
         }
-        ordered.sort_unstable_by_key(|(position, _)| *position);
-        for (position, cel) in ordered {
-            chunks.cel(position, cel, sprite.depth)?;
+        ordered.sort_unstable_by_key(|(position, _, _)| *position);
+        for (position, cel, extra) in ordered {
+            chunks.cel(position, cel, extra, sprite.depth, options.raw_cels)?;
+        }
+        for unknown in frame.unknown_chunks() {
+            chunks.push(unknown.kind(), unknown.data())?;
         }
         let mut frame_header = Vec::with_capacity(16);
         push32(&mut frame_header, count32(chunks.bytes.len() + 16)?);
@@ -951,20 +1024,36 @@ impl Chunks {
         Ok(())
     }
 
-    fn cel(&mut self, layer: u16, cel: &Cel, depth: Depth) -> Result<()> {
+    fn cel_extra(&mut self, extra: &CelExtra) -> Result<()> {
+        let mut bytes = Vec::with_capacity(36);
+        push32(&mut bytes, extra.flags());
+        bytes.extend_from_slice(&extra.precise_x().to_le_bytes());
+        bytes.extend_from_slice(&extra.precise_y().to_le_bytes());
+        bytes.extend_from_slice(&extra.precise_width().to_le_bytes());
+        bytes.extend_from_slice(&extra.precise_height().to_le_bytes());
+        bytes.extend_from_slice(&[0; 16]);
+        self.push(CEL_EXTRA, &bytes)
+    }
+
+    fn cel(
+        &mut self,
+        layer: u16,
+        cel: &Cel,
+        extra: Option<&CelExtra>,
+        depth: Depth,
+        raw_cels: bool,
+    ) -> Result<()> {
         let mut bytes = Vec::new();
         push16(&mut bytes, layer);
         bytes.extend_from_slice(&cel.x.to_le_bytes());
         bytes.extend_from_slice(&cel.y.to_le_bytes());
         bytes.push(cel.opacity);
-        push16(
-            &mut bytes,
-            if matches!(cel.data, CelData::Link(_)) {
-                1
-            } else {
-                2
-            },
-        );
+        let kind = match &cel.data {
+            CelData::Link(_) => 1,
+            CelData::Pixels(_) if raw_cels => 0,
+            CelData::Pixels(_) => 2,
+        };
+        push16(&mut bytes, kind);
         bytes.extend_from_slice(&cel.z.to_le_bytes());
         bytes.extend_from_slice(&[0; 5]);
         match &cel.data {
@@ -977,12 +1066,19 @@ impl Chunks {
                 }
                 push16(&mut bytes, image.width());
                 push16(&mut bytes, image.height());
-                let mut compressor = ZlibEncoder::new(bytes, Compression::default());
-                compressor.write_all(&image.to_bytes())?;
-                bytes = compressor.finish()?;
+                if raw_cels {
+                    bytes.extend_from_slice(&image.to_bytes());
+                } else {
+                    let mut compressor = ZlibEncoder::new(bytes, Compression::default());
+                    compressor.write_all(&image.to_bytes())?;
+                    bytes = compressor.finish()?;
+                }
             }
         }
         self.push(CEL, &bytes)?;
+        if let Some(extra) = extra {
+            self.cel_extra(extra)?;
+        }
         self.user_data(&cel.user_data, false)
     }
 }

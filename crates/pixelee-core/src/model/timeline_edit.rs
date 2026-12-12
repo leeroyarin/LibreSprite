@@ -140,6 +140,9 @@ impl Sprite {
             };
             let original = &self.frames[usize::from(old)];
             let mut rebuilt = Frame::with_duration(original.duration());
+            if !duplicate {
+                rebuilt.unknown_chunks = original.unknown_chunks.clone();
+            }
             for (&layer, cel) in original.cels() {
                 if duplicate && self.layer(layer).is_some_and(crate::Layer::is_smart_object) {
                     continue;
@@ -162,6 +165,9 @@ impl Sprite {
                     self.frames[usize::from(root)].cels[&layer].data.clone()
                 };
                 rebuilt.cels.insert(layer, cel);
+                if let Some(extra) = original.cel_extra(layer) {
+                    rebuilt.cel_extras.insert(layer, *extra);
+                }
             }
             let palette = self.palette(old);
             if previous_palette != palette {
@@ -480,11 +486,12 @@ impl Sprite {
         {
             object.set_had_cels(true);
         }
-        let cels = &mut self.frames[usize::from(at.0)].cels;
+        let frame = &mut self.frames[usize::from(at.0)];
         if let Some(cel) = cel {
-            cels.insert(at.1, cel);
+            frame.cels.insert(at.1, cel);
         } else {
-            cels.remove(&at.1);
+            frame.cels.remove(&at.1);
+            frame.cel_extras.remove(&at.1);
         }
     }
 

@@ -309,7 +309,7 @@ fn every_registered_format_round_trips_through_bytes() {
     let frame_size = u32::from_le_bytes(unknown_bytes[128..132].try_into().unwrap());
     let chunks = u16::from_le_bytes(unknown_bytes[134..136].try_into().unwrap());
     let insert_at = 128 + frame_size as usize;
-    unknown_bytes.splice(insert_at..insert_at, [8, 0, 0, 0, 0xff, 0x7f, 0xde, 0xad]);
+    unknown_bytes.splice(insert_at..insert_at, [8, 0, 0, 0, 0x17, 0x20, 0xde, 0xad]);
     let total_size = unknown_bytes.len() as u32;
     unknown_bytes[..4].copy_from_slice(&total_size.to_le_bytes());
     unknown_bytes[128..132].copy_from_slice(&(frame_size + 8).to_le_bytes());

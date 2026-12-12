@@ -296,6 +296,7 @@ impl Sprite {
         };
         for (frame, cel) in self.frames.iter_mut().zip(flattened) {
             frame.cels.clear();
+            frame.cel_extras.clear();
             frame.cels.insert(layer, cel);
         }
         Ok(layer)

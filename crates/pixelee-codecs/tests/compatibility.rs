@@ -134,7 +134,7 @@ fn unsupported_chunks_are_preserved_and_protect_an_existing_save() {
     let frame_size = u32::from_le_bytes(bytes[128..132].try_into().unwrap());
     let chunks = u16::from_le_bytes(bytes[134..136].try_into().unwrap());
     let start_second_frame = 128 + frame_size as usize;
-    let chunk = [8, 0, 0, 0, 0xff, 0x7f, 0xde, 0xad];
+    let chunk = [8, 0, 0, 0, 0x17, 0x20, 0xde, 0xad];
     bytes.splice(start_second_frame..start_second_frame, chunk);
     let size = bytes.len() as u32;
     bytes[..4].copy_from_slice(&size.to_le_bytes());

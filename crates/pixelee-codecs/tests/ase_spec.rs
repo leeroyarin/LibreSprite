@@ -516,12 +516,14 @@ fn spec_corpus_rejects_malformed_chunks() {
             let project = ase::decode(bytes.clone()).unwrap();
             let mut edited = project.sprite.clone();
             edited.set_frame_duration(0, 123).unwrap();
-            assert!(
-                matches!(
-                    project.to_bytes_sprite(&edited, "ase"),
-                    Err(Error::Unsupported(_))
-                ),
-                "{rel}: expected Error::Unsupported on edited save"
+            let saved = project.to_bytes_sprite(&edited, "ase").unwrap();
+            let reopened = ase::decode(saved.primary).unwrap();
+            assert_eq!(reopened.sprite, edited, "{rel}");
+            assert_eq!(reopened.sprite.unknown_chunks(0).len(), 1);
+            assert_eq!(reopened.sprite.unknown_chunks(0)[0].kind(), 0x7fff);
+            assert_eq!(
+                reopened.sprite.unknown_chunks(0)[0].data(),
+                &[0xde, 0xad, 0xbe, 0xef]
             );
         } else {
             assert!(

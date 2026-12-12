@@ -14,7 +14,9 @@ pub mod png_codec;
 mod raster;
 pub mod registry;
 
-pub use options::{ExportOptions, GifOptions, IcoEntry, IcoOptions, JpegOptions, WebpOptions};
+pub use options::{
+    AseOptions, ExportOptions, GifOptions, IcoEntry, IcoOptions, JpegOptions, WebpOptions,
+};
 pub use raster::decode_ico_entries;
 pub use registry::{
     Capabilities, EncodedFile, Format, FormatId, format_by_extension, format_by_id,
@@ -154,10 +156,16 @@ impl Project {
             return Err(unsupported_format(path));
         }
         if format.id() == FormatId::Ase {
-            if !matches!(options, ExportOptions::None) {
-                return Err(Error::Invalid("ASE format does not accept export options"));
-            }
-            return self.save_ase(sprite, path);
+            let ase_options = match options {
+                ExportOptions::None => None,
+                ExportOptions::Ase(opts) => Some(opts),
+                _ => {
+                    return Err(Error::Invalid(
+                        "ASE format does not accept these export options",
+                    ));
+                }
+            };
+            return self.save_ase_with_options(sprite, path, ase_options);
         }
         let encoded = format.write_with_options(Some(self), sprite, options)?;
         if let Some(sidecar_ext) = format.sidecar_extension() {
@@ -179,8 +187,17 @@ impl Project {
         sprite: &Sprite,
         writer: &mut (impl Write + std::io::Seek),
     ) -> Result<()> {
+        self.write_ase_with_options(sprite, None, writer)
+    }
+
+    pub fn write_ase_with_options(
+        &self,
+        sprite: &Sprite,
+        options: Option<&AseOptions>,
+        writer: &mut (impl Write + std::io::Seek),
+    ) -> Result<()> {
         if let Some(source) = &self.source {
-            if &source.original == sprite {
+            if options.is_none() && &source.original == sprite {
                 return Ok(writer.write_all(&source.bytes)?);
             }
             if !source.unhandled.is_empty() {
@@ -195,11 +212,25 @@ impl Project {
                 )));
             }
         }
-        ase::encode(sprite, writer)
+        match options {
+            Some(opts) => ase::encode_with_options(sprite, opts, writer),
+            None => ase::encode(sprite, writer),
+        }
     }
 
     pub fn save_ase(&self, sprite: &Sprite, path: &Path) -> Result<()> {
-        atomic_write(path, |file| self.write_ase(sprite, file))
+        self.save_ase_with_options(sprite, path, None)
+    }
+
+    pub fn save_ase_with_options(
+        &self,
+        sprite: &Sprite,
+        path: &Path,
+        options: Option<&AseOptions>,
+    ) -> Result<()> {
+        atomic_write(path, |file| {
+            self.write_ase_with_options(sprite, options, file)
+        })
     }
 
     pub fn set_sprite(&mut self, sprite: Sprite) {
