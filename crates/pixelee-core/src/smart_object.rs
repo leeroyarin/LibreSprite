@@ -251,6 +251,16 @@ impl CanvasChange {
 }
 
 impl Transform {
+    /// The canvas point a `width` by `height` source scales and turns
+    /// around.
+    pub fn pivot_point(&self, (width, height): (u32, u32)) -> (f64, f64) {
+        let (x, y) = self.frame.position;
+        (
+            x + self.pivot.0 * f64::from(width),
+            y + self.pivot.1 * f64::from(height),
+        )
+    }
+
     /// Every value snapped by [`snap_affine`]; `None` when one is not
     /// finite.
     pub fn snapped(self) -> Option<Self> {
@@ -544,6 +554,39 @@ impl SmartObject {
 pub(crate) type BakedSmartCels = BTreeMap<LayerId, BTreeMap<u16, Cel>>;
 
 impl Sprite {
+    /// What host frame `frame` of Smart Object `layer` would show drawn
+    /// with `transform`, for a live preview that leaves the sprite alone.
+    /// `None` when the source is empty or the layer is not a Smart Object.
+    pub fn smart_object_preview(
+        &self,
+        layer: LayerId,
+        frame: u16,
+        source: &Self,
+        transform: &Transform,
+        quality: Quality,
+    ) -> Result<Option<Rendered>> {
+        let Some(object) = self
+            .layer(layer)
+            .and_then(|layer| layer.smart_object_data())
+        else {
+            return Ok(None);
+        };
+        let Some(mapped) = object.map_frame(frame, source) else {
+            return Ok(None);
+        };
+        let image = source.render(mapped, None, false)?;
+        let image = self.import_cel_image(
+            frame,
+            &image,
+            IndexedPalette {
+                palette: source.palette(mapped),
+                transparent: source.transparent,
+                background: false,
+            },
+        )?;
+        render_transformed(&image, transform, quality, u32::from(self.transparent))
+    }
+
     /// Rebuilds a Smart Object's existing cels from an explicitly loaded source.
     /// A never-populated layer initializes once.
     pub fn sync_smart_object_timeline(&mut self, layer: LayerId, source: &Self) -> Result<bool> {

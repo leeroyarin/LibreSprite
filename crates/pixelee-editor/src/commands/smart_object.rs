@@ -199,7 +199,13 @@ pub enum SmartTransform {
     Flip(Flip),
     /// The Layer Properties fields.
     Fields(TransformFields),
+    /// Multiply both scales by a positive ratio, as the Scale handle does.
+    /// Each scale keeps its sign and stays within [`SCALE_LIMITS`].
+    Scale(f64),
 }
+
+/// The smallest and largest scale magnitude a Scale edit gives.
+pub const SCALE_LIMITS: (f64, f64) = (0.01, 64.0);
 
 /// The Layer Properties transform fields the user changed; `None` keeps a
 /// field as it is in each targeted frame.
@@ -241,17 +247,30 @@ impl TransformFields {
 }
 
 impl SmartTransform {
-    fn frame(&self, frame: FrameTransform) -> FrameTransform {
+    /// `frame` with this change applied, as a commit stores it; previews use
+    /// it too.
+    pub fn frame(&self, mut frame: FrameTransform) -> FrameTransform {
         match self {
             Self::Rotate(degrees) => frame.turned(*degrees),
             Self::Flip(flip) => frame.mirrored(*flip),
             Self::Fields(fields) => fields.apply(frame),
+            Self::Scale(ratio) => {
+                let scaled = |scale: f64| {
+                    let (low, high) = SCALE_LIMITS;
+                    (scale.abs() * ratio).clamp(low, high).copysign(scale)
+                };
+                frame.scale = (scaled(frame.scale.0), scaled(frame.scale.1));
+                frame
+            }
         }
     }
 
     fn check(&self) -> Result<()> {
         match self {
             Self::Rotate(degrees) if !degrees.is_finite() => turn_for(*degrees).map(|_| ()),
+            Self::Scale(ratio) if !ratio.is_finite() || *ratio <= 0.0 => {
+                Err(Error::Invalid("scale ratio must be positive"))
+            }
             _ => Ok(()),
         }
     }
@@ -266,6 +285,10 @@ pub enum TransformScope<'a> {
     Range(&'a CelRange),
     /// One cel.
     Cel { layer: LayerId, frame: u16 },
+    /// Chosen frames of chosen layers, each frame getting an override, as
+    /// a handle drag over a range targets them. Layers that are not Smart
+    /// Objects and frames without a cel are skipped.
+    Frames(&'a [(LayerId, Vec<u16>)]),
 }
 
 /// A Smart Object a transform edit changes, with its loaded source.
@@ -300,6 +323,19 @@ fn range_targets(sprite: &Sprite, range: &CelRange) -> Vec<(LayerId, Vec<u16>)> 
 fn scope_targets(sprite: &Sprite, scope: TransformScope) -> Result<Vec<(LayerId, Vec<u16>)>> {
     match scope {
         TransformScope::Range(range) => Ok(range_targets(sprite, range)),
+        TransformScope::Frames(targets) => Ok(targets
+            .iter()
+            .filter(|(layer, _)| sprite.layer(*layer).is_some_and(Layer::is_smart_object))
+            .map(|(layer, frames)| {
+                let frames = frames
+                    .iter()
+                    .copied()
+                    .filter(|&frame| sprite.cel(frame, *layer).is_some())
+                    .collect::<Vec<_>>();
+                (*layer, frames)
+            })
+            .filter(|(_, frames)| !frames.is_empty())
+            .collect()),
         TransformScope::Cel { layer, frame } => {
             if usize::from(frame) >= sprite.frames().len() {
                 return Err(Error::Invalid("missing frame"));
@@ -455,10 +491,10 @@ impl Session {
         if targets.is_empty() {
             return match scope {
                 TransformScope::Range(_) => Err(Error::Invalid(LOCKED)),
-                TransformScope::Cel { .. } => Ok(None),
+                TransformScope::Cel { .. } | TransformScope::Frames(_) => Ok(None),
             };
         }
-        let per_frame = matches!(scope, TransformScope::Range(_));
+        let per_frame = !matches!(scope, TransformScope::Cel { .. });
         let edits = plan_edits(sprite, targets, per_frame, &mut sources);
         self.apply(|sprite| run_edits(sprite, &edits, &change))
     }
