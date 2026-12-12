@@ -7,6 +7,7 @@ mod fill;
 mod ink;
 mod move_tool;
 mod picker;
+pub(crate) mod replay;
 mod select;
 mod shapes;
 mod symmetry;

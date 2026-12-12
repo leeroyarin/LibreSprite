@@ -157,6 +157,12 @@ pub trait Tool {
     fn holds_gesture(&self) -> bool {
         false
     }
+    /// Whether each step redraws the shape from the gesture start, like
+    /// LibreSprite's last trace policy. Replays on other range cels then keep
+    /// only the final pointer move before each click.
+    fn traces_last(&self) -> bool {
+        false
+    }
     /// Whether the tool selects, like LibreSprite's selection inks. Pressing
     /// it inside the shown selection moves the selected pixels.
     fn selects(&self) -> bool {

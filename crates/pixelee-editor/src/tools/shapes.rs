@@ -544,6 +544,10 @@ impl Tool for ShapeTool {
         true
     }
 
+    fn traces_last(&self) -> bool {
+        true
+    }
+
     fn press(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         self.preview.clear();
         self.first = point;
@@ -659,6 +663,10 @@ impl Tool for Curve {
     fn holds_gesture(&self) -> bool {
         self.clicks < 4
     }
+
+    fn traces_last(&self) -> bool {
+        true
+    }
 }
 
 /// Draws a filled polygon, like LibreSprite's polygon tool. Each drag adds a
@@ -750,5 +758,9 @@ impl Tool for Polygon {
 
     fn holds_gesture(&self) -> bool {
         self.open
+    }
+
+    fn traces_last(&self) -> bool {
+        true
     }
 }

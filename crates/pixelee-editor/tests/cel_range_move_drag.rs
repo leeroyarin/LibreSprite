@@ -418,6 +418,9 @@ fn cel_range_move_drag_cancel_restores_cels_mask_and_capture() {
     assert_eq!(document.cancel(), None);
     document.release(&mut tool, RED).unwrap();
     assert_eq!(document.sprite(), &f.sprite);
+    // Without a range a paint stroke is not cancelled either (C08 cancels
+    // range strokes).
+    let mut document = open(&f.sprite, f.a, None);
     let mut pencil = Brush::pencil();
     document.press(&mut pencil, (1, 1), BLUE).unwrap();
     assert!(!document.moving_cels());

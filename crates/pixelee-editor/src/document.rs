@@ -8,10 +8,15 @@ use crate::commands::transform::{
     Flip, Handle, MovingPixels, RotationAlgorithm, Transformation, Turn,
 };
 use crate::tools::Symmetry;
+use crate::tools::replay::{Pointer, Replay, Step, replays};
 use crate::{Button, Command, Edit, Modifiers, Point, Position, Session, Tool, ToolContext};
 use pixelee_codecs::{Project, Result};
 use pixelee_core::ink::wrap;
-use pixelee_core::{CelRange, Image, Layer, LayerId, Mask, Rect, Rgba, Sprite, TiledMode};
+use pixelee_core::{
+    CelRange, CelRef, CelTarget, Image, Layer, LayerId, Mask, Rect, Rgba, Sprite, TiledMode,
+};
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::ops::RangeInclusive;
 
 /// The editing state of one open document: its session, the current frame and
@@ -41,11 +46,13 @@ pub struct Document {
 enum Gesture {
     /// `held` names the tool whose gesture stays open between clicks.
     /// `moving` marks a Move drag, which is cancelled rather than recorded
-    /// if it ends any way other than a release.
+    /// if it ends any way other than a release. `stroke` records a paint
+    /// gesture over the range, which is cancelled the same way.
     Tool {
         last: Position,
         held: Option<&'static str>,
         moving: bool,
+        stroke: Option<Box<Replay>>,
     },
     /// A cancelled Move drag; pointer input is ignored until the release.
     Cancelled,
@@ -114,18 +121,19 @@ impl Document {
         self.sprite().selection().active()
     }
 
-    /// Ignored during a Move drag, like the other site changes.
+    /// Ignored during a Move drag or a range paint stroke, like the other
+    /// site changes.
     pub fn set_frame(&mut self, frame: u16) {
-        if self.moving_cels() {
+        if self.holds_site() {
             return;
         }
         self.finish();
         self.frame = frame.min(last_index(self.sprite().frames().len()));
     }
 
-    /// Ignored during a Move drag.
+    /// Ignored during a Move drag or a range paint stroke.
     pub fn set_layer(&mut self, layer: LayerId) {
-        if self.moving_cels() {
+        if self.holds_site() {
             return;
         }
         self.finish();
@@ -281,17 +289,23 @@ impl Document {
         if !continues && self.presses_pixels(tool, at) {
             return self.catch_pixels(at, Handle::Move);
         }
-        if !continues {
+        let stroke = if continues {
+            self.take_stroke()
+        } else {
             self.finish();
+            let stroke = self.start_stroke(tool)?;
             if tool.edits() {
                 self.session.begin_gesture();
             }
-        }
+            stroke
+        };
         self.gesture = Some(Gesture::Tool {
             last: at,
             held: None,
             moving: false,
+            stroke,
         });
+        self.record(Pointer::Press { continues }, at, color);
         let mut context = self.context(color, rendered);
         context.continues = continues;
         let commands = tool.press(&context, at);
@@ -324,6 +338,7 @@ impl Document {
         if let Some(Gesture::Tool { last, .. }) = &mut self.gesture {
             *last = at;
         }
+        self.record(Pointer::Drag, at, color);
         let commands = tool.drag(&self.context(color, rendered), at);
         self.run(commands)
     }
@@ -340,11 +355,13 @@ impl Document {
             }) if *id == tool.id() => *last = at,
             _ => return Ok(Feedback::default()),
         }
+        self.record(Pointer::Drag, at, color);
         let commands = tool.drag(&self.context(color, None), at);
         self.run(commands)
     }
 
-    /// Ends the tool gesture at the last pointer position.
+    /// Ends the tool gesture at the last pointer position. A paint gesture
+    /// over the range then runs again on the range's other cels.
     pub fn release(&mut self, tool: &mut dyn Tool, color: Rgba) -> Result<Feedback> {
         if matches!(self.gesture, Some(Gesture::Pixels(_))) {
             return self.release_pixels();
@@ -359,18 +376,115 @@ impl Document {
         else {
             return Ok(Feedback::default());
         };
+        self.record(Pointer::Release, last, color);
         let commands = tool.release(&self.context(color, None), last);
-        let result = self.run(commands);
+        let mut result = self.run(commands);
         if tool.holds_gesture() && result.is_ok() {
+            let stroke = self.take_stroke();
             self.gesture = Some(Gesture::Tool {
                 last,
                 held: Some(tool.id()),
                 moving: false,
+                stroke,
             });
         } else {
+            if let Ok(feedback) = &mut result {
+                match self.replay(tool) {
+                    Ok(edits) => feedback.edits.extend(edits),
+                    Err(error) => result = Err(error),
+                }
+            }
             self.commit();
         }
         result
+    }
+
+    /// The recording of a paint gesture of `tool` over the range, which
+    /// paints the range's primary pixel target live.
+    fn start_stroke(&self, tool: &dyn Tool) -> Result<Option<Box<Replay>>> {
+        let Some(range) = self.range.as_ref().filter(|_| replays(tool)) else {
+            return Ok(None);
+        };
+        let primary = range
+            .primary(self.sprite(), self.layer, self.frame, CelTarget::Pixels)
+            .ok_or(pixelee_codecs::Error::Invalid(
+                "All selected layers are locked",
+            ))?;
+        Ok(Some(Box::new(Replay::new(primary))))
+    }
+
+    fn take_stroke(&mut self) -> Option<Box<Replay>> {
+        match &mut self.gesture {
+            Some(Gesture::Tool { stroke, .. }) => stroke.take(),
+            _ => None,
+        }
+    }
+
+    fn record(&mut self, pointer: Pointer, at: Position, color: Rgba) {
+        let modifiers = self.modifiers;
+        if let Some(Gesture::Tool {
+            stroke: Some(stroke),
+            ..
+        }) = &mut self.gesture
+        {
+            stroke.record(Step {
+                pointer,
+                at,
+                color,
+                modifiers,
+            });
+        }
+    }
+
+    /// The cel a range paint gesture paints live.
+    fn primary(&self) -> Option<CelRef> {
+        match &self.gesture {
+            Some(Gesture::Tool {
+                stroke: Some(stroke),
+                ..
+            }) => Some(stroke.primary()),
+            _ => None,
+        }
+    }
+
+    /// Runs the recorded steps of a range paint gesture through `tool` on
+    /// every other pixel target of the range. Each cel reads its own pixels,
+    /// and its frame as composited when the gesture began.
+    fn replay(&mut self, tool: &mut dyn Tool) -> Result<Vec<Edit>> {
+        let (Some(stroke), Some(range)) = (self.take_stroke(), self.range.as_ref()) else {
+            return Ok(Vec::new());
+        };
+        let targets = stroke.targets(self.sprite(), range);
+        let steps = stroke.steps(tool.traces_last());
+        let mut frames = BTreeMap::new();
+        for target in &targets {
+            if let Entry::Vacant(entry) = frames.entry(target.frame) {
+                let start = self.session.gesture_start();
+                entry.insert(start.render(target.frame, None, false)?);
+            }
+        }
+        let mut edits = Vec::new();
+        for target in targets {
+            for step in &steps {
+                let commands = {
+                    let mut context = self.context(step.color, None);
+                    context.frame = target.frame;
+                    context.layer = Some(target.layer);
+                    context.rendered = frames.get(&target.frame);
+                    context.modifiers = step.modifiers;
+                    match step.pointer {
+                        Pointer::Press { continues } => {
+                            context.continues = continues;
+                            tool.press(&context, step.at)
+                        }
+                        Pointer::Drag => tool.drag(&context, step.at),
+                        Pointer::Release => tool.release(&context, step.at),
+                    }
+                };
+                edits.extend(self.run_on(commands, Some(target))?.edits);
+            }
+        }
+        Ok(edits)
     }
 
     /// Whether a Move drag is in progress. Frame and layer changes are
@@ -380,11 +494,25 @@ impl Document {
         matches!(self.gesture, Some(Gesture::Tool { moving: true, .. }))
     }
 
-    /// Cancels a Move drag, like Esc: the cels and the selection go back to
-    /// where they were at the press, nothing is recorded, and pointer input
-    /// is ignored until the release. Returns the area to redraw.
+    /// Whether a Move drag or a range paint stroke is under the pointer.
+    fn holds_site(&self) -> bool {
+        matches!(
+            self.gesture,
+            Some(Gesture::Tool { moving: true, .. })
+                | Some(Gesture::Tool {
+                    stroke: Some(_),
+                    held: None,
+                    ..
+                })
+        )
+    }
+
+    /// Cancels a Move drag or a paint gesture over the range, like Esc: the
+    /// cels and the selection go back to where they were at the press,
+    /// nothing is recorded, and pointer input is ignored until the release.
+    /// Returns the area to redraw.
     pub fn cancel(&mut self) -> Option<Edit> {
-        if !self.moving_cels() {
+        if !self.moving_cels() && self.primary().is_none() {
             return None;
         }
         self.gesture = Some(Gesture::Cancelled);
@@ -392,9 +520,9 @@ impl Document {
     }
 
     /// The routed Timeline range (see `CelRange::routed`) that multi-cel
-    /// tools work on. Ignored during a Move drag.
+    /// tools work on. Ignored during a Move drag or a range paint stroke.
     pub fn set_range(&mut self, range: Option<CelRange>) {
-        if !self.moving_cels() {
+        if !self.holds_site() {
             self.range = range.filter(|range| !range.is_empty());
         }
     }
@@ -428,8 +556,8 @@ impl Document {
         }
     }
 
-    /// Records any open gesture as one undo step. A Move drag that has not
-    /// been released is cancelled instead.
+    /// Records any open gesture as one undo step. A Move drag or a range
+    /// paint gesture that has not been released is cancelled instead.
     pub fn finish(&mut self) {
         self.cancel();
         self.commit();
@@ -440,9 +568,10 @@ impl Document {
         self.session.end_gesture();
     }
 
-    /// During a Move drag this cancels the drag and leaves history alone.
+    /// During a Move drag or a range paint gesture this cancels it and
+    /// leaves history alone.
     pub fn undo(&mut self) -> Option<Edit> {
-        if self.moving_cels() {
+        if self.moving_cels() || self.primary().is_some() {
             return self.cancel();
         }
         self.finish();
@@ -453,9 +582,10 @@ impl Document {
         edit
     }
 
-    /// During a Move drag this cancels the drag and leaves history alone.
+    /// During a Move drag or a range paint gesture this cancels it and
+    /// leaves history alone.
     pub fn redo(&mut self) -> Option<Edit> {
-        if self.moving_cels() {
+        if self.moving_cels() || self.primary().is_some() {
             return self.cancel();
         }
         self.finish();
@@ -954,13 +1084,19 @@ impl Document {
             && self.mask().is_some_and(|mask| mask.contains(at.0, at.1))
     }
 
+    /// What tools see. A range paint gesture works on its primary cel, and
+    /// `rendered` is used only when that cel is on the current frame.
     fn context<'a>(&'a self, color: Rgba, rendered: Option<&'a Image>) -> ToolContext<'a> {
+        let (frame, layer) = match self.primary() {
+            Some(cel) => (cel.frame, Some(cel.layer)),
+            None => (self.frame, self.layer),
+        };
         ToolContext {
             sprite: self.session.sprite(),
-            frame: self.frame,
-            layer: self.layer,
+            frame,
+            layer,
             color,
-            rendered,
+            rendered: rendered.filter(|_| frame == self.frame),
             modifiers: self.modifiers,
             background: self.background,
             button: self.button,
@@ -973,6 +1109,18 @@ impl Document {
     }
 
     fn run(&mut self, commands: Vec<Command>) -> Result<Feedback> {
+        self.run_on(commands, self.primary())
+    }
+
+    /// Runs commands with paint going to `target`, or to the current cel.
+    fn run_on(&mut self, commands: Vec<Command>, target: Option<CelRef>) -> Result<Feedback> {
+        let cel = |document: &Self| match target {
+            Some(cel) => Ok((cel.frame, cel.layer)),
+            None => document
+                .layer
+                .map(|layer| (document.frame, layer))
+                .ok_or(pixelee_codecs::Error::Invalid("missing layer")),
+        };
         let mut feedback = Feedback::default();
         for command in commands {
             match command {
@@ -984,21 +1132,15 @@ impl Document {
                     if let Some(mask) = self.mask() {
                         points.retain(|&(x, y)| mask.contains(x.into(), y.into()));
                     }
-                    let edit = self.session.paint_ink(
-                        self.frame,
-                        self.layer
-                            .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?,
-                        &points,
-                        &ink,
-                        source,
-                    )?;
+                    let (frame, layer) = cel(self)?;
+                    let edit = self
+                        .session
+                        .paint_ink(frame, layer, &points, &ink, source)?;
                     feedback.edits.extend(edit);
                 }
                 Command::Restore(points) => {
-                    let layer = self
-                        .layer
-                        .ok_or(pixelee_codecs::Error::Invalid("missing layer"))?;
-                    let edit = self.session.restore(self.frame, layer, &points)?;
+                    let (frame, layer) = cel(self)?;
+                    let edit = self.session.restore(frame, layer, &points)?;
                     feedback.edits.extend(edit);
                 }
                 Command::Select(mask) => {
