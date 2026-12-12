@@ -10,6 +10,7 @@ use pixelee_core::{
     PropertyPoint, PropertyRect, PropertySize, PropertyType, PropertyValue, Sprite, SpriteGrid,
     Tag, TagDirection, UnknownChunk, UserData,
 };
+use pixelee_core::{ExternalFile, ExternalFiles, ExternalKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Seek, SeekFrom, Write};
 
@@ -20,6 +21,7 @@ const CEL: u16 = 0x2005;
 const CEL_EXTRA: u16 = 0x2006;
 const COLOR_PROFILE: u16 = 0x2007;
 const EXTERNAL_FILES: u16 = 0x2008;
+const LAYER_UUIDS: u32 = 4;
 const MASK_DEPRECATED: u16 = 0x2016;
 const PATH_UNUSED: u16 = 0x2017;
 const FIXED_GAMMA_FLAG: u16 = 1;
@@ -65,6 +67,7 @@ pub(crate) struct Source {
     pub bytes: Vec<u8>,
     pub original: Sprite,
     pub unhandled: BTreeSet<u16>,
+    pub warnings: Vec<String>,
 }
 
 struct Bytes<'a> {
@@ -185,6 +188,8 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
     sprite.set_pixel_ratio(pixel_ratio);
     sprite.set_grid(grid);
     sprite.layer_opacity_valid = flags & 1 != 0;
+    let layer_uuids = flags & LAYER_UUIDS != 0;
+    sprite.set_layer_uuids(layer_uuids);
 
     let default_palette = || vec![empty_entry(); palette_size];
     let mut unhandled = BTreeSet::new();
@@ -230,7 +235,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                     if sprite.layers().len() > usize::from(u16::MAX) {
                         return Err(Error::Invalid("too many ASE layers"));
                     }
-                    let (layer, level) = read_layer(&mut chunk)?;
+                    let (layer, level) = read_layer(&mut chunk, layer_uuids)?;
                     anchor = Anchor::Layer(sprite.add_layer(layer, level)?);
                     last_cel = None;
                 }
@@ -359,7 +364,16 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                     anchor = Anchor::Opaque;
                     last_cel = None;
                 }
-                EXTERNAL_FILES | MASK_DEPRECATED | PATH_UNUSED | SLICE | TILESET => {
+                EXTERNAL_FILES => {
+                    if !read_external_files(&mut chunk, &mut sprite)? {
+                        unhandled.insert(kind);
+                    }
+                    if !matches!(anchor, Anchor::Sprite) {
+                        anchor = Anchor::Opaque;
+                    }
+                    last_cel = None;
+                }
+                MASK_DEPRECATED | PATH_UNUSED | SLICE | TILESET => {
                     unhandled.insert(kind);
                     anchor = Anchor::Opaque;
                     last_cel = None;
@@ -393,11 +407,13 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
     for tag in tags {
         sprite.add_tag(tag)?;
     }
+    let warnings = unresolved_extensions(&sprite);
     Ok(Project {
         source: Some(Source {
             original: sprite.clone(),
             bytes,
             unhandled,
+            warnings,
         }),
         source_palette: Vec::new(),
         sprite,
@@ -455,7 +471,7 @@ fn read_color_profile(chunk: &mut Bytes<'_>) -> Result<Option<ColorProfile>> {
     }
 }
 
-fn read_layer(chunk: &mut Bytes<'_>) -> Result<(Layer, u16)> {
+fn read_layer(chunk: &mut Bytes<'_>, uuids: bool) -> Result<(Layer, u16)> {
     let flags = chunk.u16()?;
     let group = match chunk.u16()? {
         0 => false,
@@ -484,7 +500,98 @@ fn read_layer(chunk: &mut Bytes<'_>) -> Result<(Layer, u16)> {
     layer.set_flags(LayerFlags::from_bits_retain(flags));
     layer.set_blend(blend);
     layer.set_opacity(opacity);
+    if uuids {
+        layer.set_uuid(Some(chunk.array()?));
+    }
     Ok((layer, level))
+}
+
+/// Adds the chunk's entries to the sprite. Returns false, adding nothing,
+/// when an entry has an unknown type, set reserved bytes or a repeated ID.
+fn read_external_files(chunk: &mut Bytes<'_>, sprite: &mut Sprite) -> Result<bool> {
+    let count = chunk.u32()?;
+    let reserved = chunk.array::<8>()?;
+    let mut entries = Vec::new();
+    let mut valid = reserved == [0; 8];
+    for _ in 0..count {
+        let id = chunk.u32()?;
+        let code = chunk.u8()?;
+        let reserved = chunk.array::<7>()?;
+        let name = chunk.string()?;
+        match ExternalKind::from_code(code) {
+            Some(kind) if reserved == [0; 7] => entries.push(ExternalFile { id, kind, name }),
+            _ => valid = false,
+        }
+    }
+    let mut files = sprite.external_files().clone();
+    if !valid
+        || !chunk.remaining.is_empty()
+        || entries
+            .into_iter()
+            .any(|entry| files.insert(entry).is_err())
+    {
+        return Ok(false);
+    }
+    *sprite.external_files_mut() = files;
+    Ok(true)
+}
+
+/// A warning for each property map whose key names no extension entry.
+fn unresolved_extensions(sprite: &Sprite) -> Vec<String> {
+    let mut data: Vec<(String, &UserData)> = vec![("the sprite".into(), &sprite.user_data)];
+    for layer in sprite.layers() {
+        data.push((format!("layer \"{}\"", layer.name()), layer.user_data()));
+    }
+    for (index, frame) in sprite.frames().iter().enumerate() {
+        for (layer, cel) in frame.cels() {
+            let name = sprite.layer(*layer).map_or("", Layer::name);
+            data.push((
+                format!("the cel of layer \"{name}\" in frame {}", index + 1),
+                &cel.user_data,
+            ));
+        }
+    }
+    for tag in sprite.tags() {
+        data.push((format!("tag \"{}\"", tag.name()), tag.user_data()));
+    }
+    let files = sprite.external_files();
+    let mut warnings = Vec::new();
+    for (owner, data) in data {
+        for &key in data.properties().keys() {
+            let named = files
+                .get(key)
+                .is_some_and(|entry| entry.kind == ExternalKind::Properties);
+            if key != 0 && !named {
+                warnings.push(format!(
+                    "the properties of {owner} use extension {key}, which the file does not name"
+                ));
+            }
+        }
+    }
+    warnings
+}
+
+/// A version 4 UUID for a layer saved without one, the same on every save
+/// and different from every UUID in `taken`.
+fn derived_uuid(layer: LayerId, taken: &BTreeSet<[u8; 16]>) -> [u8; 16] {
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&layer, &mut hasher);
+    let mut state = std::hash::Hasher::finish(&hasher);
+    loop {
+        let mut uuid = [0; 16];
+        for half in uuid.chunks_mut(8) {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            half.copy_from_slice(&(z ^ (z >> 31)).to_le_bytes());
+        }
+        uuid[6] = (uuid[6] & 0x0f) | 0x40;
+        uuid[8] = (uuid[8] & 0x3f) | 0x80;
+        if !taken.contains(&uuid) {
+            return uuid;
+        }
+    }
 }
 
 fn read_cel(
@@ -820,7 +927,10 @@ pub fn encode_with_options(
     push16(&mut header, sprite.width);
     push16(&mut header, sprite.height);
     push16(&mut header, sprite.depth as u16);
-    push32(&mut header, u32::from(sprite.layer_opacity_valid));
+    push32(
+        &mut header,
+        u32::from(sprite.layer_opacity_valid) | if sprite.layer_uuids() { LAYER_UUIDS } else { 0 },
+    );
     push16(&mut header, sprite.frames()[0].duration());
     header.extend_from_slice(&[0; 8]);
     header.extend_from_slice(&[sprite.transparent, 0, 0, 0]);
@@ -841,6 +951,7 @@ pub fn encode_with_options(
     header.resize(128, 0);
     writer.write_all(&header)?;
 
+    let uuids = layer_uuids(sprite);
     let layer_indices: BTreeMap<_, _> = sprite
         .layers()
         .iter()
@@ -861,8 +972,11 @@ pub fn encode_with_options(
                 chunks.palette(palette)?;
             }
             chunks.user_data(&sprite.user_data, false)?;
-            for layer in sprite.layers() {
-                chunks.layer(layer)?;
+            if !sprite.external_files().is_empty() {
+                chunks.external_files(sprite.external_files())?;
+            }
+            for (layer, uuid) in sprite.layers().iter().zip(&uuids) {
+                chunks.layer(layer, *uuid)?;
             }
             if !sprite.tags().is_empty() {
                 chunks.tags(sprite.tags())?;
@@ -909,6 +1023,26 @@ pub fn encode_with_options(
     writer.write_all(&length.to_le_bytes())?;
     writer.seek(SeekFrom::Start(end))?;
     Ok(())
+}
+
+/// The UUID each layer is saved with, in layer order, when the sprite uses
+/// them.
+fn layer_uuids(sprite: &Sprite) -> Vec<Option<[u8; 16]>> {
+    if !sprite.layer_uuids() {
+        return vec![None; sprite.layers().len()];
+    }
+    let mut taken: BTreeSet<[u8; 16]> = sprite.layers().iter().filter_map(Layer::uuid).collect();
+    sprite
+        .layers()
+        .iter()
+        .map(|layer| {
+            Some(layer.uuid().unwrap_or_else(|| {
+                let uuid = derived_uuid(layer.id(), &taken);
+                taken.insert(uuid);
+                uuid
+            }))
+        })
+        .collect()
 }
 
 fn is_reserved_chunk_kind(kind: u16) -> bool {
@@ -1005,7 +1139,20 @@ impl Chunks {
         self.push(USER_DATA, &bytes)
     }
 
-    fn layer(&mut self, layer: &Layer) -> Result<()> {
+    fn external_files(&mut self, files: &ExternalFiles) -> Result<()> {
+        let mut bytes = Vec::new();
+        push32(&mut bytes, count32(files.entries().len())?);
+        bytes.extend_from_slice(&[0; 8]);
+        for entry in files.entries() {
+            push32(&mut bytes, entry.id);
+            bytes.push(entry.kind.code());
+            bytes.extend_from_slice(&[0; 7]);
+            push_string(&mut bytes, &entry.name)?;
+        }
+        self.push(EXTERNAL_FILES, &bytes)
+    }
+
+    fn layer(&mut self, layer: &Layer, uuid: Option<[u8; 16]>) -> Result<()> {
         let mut bytes = Vec::new();
         push16(&mut bytes, layer.flags().bits());
         push16(&mut bytes, u16::from(layer.is_group()));
@@ -1018,6 +1165,9 @@ impl Chunks {
         push16(&mut bytes, blend as u16);
         bytes.extend_from_slice(&[layer.opacity(), 0, 0, 0]);
         push_string(&mut bytes, layer.name())?;
+        if let Some(uuid) = uuid {
+            bytes.extend_from_slice(&uuid);
+        }
         self.push(LAYER, &bytes)?;
         self.user_data(layer.user_data(), false)
     }

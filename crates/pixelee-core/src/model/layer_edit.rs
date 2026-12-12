@@ -100,6 +100,8 @@ impl Sprite {
         for (offset, copy) in copies.iter_mut().enumerate() {
             let original = copy.id();
             copy.id = LayerId(first.0 + offset as u32);
+            // A copy is a new layer, so it gets its own UUID when saved.
+            copy.set_uuid(None);
             if copy.background() {
                 copy.set_flag(LayerFlag::Background, false);
                 copy.set_flag(LayerFlag::LockMovement, false);

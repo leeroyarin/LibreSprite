@@ -6,6 +6,7 @@ mod blend;
 pub mod brush;
 pub mod color_profile;
 pub mod convert;
+pub mod external_files;
 pub mod fixmath;
 pub mod floodfill;
 mod image;
@@ -23,6 +24,7 @@ pub mod user_data;
 
 pub use brush::{Brush, BrushType, Freehand, FreehandAlgorithm};
 pub use color_profile::{ColorProfile, ColorProfileKind};
+pub use external_files::{ExternalFile, ExternalFiles, ExternalKind};
 pub use image::{Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Rect, Rgba};
 pub use ink::{Ink, InkPaint, InkType, TiledMode};
 pub use mask::{Mask, Modification, Selection, SelectionMode};
@@ -164,6 +166,8 @@ pub struct Sprite {
     tags: Vec<Tag>,
     selection: Selection,
     color_profile: Option<ColorProfile>,
+    external_files: ExternalFiles,
+    layer_uuids: bool,
 }
 
 impl Sprite {
@@ -193,6 +197,8 @@ impl Sprite {
             tags: Vec::new(),
             selection: Selection::default(),
             color_profile: None,
+            external_files: ExternalFiles::default(),
+            layer_uuids: false,
         })
     }
 
@@ -211,6 +217,24 @@ impl Sprite {
 
     pub fn set_color_profile(&mut self, profile: Option<ColorProfile>) {
         self.color_profile = profile;
+    }
+
+    /// The files and extensions the sprite refers to by number.
+    pub fn external_files(&self) -> &ExternalFiles {
+        &self.external_files
+    }
+
+    pub fn external_files_mut(&mut self) -> &mut ExternalFiles {
+        &mut self.external_files
+    }
+
+    /// Whether every layer is saved with a UUID.
+    pub fn layer_uuids(&self) -> bool {
+        self.layer_uuids
+    }
+
+    pub fn set_layer_uuids(&mut self, enabled: bool) {
+        self.layer_uuids = enabled;
     }
 
     pub fn pixel_ratio(&self) -> PixelRatio {

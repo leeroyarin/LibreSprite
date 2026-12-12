@@ -66,6 +66,14 @@ impl Project {
         }
     }
 
+    /// Problems found while opening that did not stop it, such as property
+    /// maps of an extension the file does not name.
+    pub fn warnings(&self) -> &[String] {
+        self.source
+            .as_ref()
+            .map_or(&[], |source| source.warnings.as_slice())
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let Some(format) = format_for_path(path) else {
             let bytes = read_file(path, MAX_FILE_BYTES)?;

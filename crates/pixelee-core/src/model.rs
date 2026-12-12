@@ -109,6 +109,7 @@ pub struct Layer {
     opacity: u8,
     user_data: UserData,
     smart_object: Option<Box<SmartObject>>,
+    uuid: Option<[u8; 16]>,
 }
 
 impl Layer {
@@ -126,6 +127,7 @@ impl Layer {
             opacity: 255,
             user_data: UserData::default(),
             smart_object: None,
+            uuid: None,
         }
     }
 
@@ -231,6 +233,15 @@ impl Layer {
 
     pub fn set_user_data(&mut self, data: UserData) {
         self.user_data = data;
+    }
+
+    /// The layer's UUID, if it has one.
+    pub fn uuid(&self) -> Option<[u8; 16]> {
+        self.uuid
+    }
+
+    pub fn set_uuid(&mut self, uuid: Option<[u8; 16]>) {
+        self.uuid = uuid;
     }
 }
 
