@@ -599,39 +599,229 @@ fn draw_scanline(
     }
 }
 
-/// EPX/Scale2x of the `w` by `h` corner of `src` into `dst`.
-fn scale2x<R: Raster>(dst: &mut R, src: &R, w: i32, h: i32) {
+/// Packed pixels in rows, used as RotSprite's scratch space.
+#[derive(Clone)]
+struct Grid {
+    width: i32,
+    height: i32,
+    kind: Kind,
+    data: Vec<u32>,
+}
+
+impl Grid {
+    /// A grid that reuses `data`, filled with `fill`.
+    fn reuse(mut data: Vec<u32>, width: i32, height: i32, kind: Kind, fill: u32) -> Result<Self> {
+        let len = cells(width, height)?;
+        data.clear();
+        data.try_reserve_exact(len)
+            .map_err(|_| crate::Error::ImageTooLarge)?;
+        data.resize(len, fill);
+        Ok(Self {
+            width,
+            height,
+            kind,
+            data,
+        })
+    }
+}
+
+fn cells(width: i32, height: i32) -> Result<usize> {
+    let (Ok(width), Ok(height)) = (usize::try_from(width), usize::try_from(height)) else {
+        return Err(crate::Error::ImageTooLarge);
+    };
+    width.checked_mul(height).ok_or(crate::Error::ImageTooLarge)
+}
+
+impl Raster for Grid {
+    fn size(&self) -> (i32, i32) {
+        (self.width, self.height)
+    }
+
+    fn blank(&self, width: i32, height: i32, fill: u32) -> Result<Self> {
+        Self::reuse(Vec::new(), width, height, self.kind, fill)
+    }
+
+    fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    fn get(&self, x: i32, y: i32) -> u32 {
+        if inside(self, x, y) {
+            self.data[(y * self.width + x) as usize]
+        } else {
+            0
+        }
+    }
+
+    fn put(&mut self, x: i32, y: i32, value: u32) {
+        if inside(self, x, y) {
+            self.data[(y * self.width + x) as usize] = value;
+        }
+    }
+}
+
+/// The EPX rule for pixel `p` with neighbours above `a`, right `b`, left
+/// `c` and below `d`: its top left, top right, bottom left and bottom right.
+fn epx(p: u32, a: u32, b: u32, c: u32, d: u32) -> [u32; 4] {
+    [
+        if c == a && c != d && a != b { a } else { p },
+        if a == b && a != c && b != d { b } else { p },
+        if d == c && d != b && c != a { c } else { p },
+        if b == d && b != a && d != c { d } else { p },
+    ]
+}
+
+/// Scale2x of the `w` by `h` rows in `src` into the `2w` by `2h` rows of
+/// `dst`, one scanline at a time. Edge pixels use themselves for the
+/// missing neighbours, and a one-pixel-wide row only repeats its pixels.
+fn scale2x(dst: &mut [u32], src: &[u32], w: usize, h: usize) {
     for y in 0..h {
-        for x in 0..w {
-            let p = src.get(x, y);
-            let a = if y > 0 { src.get(x, y - 1) } else { p };
-            let b = if x < w - 1 { src.get(x + 1, y) } else { p };
-            let c = if x > 0 { src.get(x - 1, y) } else { p };
-            let d = if y < h - 1 { src.get(x, y + 1) } else { p };
-            dst.put(2 * x, 2 * y, if c == a && c != d && a != b { a } else { p });
-            dst.put(
-                2 * x + 1,
-                2 * y,
-                if a == b && a != c && b != d { b } else { p },
-            );
-            dst.put(
-                2 * x,
-                2 * y + 1,
-                if d == c && d != b && c != a { c } else { p },
-            );
-            dst.put(
-                2 * x + 1,
-                2 * y + 1,
-                if b == d && b != a && d != c { d } else { p },
-            );
+        let row = &src[y * w..(y + 1) * w];
+        let above = if y > 0 { &src[(y - 1) * w..y * w] } else { row };
+        let below = if y + 1 < h {
+            &src[(y + 1) * w..(y + 2) * w]
+        } else {
+            row
+        };
+        let (top, bottom) = dst[4 * y * w..4 * (y + 1) * w].split_at_mut(2 * w);
+        let mut write = |x: usize, [e0, e1, e2, e3]: [u32; 4]| {
+            top[2 * x] = e0;
+            top[2 * x + 1] = e1;
+            bottom[2 * x] = e2;
+            bottom[2 * x + 1] = e3;
+        };
+        if w == 1 {
+            write(0, [row[0]; 4]);
+            continue;
+        }
+        write(0, epx(row[0], above[0], row[1], row[0], below[0]));
+        for x in 1..w - 1 {
+            write(x, epx(row[x], above[x], row[x + 1], row[x - 1], below[x]));
+        }
+        let x = w - 1;
+        write(x, epx(row[x], above[x], row[x], row[x - 1], below[x]));
+    }
+}
+
+/// How many times RotSprite scales up: 8 normally, 4 when the largest of
+/// the sizes times 8 passes 4096, and 2 when times 4 passes it too. `None`
+/// when a size is not positive.
+fn upscale_factor(rotated: (i32, i32), source: (i32, i32)) -> Option<i32> {
+    let largest = rotated.0.max(rotated.1).max(source.0).max(source.1);
+    if rotated.0.min(rotated.1).min(source.0).min(source.1) <= 0 {
+        return None;
+    }
+    let largest = i64::from(largest);
+    Some(if largest * 8 <= 4096 {
+        8
+    } else if largest * 4 <= 4096 {
+        4
+    } else {
+        2
+    })
+}
+
+/// RotSprite's scratch buffers, kept per thread between calls.
+#[derive(Default)]
+struct Scratch {
+    sprite: Vec<u32>,
+    swap: Vec<u32>,
+    canvas: Vec<u32>,
+}
+
+/// Buffers above this many pixels are freed after a call instead of kept.
+const KEEP_SCRATCH: usize = 1 << 22;
+
+thread_local! {
+    static SCRATCH: std::cell::Cell<Scratch> = std::cell::Cell::new(Scratch::default());
+}
+
+fn with_scratch<T>(run: impl FnOnce(&mut Scratch) -> T) -> T {
+    let mut scratch = SCRATCH.with(std::cell::Cell::take);
+    let result = run(&mut scratch);
+    for buffer in [&mut scratch.sprite, &mut scratch.swap, &mut scratch.canvas] {
+        if buffer.capacity() > KEEP_SCRATCH {
+            *buffer = Vec::new();
+        }
+    }
+    SCRATCH.with(|cell| cell.set(scratch));
+    result
+}
+
+/// `src` scaled up `factor` times with repeated Scale2x, ping-ponging
+/// between the two scratch buffers.
+fn upscale(src: &impl Raster, factor: i32, scratch: &mut Scratch) -> Result<Grid> {
+    let (sw, sh) = src.size();
+    let len = cells(sw * factor, sh * factor)?;
+    for buffer in [&mut scratch.sprite, &mut scratch.swap] {
+        buffer.clear();
+        buffer
+            .try_reserve_exact(len)
+            .map_err(|_| crate::Error::ImageTooLarge)?;
+        buffer.resize(len, 0);
+    }
+    for y in 0..sh {
+        for x in 0..sw {
+            scratch.sprite[(y * sw + x) as usize] = src.get(x, y);
+        }
+    }
+    let (mut w, mut h) = (sw as usize, sh as usize);
+    let mut scale = 1;
+    while scale < factor {
+        scale2x(&mut scratch.swap, &scratch.sprite, w, h);
+        std::mem::swap(&mut scratch.sprite, &mut scratch.swap);
+        (w, h, scale) = (w * 2, h * 2, scale * 2);
+    }
+    Ok(Grid {
+        width: sw * factor,
+        height: sh * factor,
+        kind: src.kind(),
+        data: std::mem::take(&mut scratch.sprite),
+    })
+}
+
+/// Composites the centre pixel of each `factor` by `factor` block of
+/// `canvas` onto `dst` at `origin`. RGBA and grayscale pixels with no alpha
+/// or equal to `mask_color` are skipped; they are written as they are over
+/// `dst_mask_color` and blended over anything else. Indexed pixels are
+/// written unless they equal `mask_color`.
+fn downsample(
+    dst: &mut impl Raster,
+    canvas: &Grid,
+    factor: i32,
+    origin: (i32, i32),
+    mask_color: u32,
+    dst_mask_color: u32,
+) {
+    let kind = dst.kind();
+    let (w, h) = (canvas.width / factor, canvas.height / factor);
+    for v in 0..h {
+        for u in 0..w {
+            let (x, y) = (origin.0 + u, origin.1 + v);
+            let c = canvas.get(u * factor + factor / 2, v * factor + factor / 2);
+            let alpha = match kind {
+                Kind::Rgba => c >> 24,
+                Kind::Grayscale => (c >> 8) & 0xFF,
+                Kind::Indexed | Kind::Bitmap => 1,
+            };
+            if alpha == 0 || c == mask_color {
+                continue;
+            }
+            let back = dst.get(x, y);
+            match kind {
+                Kind::Rgba | Kind::Grayscale if back != dst_mask_color => {
+                    dst.put(x, y, blend_normal(kind, back, c));
+                }
+                _ => dst.put(x, y, c),
+            }
         }
     }
 }
 
 /// Draws `src` into the parallelogram like [`parallelogram`], with
-/// LibreSprite's RotSprite algorithm: the source is scaled up eight times
-/// with Scale2x, mapped, and scaled back down. `dst_mask_color` is the
-/// indexed value of `dst` that is not copied up.
+/// LibreSprite's RotSprite algorithm: the source is scaled up with Scale2x,
+/// mapped, and scaled back down. `dst_mask_color` is the value of `dst`
+/// that counts as empty.
 pub fn rotsprite_image(
     dst: &mut Image,
     src: &Image,
@@ -640,44 +830,95 @@ pub fn rotsprite_image(
     mask_color: u32,
     dst_mask_color: u32,
 ) -> Result<()> {
+    rotsprite(dst, src, mask, whole(corners), mask_color, dst_mask_color)
+}
+
+/// [`rotsprite_image`] with corners at sub-pixel positions. The image
+/// covers the pixels from the floor of the smallest corner to the ceiling
+/// of the largest, and the fourth corner follows from the other three, so
+/// the shape stays a parallelogram.
+pub fn rotsprite_image_subpixel(
+    dst: &mut Image,
+    src: &Image,
+    mask: Option<&Bitmap>,
+    corners: [(f64, f64); 4],
+    mask_color: u32,
+    dst_mask_color: u32,
+) -> Result<()> {
     rotsprite(dst, src, mask, corners, mask_color, dst_mask_color)
 }
 
 /// [`rotsprite_image`] for masks.
 pub fn rotsprite_bitmap(dst: &mut Bitmap, src: &Bitmap, corners: [(i32, i32); 4]) -> Result<()> {
+    rotsprite(dst, src, None, whole(corners), 0, 0)
+}
+
+/// [`rotsprite_image_subpixel`] for masks.
+pub fn rotsprite_bitmap_subpixel(
+    dst: &mut Bitmap,
+    src: &Bitmap,
+    corners: [(f64, f64); 4],
+) -> Result<()> {
     rotsprite(dst, src, None, corners, 0, 0)
+}
+
+fn whole(corners: [(i32, i32); 4]) -> [(f64, f64); 4] {
+    corners.map(|(x, y)| (f64::from(x), f64::from(y)))
 }
 
 fn rotsprite<R: Raster>(
     dst: &mut R,
     src: &R,
     mask: Option<&Bitmap>,
-    corners: [(i32, i32); 4],
+    corners: [(f64, f64); 4],
     mask_color: u32,
     dst_mask_color: u32,
 ) -> Result<()> {
-    let xmin = corners.iter().map(|c| c.0).min().expect("four corners");
-    let xmax = corners.iter().map(|c| c.0).max().expect("four corners");
-    let ymin = corners.iter().map(|c| c.1).min().expect("four corners");
-    let ymax = corners.iter().map(|c| c.1).max().expect("four corners");
-    let (rot_w, rot_h) = (xmax - xmin, ymax - ymin);
-    if rot_w == 0 || rot_h == 0 {
-        return Ok(());
+    if corners
+        .iter()
+        .any(|(x, y)| !x.is_finite() || !y.is_finite())
+    {
+        return Err(crate::Error::Invalid("RotSprite corners must be finite"));
     }
-    let factor = 8;
-    let (sw, sh) = src.size();
-    let mut bmp_copy = dst.blank(rot_w * factor, rot_h * factor, mask_color)?;
-    let mut spr_copy = src.blank(sw * factor, sh * factor, mask_color)?;
-    let mut tmp_copy = spr_copy.clone();
-    for y in 0..sh {
-        for x in 0..sw {
-            spr_copy.put(x, y, src.get(x, y));
+    let bound = |pick: fn(&(f64, f64)) -> f64, round: fn(f64) -> f64, max: bool| {
+        let values = corners.iter().map(pick);
+        let value = if max {
+            values.fold(f64::NEG_INFINITY, f64::max)
+        } else {
+            values.fold(f64::INFINITY, f64::min)
+        };
+        let value = round(value);
+        if (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value) {
+            Ok(value as i32)
+        } else {
+            Err(crate::Error::ImageTooLarge)
         }
-    }
-    for i in 0..3 {
-        scale2x(&mut tmp_copy, &spr_copy, sw << i, sh << i);
-        spr_copy = tmp_copy.clone();
-    }
+    };
+    let xmin = bound(|c| c.0, f64::floor, false)?;
+    let xmax = bound(|c| c.0, f64::ceil, true)?;
+    let ymin = bound(|c| c.1, f64::floor, false)?;
+    let ymax = bound(|c| c.1, f64::ceil, true)?;
+    let (Some(rot_w), Some(rot_h)) = (xmax.checked_sub(xmin), ymax.checked_sub(ymin)) else {
+        return Err(crate::Error::ImageTooLarge);
+    };
+    let Some(factor) = upscale_factor((rot_w, rot_h), src.size()) else {
+        return Ok(());
+    };
+    let (Some(bw), Some(bh)) = (rot_w.checked_mul(factor), rot_h.checked_mul(factor)) else {
+        return Err(crate::Error::ImageTooLarge);
+    };
+    let scaled = |(x, y): (f64, f64)| {
+        (
+            ((x - f64::from(xmin)) * f64::from(factor)).round() as i32,
+            ((y - f64::from(ymin)) * f64::from(factor)).round() as i32,
+        )
+    };
+    let [top_left, top_right, bottom_right, _] = corners.map(scaled);
+    let bottom_left = (
+        top_left.0 + bottom_right.0 - top_right.0,
+        top_left.1 + bottom_right.1 - top_right.1,
+    );
+    let scaled = [top_left, top_right, bottom_right, bottom_left];
     let rect = |x: i32, y: i32, w: i32, h: i32| -> Result<Rect> {
         let dimension = |value: i32| u16::try_from(value).map_err(|_| crate::Error::ImageTooLarge);
         Ok(Rect {
@@ -702,30 +943,51 @@ fn rotsprite<R: Raster>(
         }
         None => None,
     };
-    let (bw, bh) = bmp_copy.size();
-    scale(
-        &mut bmp_copy,
-        dst,
-        rect(0, 0, bw, bh)?,
-        rect(xmin, ymin, rot_w, rot_h)?,
-        dst_mask_color,
-    );
-    let scaled = corners.map(|(x, y)| ((x - xmin) * factor, (y - ymin) * factor));
-    map_parallelogram(
-        &mut bmp_copy,
-        &spr_copy,
-        msk_copy.as_ref(),
-        scaled,
-        mask_color,
-    );
-    scale(
-        dst,
-        &bmp_copy,
-        rect(xmin, ymin, rot_w, rot_h)?,
-        rect(0, 0, bw, bh)?,
-        mask_color,
-    );
-    Ok(())
+    with_scratch(|scratch| {
+        let spr_copy = upscale(src, factor, scratch)?;
+        let canvas = std::mem::take(&mut scratch.canvas);
+        let mut bmp_copy = Grid::reuse(canvas, bw, bh, dst.kind(), mask_color)?;
+        let bitmap = dst.kind() == Kind::Bitmap;
+        if bitmap {
+            // Masks keep LibreSprite's path: the destination is scaled up
+            // under the mapped pixels and the result scaled back down.
+            scale(
+                &mut bmp_copy,
+                dst,
+                rect(0, 0, bw, bh)?,
+                rect(xmin, ymin, rot_w, rot_h)?,
+                dst_mask_color,
+            );
+        }
+        map_parallelogram(
+            &mut bmp_copy,
+            &spr_copy,
+            msk_copy.as_ref(),
+            scaled,
+            mask_color,
+        );
+        if bitmap {
+            scale(
+                dst,
+                &bmp_copy,
+                rect(xmin, ymin, rot_w, rot_h)?,
+                rect(0, 0, bw, bh)?,
+                mask_color,
+            );
+        } else {
+            downsample(
+                dst,
+                &bmp_copy,
+                factor,
+                (xmin, ymin),
+                mask_color,
+                dst_mask_color,
+            );
+        }
+        scratch.sprite = spr_copy.data;
+        scratch.canvas = bmp_copy.data;
+        Ok(())
+    })
 }
 
 /// The direction of a flip.
@@ -908,4 +1170,186 @@ pub fn shift_image_with_mask(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// EPX read pixel by pixel, as LibreSprite's Scale2x does.
+    fn reference_scale2x(src: &[u32], w: usize, h: usize) -> Vec<u32> {
+        let at = |x: usize, y: usize| src[y * w + x];
+        let mut out = vec![0; 4 * w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let p = at(x, y);
+                let a = if y > 0 { at(x, y - 1) } else { p };
+                let b = if x + 1 < w { at(x + 1, y) } else { p };
+                let c = if x > 0 { at(x - 1, y) } else { p };
+                let d = if y + 1 < h { at(x, y + 1) } else { p };
+                let row = 2 * w;
+                out[2 * y * row + 2 * x] = if c == a && c != d && a != b { a } else { p };
+                out[2 * y * row + 2 * x + 1] = if a == b && a != c && b != d { b } else { p };
+                out[(2 * y + 1) * row + 2 * x] = if d == c && d != b && c != a { c } else { p };
+                out[(2 * y + 1) * row + 2 * x + 1] = if b == d && b != a && d != c { d } else { p };
+            }
+        }
+        out
+    }
+
+    fn pattern(w: usize, h: usize, seed: u32) -> Vec<u32> {
+        let mut state = seed;
+        (0..w * h)
+            .map(|_| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (state >> 16) % 3
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rotsprite_adaptive_scale_respects_4096_threshold() {
+        let cases = [
+            (512, 8),
+            (513, 4),
+            (1024, 4),
+            (1025, 2),
+            (40_000, 2),
+            (1, 8),
+        ];
+        for (size, factor) in cases {
+            assert_eq!(upscale_factor((size, 1), (1, 1)), Some(factor), "{size}");
+            assert_eq!(upscale_factor((1, size), (1, 1)), Some(factor), "{size}");
+            assert_eq!(upscale_factor((1, 1), (size, 1)), Some(factor), "{size}");
+            assert_eq!(upscale_factor((1, 1), (1, size)), Some(factor), "{size}");
+        }
+        for bad in [0, -1] {
+            assert_eq!(upscale_factor((bad, 5), (5, 5)), None);
+            assert_eq!(upscale_factor((5, bad), (5, 5)), None);
+            assert_eq!(upscale_factor((5, 5), (bad, 5)), None);
+            assert_eq!(upscale_factor((5, 5), (5, bad)), None);
+        }
+        // A huge size with a nonpositive one still returns nothing.
+        assert_eq!(upscale_factor((9000, 0), (9000, 9000)), None);
+    }
+
+    #[test]
+    fn rotsprite_scanline_matches_epx_at_image_edges() {
+        let sizes = [
+            (1, 1),
+            (1, 5),
+            (5, 1),
+            (2, 2),
+            (3, 3),
+            (7, 4),
+            (4, 7),
+            (16, 9),
+        ];
+        for (index, &(w, h)) in sizes.iter().enumerate() {
+            for seed in 0..8 {
+                let src = pattern(w, h, seed * 31 + index as u32);
+                let mut out = vec![u32::MAX; 4 * w * h];
+                scale2x(&mut out, &src, w, h);
+                assert_eq!(out, reference_scale2x(&src, w, h), "{w}x{h} seed {seed}");
+            }
+        }
+        // A one-pixel-wide image repeats each pixel, even next to equal rows.
+        let mut out = vec![0; 12];
+        scale2x(&mut out, &[1, 2, 1], 1, 3);
+        assert_eq!(out, [1, 1, 1, 1, 2, 2, 2, 2, 1, 1, 1, 1]);
+        // The known corner rules: a diagonal step fills the inner corners.
+        let src = [1, 1, 0, 1, 0, 0, 0, 0, 0];
+        let mut out = vec![9; 36];
+        scale2x(&mut out, &src, 3, 3);
+        assert_eq!(
+            out[2 * 6 + 2],
+            1,
+            "interior top-left takes the shared colour"
+        );
+        assert_eq!(
+            out[6 + 3],
+            0,
+            "the top edge pixel next to the step keeps its colour"
+        );
+        assert_eq!(out[2 * 6 + 3], 0, "interior top-right keeps its colour");
+        assert_eq!(out, reference_scale2x(&src, 3, 3));
+    }
+
+    fn canvas(kind: Kind, factor: i32, centres: &[u32], noise: u32) -> Grid {
+        let w = centres.len() as i32;
+        let mut grid = Grid::reuse(Vec::new(), w * factor, factor, kind, noise).unwrap();
+        for (u, &value) in centres.iter().enumerate() {
+            grid.put(u as i32 * factor + factor / 2, factor / 2, value);
+        }
+        grid
+    }
+
+    #[test]
+    fn rotsprite_downsample_uses_block_centre_for_all_depths() {
+        let half_red = pack([255, 0, 0, 128]);
+        let blue = pack([0, 0, 255, 255]);
+        let magenta = pack([255, 0, 255, 255]);
+        let clear_green = pack([0, 255, 0, 0]);
+        let back = pack([0, 255, 0, 255]);
+        // An opaque empty value shows the direct write is not a blend.
+        let empty = pack([7, 7, 7, 255]);
+        for factor in [2, 4, 8] {
+            // RGBA: alpha 0 and the mask colour are skipped, empty pixels
+            // take the source as it is, and others blend.
+            let grid = canvas(
+                Kind::Rgba,
+                factor,
+                &[clear_green, magenta, half_red, half_red, blue],
+                0xDEAD_BEEF,
+            );
+            let mut dst = Image::blank(6, 1, Depth::Rgba, 0).unwrap();
+            for (x, value) in [empty, back, empty, back, back, back]
+                .into_iter()
+                .enumerate()
+            {
+                Raster::put(&mut dst, x as i32, 0, value);
+            }
+            downsample(&mut dst, &grid, factor, (0, 0), magenta, empty);
+            let got: Vec<u32> = (0..6).map(|x| Raster::get(&dst, x, 0)).collect();
+            let blended = pack(rgba_normal(unpack(back), unpack(half_red), 255));
+            assert_eq!(
+                got,
+                [empty, back, half_red, blended, blue, back],
+                "rgba x{factor}"
+            );
+
+            // Grayscale: value | alpha << 8.
+            let (half, clear, grey, mask) = (0x80_40, 0x00_90, 0xFF_20, 0xFF_77);
+            let grid = canvas(
+                Kind::Grayscale,
+                factor,
+                &[clear, mask, half, half, grey],
+                0xFF_FF,
+            );
+            let mut dst = Image::blank(5, 1, Depth::Grayscale, 0).unwrap();
+            let (gback, gempty) = (0xFF_C0, 0xFF_33);
+            for (x, value) in [gempty, gback, gempty, gback, gback]
+                .into_iter()
+                .enumerate()
+            {
+                Raster::put(&mut dst, x as i32, 0, value);
+            }
+            downsample(&mut dst, &grid, factor, (0, 0), mask, gempty);
+            let got: Vec<u32> = (0..5).map(|x| Raster::get(&dst, x, 0)).collect();
+            let blended = pack(gray_normal(unpack(gback), unpack(half), 255));
+            assert_eq!(got, [gempty, gback, half, blended, grey], "gray x{factor}");
+
+            // Indexed: the mask index is skipped and anything else copied.
+            let grid = canvas(Kind::Indexed, factor, &[3, 7, 0], 9);
+            let mut dst = Image::blank(3, 1, Depth::Indexed, 5).unwrap();
+            downsample(&mut dst, &grid, factor, (0, 0), 3, 5);
+            let got: Vec<u32> = (0..3).map(|x| Raster::get(&dst, x, 0)).collect();
+            assert_eq!(got, [5, 7, 0], "indexed x{factor}");
+        }
+        // Blocks that fall outside the destination are ignored.
+        let grid = canvas(Kind::Indexed, 2, &[1, 2], 9);
+        let mut dst = Image::blank(2, 1, Depth::Indexed, 0).unwrap();
+        downsample(&mut dst, &grid, 2, (-1, 0), 0, 0);
+        assert_eq!(dst.to_bytes(), [2, 0]);
+    }
 }
