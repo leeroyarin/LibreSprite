@@ -135,3 +135,194 @@ mod tests {
         assert!(NewSprite::new(0, 17).sprite().is_err());
     }
 }
+
+use pixelee_core::{Rgba, quantize::Dithering, resize::ResizeMethod};
+use pixelee_editor::{Document, Edit, commands::sprite::SpriteCommand};
+
+pub(crate) enum SpriteDraft {
+    Canvas {
+        size: [u16; 2],
+        edges: [i32; 4],
+    },
+    Resize {
+        size: [u16; 2],
+        method: ResizeMethod,
+    },
+    ColorMode(Depth),
+}
+
+pub(crate) enum SpriteEdit {
+    Geometry(SpriteCommand),
+    ColorMode(Depth),
+}
+
+impl SpriteEdit {
+    pub(crate) fn apply(self, doc: &mut Document) -> pixelee_codecs::Result<Option<Edit>> {
+        match self {
+            Self::Geometry(command) => doc.edit_sprite(command),
+            Self::ColorMode(depth) => doc.set_color_mode(depth, Dithering::default()),
+        }
+    }
+}
+
+impl SpriteDraft {
+    pub(crate) fn new(command: Command, sprite: &Sprite) -> Self {
+        let size = [sprite.width, sprite.height];
+        match command {
+            Command::CanvasSize => Self::Canvas {
+                size,
+                edges: [0; 4],
+            },
+            Command::SpriteSize => Self::Resize {
+                size,
+                method: ResizeMethod::default(),
+            },
+            Command::ColorMode => Self::ColorMode(sprite.depth),
+            _ => unreachable!("only sprite dialog commands open a draft"),
+        }
+    }
+
+    fn edit(&self, background: Rgba) -> SpriteEdit {
+        match *self {
+            Self::Canvas {
+                edges: [left, top, right, bottom],
+                ..
+            } => SpriteEdit::Geometry(SpriteCommand::CanvasSize {
+                left,
+                top,
+                right,
+                bottom,
+                background,
+            }),
+            Self::Resize {
+                size: [width, height],
+                method,
+            } => SpriteEdit::Geometry(SpriteCommand::Resize {
+                width,
+                height,
+                method,
+            }),
+            Self::ColorMode(depth) => SpriteEdit::ColorMode(depth),
+        }
+    }
+}
+
+pub(crate) fn sprite_edit(
+    ctx: &Context,
+    pending: &mut Option<SpriteDraft>,
+    background: Rgba,
+) -> Option<SpriteEdit> {
+    let draft = pending.as_mut()?;
+    let response = egui::Modal::new(egui::Id::unique("sprite_edit")).show(ctx, |ui| {
+        let mut valid = true;
+        match draft {
+            SpriteDraft::Canvas { size, edges } => {
+                ui.heading("Canvas Size");
+                let limit = i32::from(MAX_IMAGE_DIMENSION);
+                for (label, value) in ["Left", "Top", "Right", "Bottom"]
+                    .into_iter()
+                    .zip(edges.iter_mut())
+                {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        ui.add(
+                            egui::DragValue::new(value)
+                                .range(-limit..=limit)
+                                .suffix(" px"),
+                        )
+                        .on_hover_text("Positive adds space. Negative crops this edge.");
+                    });
+                }
+                let width = i32::from(size[0]) + edges[0] + edges[2];
+                let height = i32::from(size[1]) + edges[1] + edges[3];
+                valid = (1..=limit).contains(&width) && (1..=limit).contains(&height);
+                ui.label(format!("Canvas: {width} × {height} px"));
+            }
+            SpriteDraft::Resize { size, method } => {
+                ui.heading("Sprite Size");
+                for (label, dimension) in ["Width", "Height"].into_iter().zip(size) {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        ui.add(
+                            egui::DragValue::new(dimension)
+                                .range(1..=MAX_IMAGE_DIMENSION)
+                                .suffix(" px"),
+                        );
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.selectable_value(method, ResizeMethod::NearestNeighbor, "Nearest neighbor")
+                        .on_hover_text("Keep sharp pixel edges");
+                    ui.selectable_value(method, ResizeMethod::Bilinear, "Bilinear")
+                        .on_hover_text("Blend neighboring pixels");
+                    ui.selectable_value(method, ResizeMethod::RotSprite, "RotSprite")
+                        .on_hover_text("Scale while retaining pixel-art shapes");
+                });
+            }
+            SpriteDraft::ColorMode(depth) => {
+                ui.heading("Color Mode");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(depth, Depth::Rgba, "RGB");
+                    ui.selectable_value(depth, Depth::Grayscale, "Grayscale");
+                    ui.selectable_value(depth, Depth::Indexed, "Indexed");
+                });
+            }
+        }
+        ui.horizontal(|ui| {
+            let apply = ui
+                .add_enabled_ui(valid, |ui| {
+                    icon_button(ui, "✓", "Apply", "Apply settings as one undoable edit").clicked()
+                })
+                .inner;
+            let cancel =
+                icon_button(ui, "×", "Cancel", "Close without changing the sprite").clicked();
+            (apply, cancel)
+        })
+        .inner
+    });
+    let (apply, cancel) = response.inner;
+    if apply {
+        pending.take().map(|draft| draft.edit(background))
+    } else {
+        if cancel || response.should_close() {
+            *pending = None;
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn sprite_dialog_edits_apply_once_and_undo_independently() {
+    let sprite = Sprite::blank(8, 6, Depth::Rgba).unwrap();
+    let mut doc = Document::new(pixelee_codecs::Project::new(sprite));
+    let canvas = SpriteDraft::Canvas {
+        size: [8, 6],
+        edges: [1, 0, 2, 1],
+    };
+    canvas
+        .edit([0, 0, 0, 255])
+        .apply(&mut doc)
+        .unwrap()
+        .unwrap();
+    assert_eq!((doc.sprite().width, doc.sprite().height), (11, 7));
+    let resize = SpriteDraft::Resize {
+        size: [16, 12],
+        method: ResizeMethod::NearestNeighbor,
+    };
+    resize.edit([0; 4]).apply(&mut doc).unwrap().unwrap();
+    assert_eq!((doc.sprite().width, doc.sprite().height), (16, 12));
+    SpriteDraft::ColorMode(Depth::Grayscale)
+        .edit([0; 4])
+        .apply(&mut doc)
+        .unwrap()
+        .unwrap();
+    assert_eq!(doc.sprite().depth, Depth::Grayscale);
+    doc.undo().unwrap();
+    assert_eq!(doc.sprite().depth, Depth::Rgba);
+    doc.undo().unwrap();
+    assert_eq!((doc.sprite().width, doc.sprite().height), (11, 7));
+    doc.undo().unwrap();
+    assert_eq!((doc.sprite().width, doc.sprite().height), (8, 6));
+    assert!(doc.undo().is_none());
+}

@@ -30,6 +30,9 @@ pub enum Command {
     LoadPalette,
     SavePalette,
     AddFrame,
+    CanvasSize,
+    SpriteSize,
+    ColorMode,
     ZoomIn,
     ZoomOut,
     Zoom100,
@@ -59,10 +62,17 @@ pub enum Group {
     Edit,
     View,
     Animation,
+    Sprite,
 }
 
 impl Group {
-    pub const ALL: [Self; 4] = [Self::File, Self::Edit, Self::View, Self::Animation];
+    pub const ALL: [Self; 5] = [
+        Self::File,
+        Self::Edit,
+        Self::Sprite,
+        Self::View,
+        Self::Animation,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -70,6 +80,7 @@ impl Group {
             Self::Edit => "Edit",
             Self::View => "View",
             Self::Animation => "Animation",
+            Self::Sprite => "Sprite",
         }
     }
 }
@@ -99,6 +110,30 @@ pub struct CommandSpec {
 }
 
 pub const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        command: Command::CanvasSize,
+        legacy_id: "CanvasSize",
+        label: "Canvas Size…",
+        group: Group::Sprite,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::SpriteSize,
+        legacy_id: "SpriteSize",
+        label: "Sprite Size…",
+        group: Group::Sprite,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::ColorMode,
+        legacy_id: "ChangePixelFormat",
+        label: "Color Mode…",
+        group: Group::Sprite,
+        toolbar: false,
+        shortcuts: &[],
+    },
     CommandSpec {
         command: Command::New,
         legacy_id: "NewFile",

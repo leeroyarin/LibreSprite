@@ -1041,6 +1041,7 @@ struct Editor {
     fullscreen_preview: FullscreenPreviewState,
     about_open: bool,
     new_sprite: Option<crate::dialogs::NewSprite>,
+    sprite_dialog: Option<crate::dialogs::SpriteDraft>,
     grid_dialog: Option<GridSettings>,
     pending_close_view: Option<usize>,
     last_viewport_size: Vec2,
@@ -1101,6 +1102,7 @@ impl Editor {
             fullscreen_preview: FullscreenPreviewState::default(),
             about_open: false,
             new_sprite: None,
+            sprite_dialog: None,
             grid_dialog: None,
             pending_close_view: None,
             last_viewport_size: Vec2::new(640.0, 480.0),
@@ -1726,6 +1728,13 @@ impl Editor {
     fn dispatch(&mut self, command: Command, window: Option<&Window>) {
         match command {
             Command::New => self.new_sprite = Some(self.new_sprite_defaults()),
+            Command::CanvasSize | Command::SpriteSize | Command::ColorMode => {
+                self.finish_gesture();
+                self.playback = None;
+                self.preview_playback = None;
+                let sprite = self.doc().editor.sprite();
+                self.sprite_dialog = Some(crate::dialogs::SpriteDraft::new(command, sprite));
+            }
             Command::Open => self.open_dialog(window),
             Command::Save => self.save(false, window),
             Command::SaveAs => self.save(true, window),
@@ -3248,6 +3257,7 @@ impl Editor {
             }
             if self.fullscreen_preview.active
                 || self.new_sprite.is_some()
+                || self.sprite_dialog.is_some()
                 || self.layers.properties_open()
                 || self.colors.editor_open()
             {
@@ -3286,6 +3296,18 @@ impl Editor {
             && let Some(draft) = crate::dialogs::new_sprite(&ctx, &mut self.new_sprite)
         {
             self.create_sprite(draft);
+        }
+        if self.pending_close_document().is_none()
+            && !self.should_close
+            && let Some(edit) =
+                crate::dialogs::sprite_edit(&ctx, &mut self.sprite_dialog, self.colors.background())
+        {
+            let result = edit.apply(&mut self.doc_mut().editor);
+            match result {
+                Ok(Some(edit)) => self.record_active_doc_edit(edit),
+                Ok(None) => {}
+                Err(error) => self.status = error.to_string(),
+            }
         }
         crate::dialogs::about(&ctx, &mut self.about_open);
         self.grid_settings_dialog(&ctx);

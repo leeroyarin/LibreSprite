@@ -1,5 +1,7 @@
 # Pixelee Studio Rust migration handoff
 
+U06 also adds Canvas Size, Sprite Size and Color Mode under the Sprite menu. Each confirmed change uses the shared undo path. Windows passed 61 desktop tests, including a resize and conversion undo regression, along with formatting and strict UI Clippy. Export, sprite sheet dialogs, live filter previews and native UI acceptance remain open.
+
 [U06](docs/migration/tasks/U06.md) now includes the New Sprite dialog for dimensions and RGB, grayscale, or indexed mode. Windows desktop library tests passed (60), along with formatting and scoped Clippy. The remaining dialogs and live UI acceptance are still open.
 
 [A3 successor handoff](docs/migration/carryover/A3-project-handoff.md) records the last verified work, outstanding dependencies, and where to resume.
