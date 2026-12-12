@@ -4,6 +4,7 @@ mod canvas;
 
 use crate::color::{self, ColorPanel};
 use crate::command::{COMMANDS, Command, Group, Modifiers as ShortcutModifiers};
+use crate::files::{RecentFiles, open_associated, same_path};
 use crate::layers;
 use crate::timeline::{self, OnionSkin, Playback, TagDialog, TagDraft};
 use crate::view::{
@@ -30,7 +31,7 @@ use sdl3::mouse::{Cursor, MouseButton, MouseWheelDirection, SystemCursor};
 use sdl3::pixels::PixelFormat;
 use sdl3::surface::Surface;
 use sdl3::video::{GLProfile, SwapInterval, Window};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::Read as _;
@@ -959,6 +960,7 @@ fn apply_theme(ctx: &egui::Context) {
 
 struct Document {
     path: Option<PathBuf>,
+    last_export: Option<PathBuf>,
     editor: pixelee_editor::Document,
 }
 
@@ -971,7 +973,11 @@ impl Document {
             y: i32::from(height) / 2,
             ..Symmetry::default()
         });
-        Self { path, editor }
+        Self {
+            path,
+            last_export: None,
+            editor,
+        }
     }
 
     fn dirty(&self) -> bool {
@@ -999,12 +1005,25 @@ struct ViewTab {
     canvas_cache: Canvas,
 }
 
+struct CloseDocuments {
+    exit: bool,
+    pending: VecDeque<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloseDecision {
+    Save,
+    Discard,
+    Cancel,
+}
+
 struct Editor {
     documents: Vec<DocumentEntry>,
     next_doc_id: usize,
     next_view_id: usize,
     views: Vec<ViewTab>,
     profile: Option<crate::profile::Profile>,
+    recent: RecentFiles,
     active_view: usize,
     home_open: bool,
     tools: Vec<Box<dyn Tool>>,
@@ -1024,8 +1043,7 @@ struct Editor {
     pending_close_view: Option<usize>,
     last_viewport_size: Vec2,
     status: String,
-    confirm_close: bool,
-    close_approved: bool,
+    close_documents: Option<CloseDocuments>,
     close_requested: bool,
     should_close: bool,
     clipboard: Option<Image>,
@@ -1046,6 +1064,16 @@ impl Editor {
                 format!("Could not import the editor profile. {error}"),
             ),
         };
+        Self::with_profile(paths, video, script_runner, profile, profile_error)
+    }
+
+    fn with_profile(
+        paths: Vec<PathBuf>,
+        video: Option<VideoSubsystem>,
+        script_runner: Option<ScriptRunner>,
+        profile: Option<crate::profile::Profile>,
+        profile_error: String,
+    ) -> Self {
         let onion = profile.as_ref().is_some_and(|profile| profile.onion);
         let mut app = Self {
             documents: Vec::new(),
@@ -1053,6 +1081,7 @@ impl Editor {
             next_view_id: 1,
             views: Vec::new(),
             profile,
+            recent: RecentFiles::default(),
             active_view: 0,
             home_open: false,
             tools: pixelee_editor::tools::all(),
@@ -1072,16 +1101,21 @@ impl Editor {
             pending_close_view: None,
             last_viewport_size: Vec2::new(640.0, 480.0),
             status: profile_error,
-            confirm_close: false,
-            close_approved: false,
+            close_documents: None,
             close_requested: false,
             should_close: false,
             clipboard: None,
             video,
             script_runner,
         };
-        for path in paths {
-            app.open(path);
+        if let Some(profile) = &app.profile {
+            match RecentFiles::load(&profile.path) {
+                Ok(recent) => app.recent = recent,
+                Err(error) => app.append_status(&format!("Could not load recent files. {error}")),
+            }
+        }
+        if !paths.is_empty() {
+            app.open_paths(paths);
         }
         if app.documents.is_empty() {
             app.new_document();
@@ -1214,23 +1248,57 @@ impl Editor {
         self.push_document(Document::new(Project::new(sprite), None));
     }
 
-    fn open(&mut self, path: PathBuf) {
+    fn open(&mut self, path: PathBuf) -> bool {
         if let Some(doc_id) = self
             .documents
             .iter()
-            .find(|entry| entry.doc.path.as_ref() == Some(&path))
+            .find(|entry| {
+                entry
+                    .doc
+                    .path
+                    .as_ref()
+                    .is_some_and(|open| same_path(open, &path))
+            })
             .map(|entry| entry.id)
             && let Some(view_index) = self.views.iter().position(|view| view.doc_id == doc_id)
         {
             self.activate(view_index);
-            return;
+            self.status.clear();
+            self.record_recent(&path);
+            return true;
         }
         match Project::open(&path) {
             Ok(project) => {
                 self.status.clear();
+                self.record_recent(&path);
                 self.push_document(Document::new(project, Some(path)));
+                true
             }
-            Err(error) => self.status = format!("Could not open {}. {error}", path.display()),
+            Err(error) => {
+                self.status = format!("Could not open {}. {error}", path.display());
+                false
+            }
+        }
+    }
+
+    fn record_recent(&mut self, path: &Path) {
+        self.recent.record(path);
+        if let Some(profile) = &self.profile
+            && let Err(error) = self.recent.save(&profile.path)
+        {
+            self.append_status(&format!("Could not save recent files. {error}"));
+        }
+    }
+
+    fn open_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        let mut errors = Vec::new();
+        for path in paths {
+            if !self.open(path) {
+                errors.push(std::mem::take(&mut self.status));
+            }
+        }
+        if !errors.is_empty() {
+            self.append_status(&errors.join(" | "));
         }
     }
 
@@ -1259,6 +1327,9 @@ impl Editor {
         let view_id = self.views[view_index].id;
         let doc_id = self.views[view_index].doc_id;
         let is_last_view_for_doc = self.view_count_for_doc(doc_id) == 1;
+        if view_index == self.active_view {
+            self.finish_gesture();
+        }
         if is_last_view_for_doc && self.documents[self.doc_index(doc_id)].doc.dirty() {
             self.pending_close_view = Some(view_id);
             return;
@@ -1307,55 +1378,130 @@ impl Editor {
         if let Some(window) = window {
             dialog = dialog.set_parent(window);
         }
-        if let Some(path) = dialog.pick_file() {
-            self.open(path);
+        if let Some(paths) = dialog.pick_files() {
+            self.open_paths(paths);
         }
     }
 
     fn save(&mut self, choose_path: bool, window: Option<&Window>) {
         self.finish_gesture();
+        let doc_id = self.views[self.active_view].doc_id;
+        self.save_document(doc_id, choose_path, window);
+    }
+
+    fn save_document(&mut self, id: usize, choose_path: bool, window: Option<&Window>) -> bool {
+        let index = self.doc_index(id);
         let ase = save_picker_format();
-        let default_ext = ase.primary_extension();
-        let existing = self
-            .doc()
+        let doc = &self.documents[index].doc;
+        let existing = doc
             .path
-            .clone()
+            .as_ref()
             .filter(|path| ase.supports_extension(&extension(path)));
         let destination = if choose_path || existing.is_none() {
-            let name = self
-                .doc()
-                .path
-                .as_ref()
-                .and_then(|path| path.file_stem())
-                .map_or_else(|| "sprite".into(), |name| name.to_string_lossy());
-            let mut dialog = rfd::FileDialog::new()
-                .add_filter(ase.name(), ase.extensions())
-                .set_file_name(format!("{name}.{default_ext}"));
-            if let Some(window) = window {
-                dialog = dialog.set_parent(window);
-            }
-            dialog.save_file().map(|path| {
-                if path.extension().is_none() {
-                    path.with_extension(default_ext)
-                } else {
-                    path
-                }
-            })
+            self.pick_save_path(index, window)
         } else {
-            existing
+            existing.cloned()
         };
-        let Some(path) = destination else { return };
-        if !ase.supports_extension(&extension(&path)) {
-            self.status = "Choose an ASE or ASEPRITE filename to save the project.".into();
-            return;
+        let Some(path) = destination else {
+            return false;
+        };
+        self.save_document_to(id, &path)
+    }
+
+    fn pick_save_path(&self, index: usize, window: Option<&Window>) -> Option<PathBuf> {
+        let ase = save_picker_format();
+        let default_ext = ase.primary_extension();
+        let name = self.documents[index]
+            .doc
+            .path
+            .as_deref()
+            .and_then(Path::file_stem)
+            .map_or_else(|| "sprite".into(), |name| name.to_string_lossy());
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter(ase.name(), ase.extensions())
+            .set_file_name(format!("{name}.{default_ext}"));
+        if let Some(window) = window {
+            dialog = dialog.set_parent(window);
         }
-        let doc = self.doc_mut();
-        match doc.editor.session_mut().save_ase(&path) {
-            Ok(()) => {
-                doc.path = Some(path);
-                self.status = format!("Saved {}", self.doc().name());
+        dialog.save_file().map(|path| {
+            if path.extension().is_none() {
+                path.with_extension(default_ext)
+            } else {
+                path
             }
-            Err(error) => self.status = format!("Could not save {}. {error}", path.display()),
+        })
+    }
+
+    fn check_save_path(&mut self, path: &Path, allowed_doc: Option<usize>) -> bool {
+        if !save_picker_format().supports_extension(&extension(path)) {
+            self.status = "Choose an ASE or ASEPRITE filename to save the project.".into();
+            return false;
+        }
+        if self.documents.iter().any(|entry| {
+            allowed_doc != Some(entry.id)
+                && entry
+                    .doc
+                    .path
+                    .as_ref()
+                    .is_some_and(|current| same_path(current, path))
+        }) {
+            self.status = "Choose a destination that is not open in Pixelee Studio.".into();
+            return false;
+        }
+        true
+    }
+
+    fn save_document_to(&mut self, id: usize, path: &Path) -> bool {
+        if !self.check_save_path(path, Some(id)) {
+            return false;
+        }
+        let index = self.doc_index(id);
+        let doc = &mut self.documents[index].doc;
+        match doc.editor.session_mut().save_ase(path) {
+            Ok(()) => {
+                doc.path = Some(path.to_owned());
+                self.status = format!("Saved {}", doc.name());
+                self.record_recent(path);
+                true
+            }
+            Err(error) => {
+                self.status = format!("Could not save {}. {error}", path.display());
+                false
+            }
+        }
+    }
+
+    fn save_copy(&mut self, window: Option<&Window>) {
+        self.finish_gesture();
+        let index = self.doc_index(self.views[self.active_view].doc_id);
+        if let Some(path) = self.pick_save_path(index, window) {
+            self.save_copy_to(&path);
+        }
+    }
+
+    fn save_copy_to(&mut self, path: &Path) -> bool {
+        if !self.check_save_path(path, None) {
+            return false;
+        }
+        let result =
+            pixelee_codecs::atomic_write(path, |file| self.doc().editor.session().write_ase(file));
+        match result {
+            Ok(()) => {
+                self.status = format!("Saved a copy to {}", path.display());
+                true
+            }
+            Err(error) => {
+                self.status = format!("Could not save a copy to {}. {error}", path.display());
+                false
+            }
+        }
+    }
+
+    fn show_associated(&mut self, folder: bool) {
+        if let Some(path) = &self.doc().path
+            && let Err(error) = open_associated(path, folder)
+        {
+            self.status = format!("Could not open {}. {error}", path.display());
         }
     }
 
@@ -1412,11 +1558,36 @@ impl Editor {
         let Some(path) = dialog.save_file() else {
             return;
         };
-        let path = path.with_extension(ext);
+        self.export_frame_to(path.with_extension(ext));
+    }
+
+    fn export_frame_to(&mut self, path: PathBuf) {
+        self.finish_gesture();
+        if self.documents.iter().any(|entry| {
+            entry
+                .doc
+                .path
+                .as_ref()
+                .is_some_and(|current| same_path(current, &path))
+        }) {
+            self.status = "Choose an export destination that is not open in Pixelee Studio.".into();
+            return;
+        }
         let doc = self.doc();
         match pixelee_codecs::save_frame(doc.editor.sprite(), doc.editor.frame(), &path) {
-            Ok(()) => self.status = format!("Exported {}", path.display()),
+            Ok(()) => {
+                self.status = format!("Exported {}", path.display());
+                self.doc_mut().last_export = Some(path);
+            }
             Err(error) => self.status = format!("Could not export PNG. {error}"),
+        }
+    }
+
+    fn repeat_last_export(&mut self, window: Option<&Window>) {
+        if let Some(path) = self.doc().last_export.clone() {
+            self.export_frame_to(path);
+        } else {
+            self.export_png(window);
         }
     }
 
@@ -1499,9 +1670,11 @@ impl Editor {
                     | Command::NextTab
                     | Command::PrevTab
                     | Command::CloseTab
+                    | Command::CloseAll
             );
         }
         match command {
+            Command::OpenWithApp | Command::OpenInFolder => self.doc().path.is_some(),
             Command::Script => self.script_runner.is_some(),
             Command::SavePalette => {
                 let editor = &self.doc().editor;
@@ -1541,6 +1714,11 @@ impl Editor {
             Command::SaveAs => self.save(true, window),
             Command::Script => self.run_script(window),
             Command::ExportPng => self.export_png(window),
+            Command::SaveCopy => self.save_copy(window),
+            Command::OpenWithApp => self.show_associated(false),
+            Command::OpenInFolder => self.show_associated(true),
+            Command::RepeatLastExport => self.repeat_last_export(window),
+            Command::CloseAll => self.request_close_documents(false),
             Command::Undo => self.undo(false),
             Command::Redo => self.undo(true),
             Command::Copy => self.copy_selection(),
@@ -1821,6 +1999,14 @@ impl Editor {
                             self.dispatch(spec.command, window);
                             ui.close();
                         }
+                    }
+                    if group == Group::File && !self.recent.paths().is_empty() {
+                        ui.menu_button("Recent Files", |ui| {
+                            if let Some(path) = self.recent_path_buttons(ui) {
+                                self.open(path);
+                                ui.close();
+                            }
+                        });
                     }
                 });
             }
@@ -2578,6 +2764,16 @@ impl Editor {
         }
     }
 
+    fn recent_path_buttons(&self, ui: &mut egui::Ui) -> Option<PathBuf> {
+        self.recent.paths().iter().find_map(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            ui.button(name.as_ref())
+                .on_hover_text(path.display().to_string())
+                .clicked()
+                .then(|| path.clone())
+        })
+    }
+
     fn home_view(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(28.0);
@@ -2608,6 +2804,13 @@ impl Editor {
             }
             if let Some(index) = target {
                 self.activate(index);
+            }
+            if !self.recent.paths().is_empty() {
+                ui.add_space(16.0);
+                ui.heading("Recent files");
+                if let Some(path) = self.recent_path_buttons(ui) {
+                    self.open(path);
+                }
             }
         });
     }
@@ -2903,65 +3106,129 @@ impl Editor {
         self.grid_dialog = if keep_open { Some(grid) } else { None };
     }
 
+    fn request_close_documents(&mut self, exit: bool) {
+        if self.close_documents.is_some() || self.pending_close_view.is_some() {
+            return;
+        }
+        self.finish_gesture();
+        let pending = self
+            .documents
+            .iter()
+            .filter(|entry| entry.doc.dirty())
+            .map(|entry| entry.id)
+            .collect();
+        self.close_documents = Some(CloseDocuments { exit, pending });
+        self.finish_close_documents();
+    }
+
+    fn finish_close_documents(&mut self) {
+        let Some(batch) = &self.close_documents else {
+            return;
+        };
+        if !batch.pending.is_empty() {
+            return;
+        }
+        if batch.exit {
+            self.should_close = true;
+        } else {
+            while self.views.len() > 1 {
+                self.force_close_view(self.views.len() - 1);
+            }
+            self.force_close_view(0);
+        }
+        self.close_documents = None;
+    }
+
+    fn pending_close_document(&self) -> Option<usize> {
+        self.pending_close_view
+            .and_then(|view| self.view_index_by_id(view))
+            .map(|index| self.views[index].doc_id)
+            .or_else(|| self.close_documents.as_ref()?.pending.front().copied())
+    }
+
+    fn resolve_close(&mut self, decision: CloseDecision, window: Option<&Window>) {
+        let Some(doc) = self.pending_close_document() else {
+            return;
+        };
+        let saved = match decision {
+            CloseDecision::Save => self.save_document(doc, false, window),
+            CloseDecision::Discard => true,
+            CloseDecision::Cancel => {
+                self.pending_close_view = None;
+                self.close_documents = None;
+                return;
+            }
+        };
+        if saved {
+            self.finish_pending_close();
+        }
+    }
+
+    fn finish_pending_close(&mut self) {
+        if let Some(view_id) = self.pending_close_view.take() {
+            self.force_close_view_by_id(view_id);
+        } else if let Some(batch) = self.close_documents.as_mut() {
+            batch.pending.pop_front();
+            self.finish_close_documents();
+        }
+    }
+
+    fn show_close_prompt(&mut self, ctx: &egui::Context, window: Option<&Window>, id: usize) {
+        let name = self.documents[self.doc_index(id)].doc.name();
+        let response =
+            egui::Modal::new(egui::Id::unique("close_unsaved_document")).show(ctx, |ui| {
+                ui.heading(format!("Save changes to {name}?"));
+                ui.label("Unsaved changes will be lost if you discard them.");
+                if !self.status.is_empty() {
+                    ui.label(&self.status);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        Some(CloseDecision::Save)
+                    } else if ui.button("Discard").clicked() {
+                        Some(CloseDecision::Discard)
+                    } else if ui.button("Cancel").clicked() {
+                        Some(CloseDecision::Cancel)
+                    } else {
+                        None
+                    }
+                })
+                .inner
+            });
+        if let Some(decision) = response.inner {
+            self.resolve_close(decision, window);
+        } else if response.should_close() {
+            self.resolve_close(CloseDecision::Cancel, window);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, window: Option<&Window>) {
         let ctx = ui.ctx().clone();
         if std::mem::take(&mut self.close_requested) {
-            if !self.close_approved && self.documents.iter().any(|entry| entry.doc.dirty()) {
-                self.confirm_close = true;
-            } else {
-                self.should_close = true;
-            }
+            self.request_close_documents(true);
         }
-        if let Some(view_id) = self.pending_close_view {
+        if let Some(id) = self.pending_close_document() {
             self.space_pan_armed = false;
             self.space_panned = false;
-            egui::Window::new("Close unsaved tab")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(&ctx, |ui| {
-                    ui.label("Closing this tab will discard unsaved edits.");
-                    ui.horizontal(|ui| {
-                        if ui.button("Keep editing").clicked() {
-                            self.pending_close_view = None;
-                        }
-                        if ui.button("Discard and close").clicked() {
-                            self.pending_close_view = None;
-                            self.force_close_view_by_id(view_id);
-                        }
-                    });
-                });
-        } else if self.confirm_close {
-            self.space_pan_armed = false;
-            self.space_panned = false;
-            egui::Window::new("Unsaved changes")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(&ctx, |ui| {
-                    ui.label("Closing Pixelee Studio will discard unsaved edits.");
-                    ui.horizontal(|ui| {
-                        if ui.button("Keep editing").clicked() {
-                            self.confirm_close = false;
-                        }
-                        if ui.button("Discard and close").clicked() {
-                            self.close_approved = true;
-                            self.should_close = true;
-                        }
-                    });
-                });
-        } else if self.fullscreen_preview.active
-            || self.layers.properties_open()
-            || self.colors.editor_open()
-        {
-            self.space_pan_armed = false;
-            self.space_panned = false;
-        } else {
-            self.shortcuts(&ctx, window);
-            self.advance(&ctx);
-            self.advance_preview(&ctx);
-            for file in ctx.input(|input| input.raw.dropped_files.clone()) {
-                self.open(file.path().to_path_buf());
+            self.show_close_prompt(&ctx, window, id);
+        } else if !self.should_close {
+            if let Some(view_id) = self.pending_close_view
+                && self.view_index_by_id(view_id).is_none()
+            {
+                self.pending_close_view = None;
+            }
+            if self.fullscreen_preview.active
+                || self.layers.properties_open()
+                || self.colors.editor_open()
+            {
+                self.space_pan_armed = false;
+                self.space_panned = false;
+            } else {
+                self.shortcuts(&ctx, window);
+                self.advance(&ctx);
+                self.advance_preview(&ctx);
+                let files = ctx.input(|input| input.raw.dropped_files.clone());
+                self.open_paths(files.iter().map(|file| file.path().to_path_buf()));
             }
         }
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, window));
@@ -3092,9 +3359,140 @@ fn checkerboard(painter: &egui::Painter, rect: Rect, square: f32) {
 mod tests {
     use super::*;
 
+    fn test_editor(paths: Vec<PathBuf>) -> Editor {
+        Editor::with_profile(paths, None, None, None, String::new())
+    }
+
+    fn write_sprite_file(path: &Path) {
+        let sprite = Sprite::blank(4, 4, Depth::Rgba).unwrap();
+        Project::new(sprite).save(path).unwrap();
+    }
+
+    #[test]
+    fn mixed_drops_keep_valid_documents_and_reopen_the_same_dirty_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let sprite = dir.path().join("sprite.ase");
+        let bad = dir.path().join("unsupported.txt");
+        write_sprite_file(&sprite);
+        let mut editor = test_editor(Vec::new());
+        editor.open_paths([bad, sprite.clone()]);
+        assert!(editor.status.contains("unsupported.txt"));
+        assert_eq!(editor.recent.paths().len(), 1);
+        assert!(same_path(&editor.recent.paths()[0], &sprite));
+        editor.dispatch(Command::AddFrame, None);
+        assert!(editor.doc().dirty());
+        let tabs = editor.views.len();
+        editor.open(fs::canonicalize(&sprite).unwrap());
+        assert_eq!(editor.views.len(), tabs);
+        assert!(editor.doc().dirty());
+        assert_eq!(editor.doc().editor.sprite().frames().len(), 2);
+    }
+
+    #[test]
+    fn close_all_saves_the_prompted_document_and_cancel_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.ase");
+        let second = dir.path().join("second.ase");
+        write_sprite_file(&first);
+        write_sprite_file(&second);
+        let mut editor = test_editor(vec![first.clone(), second.clone()]);
+        let first_id = editor.views[0].doc_id;
+        let second_id = editor.views[1].doc_id;
+        editor.activate(0);
+        editor.dispatch(Command::AddFrame, None);
+        editor.activate(1);
+        editor.dispatch(Command::AddFrame, None);
+        editor.dispatch(Command::CloseAll, None);
+        assert_eq!(editor.pending_close_document(), Some(first_id));
+        assert_eq!(editor.views[editor.active_view].doc_id, second_id);
+        editor.resolve_close(CloseDecision::Save, None);
+        assert_eq!(Project::open(&first).unwrap().sprite.frames().len(), 2);
+        assert_eq!(editor.pending_close_document(), Some(second_id));
+        editor.resolve_close(CloseDecision::Cancel, None);
+        assert_eq!(editor.views.len(), 2);
+        assert!(editor.doc().dirty());
+        assert_eq!(Project::open(&second).unwrap().sprite.frames().len(), 1);
+        editor.dispatch(Command::CloseAll, None);
+        editor.resolve_close(CloseDecision::Discard, None);
+        assert!(editor.pending_close_document().is_none());
+        assert!(editor.home_open);
+        assert!(editor.doc().path.is_none());
+    }
+
+    #[test]
+    fn failed_save_during_quit_keeps_the_prompt_and_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sprite.ase");
+        write_sprite_file(&path);
+        let mut editor = test_editor(vec![path.clone()]);
+        editor.dispatch(Command::AddFrame, None);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        editor.request_close_documents(true);
+        let target = editor.pending_close_document();
+        editor.resolve_close(CloseDecision::Save, None);
+        assert_eq!(editor.pending_close_document(), target);
+        assert!(editor.doc().dirty());
+        assert!(!editor.should_close);
+        assert!(editor.status.contains("Could not save"));
+        editor.resolve_close(CloseDecision::Discard, None);
+        assert!(editor.should_close);
+    }
+
+    #[test]
+    fn save_copy_keeps_the_original_path_and_dirty_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sprite.ase");
+        let copy = dir.path().join("copy.ase");
+        write_sprite_file(&path);
+        let mut editor = test_editor(vec![path.clone()]);
+        editor.dispatch(Command::AddFrame, None);
+        assert!(!editor.save_copy_to(&path));
+        assert_eq!(Project::open(&path).unwrap().sprite.frames().len(), 1);
+        assert!(editor.save_copy_to(&copy));
+        assert_eq!(Project::open(&copy).unwrap().sprite.frames().len(), 2);
+        assert_eq!(editor.doc().path.as_deref(), Some(path.as_path()));
+        assert!(editor.doc().dirty());
+    }
+
+    #[test]
+    fn repeat_export_renders_current_pixels_to_the_same_document_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sprite.ase");
+        let export = dir.path().join("repeated.png");
+        write_sprite_file(&path);
+        let mut editor = test_editor(vec![path]);
+        editor.export_frame_to(export.clone());
+        editor.colors.set_foreground([210, 20, 10, 255]);
+        editor.draw_to((1, 1));
+        editor.finish_gesture();
+        editor.dispatch(Command::RepeatLastExport, None);
+        let output = Project::open(&export)
+            .unwrap()
+            .sprite
+            .render(0, None, false)
+            .unwrap();
+        assert_eq!(output.pixel(1, 1).unwrap(), &[210, 20, 10, 255]);
+        assert!(editor.doc().dirty());
+        let source_tab = editor.active_view;
+        let original = fs::read(&export).unwrap();
+        editor.open(export.clone());
+        editor.activate(source_tab);
+        editor.colors.set_foreground([40, 50, 255, 255]);
+        editor.draw_to((1, 1));
+        editor.finish_gesture();
+        editor.dispatch(Command::RepeatLastExport, None);
+        assert_eq!(fs::read(&export).unwrap(), original);
+        assert!(editor.status.contains("not open"));
+        editor.new_document();
+        assert!(editor.doc().last_export.is_none());
+        assert!(!editor.command_available(Command::OpenWithApp));
+        assert!(!editor.command_available(Command::OpenInFolder));
+    }
+
     #[test]
     fn portable_commands_map_to_native_shortcuts_and_document_edits() {
-        let mut editor = Editor::new(Vec::new(), None, None);
+        let mut editor = test_editor(Vec::new());
         for spec in COMMANDS {
             for shortcut in spec.shortcuts {
                 assert!(Key::from_name(shortcut.key).is_some(), "{}", spec.legacy_id);
@@ -3109,7 +3507,7 @@ mod tests {
 
     #[test]
     fn layer_menu_navigation_wraps_and_visibility_undoes() {
-        let mut editor = Editor::new(Vec::new(), None, None);
+        let mut editor = test_editor(Vec::new());
         let bottom = editor.current_layer().unwrap().id();
         editor.dispatch(Command::AddLayer, None);
         let top = editor.current_layer().unwrap().id();
@@ -3131,7 +3529,7 @@ mod tests {
 
     #[test]
     fn secondary_canvas_click_paints_background_in_one_undo_step() {
-        let mut editor = Editor::new(Vec::new(), None, None);
+        let mut editor = test_editor(Vec::new());
         let sprite = Sprite::blank(16, 16, Depth::Rgba).unwrap();
         editor.push_document(Document::new(Project::new(sprite), None));
         editor.view_mut().view.set_zoom(8.0);
@@ -3191,7 +3589,7 @@ mod tests {
 
     #[test]
     fn palette_edits_use_document_history_and_preserve_entry_alpha() {
-        let mut editor = Editor::new(Vec::new(), None, None);
+        let mut editor = test_editor(Vec::new());
         let initial = editor.doc().editor.sprite().palette(0).to_vec();
         let entry = pixelee_core::PaletteEntry {
             color: [18, 29, 32, 75],
@@ -3223,7 +3621,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let png = include_bytes!("../../../data/splash.png");
         let expected = Project::from_bytes("png", png.to_vec()).unwrap().sprite;
-        let mut editor = Editor::new(Vec::new(), None, None);
+        let mut editor = test_editor(Vec::new());
         for (name, bytes, accepted) in [
             ("sprite", png.as_slice(), true),
             ("sprite.other", png.as_slice(), true),
@@ -3319,7 +3717,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         assert!(load_fonts(&ctx).is_none());
-        let mut editor = Editor::new(vec![file.clone()], None, None);
+        let mut editor = test_editor(vec![file.clone()]);
 
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
@@ -3404,7 +3802,7 @@ mod tests {
 
     #[test]
     fn view_commands_duplicate_tabs_grids_tiled_and_previews() {
-        let mut editor = Editor::new(Vec::new(), None, None);
+        let mut editor = test_editor(Vec::new());
         editor.last_viewport_size = Vec2::new(640.0, 480.0);
 
         // Zoom ladder, fit, and scroll center.
@@ -3525,7 +3923,7 @@ mod tests {
 
     #[test]
     fn space_drag_pan_does_not_toggle_playback_while_space_tap_does() {
-        let mut editor = Editor::new(Vec::new(), None, None);
+        let mut editor = test_editor(Vec::new());
         let ctx = egui::Context::default();
         assert!(load_fonts(&ctx).is_none());
         let mut raw = egui::RawInput {
@@ -3602,7 +4000,7 @@ mod tests {
 
     #[test]
     fn middle_mouse_drag_pans_canvas() {
-        let mut editor = Editor::new(Vec::new(), None, None);
+        let mut editor = test_editor(Vec::new());
         let ctx = egui::Context::default();
         assert!(load_fonts(&ctx).is_none());
         let mut raw = egui::RawInput {
@@ -3633,7 +4031,7 @@ mod tests {
 
     #[test]
     fn close_unsaved_tab_tracks_stable_view_id_across_other_closes() {
-        let mut editor = Editor::new(Vec::new(), None, None); // tab 0 (clean)
+        let mut editor = test_editor(Vec::new()); // tab 0 (clean)
         editor.new_document(); // tab 1 (dirty)
         editor.draw_to((1, 1));
         editor.finish_gesture();
@@ -3655,7 +4053,7 @@ mod tests {
 
     #[test]
     fn duplicate_view_receives_partial_region_updates_without_full_reupload() {
-        let mut editor = Editor::new(Vec::new(), None, None);
+        let mut editor = test_editor(Vec::new());
         let ctx = egui::Context::default();
         assert!(load_fonts(&ctx).is_none());
         let raw = || egui::RawInput {
@@ -3694,7 +4092,7 @@ mod tests {
         use pixelee_editor::commands::clipboard::{
             Clipboard, ClipboardContent, ClipboardImage, MemoryClipboard, PasteTarget,
         };
-        let mut editor = Editor::new(Vec::new(), None, None);
+        let mut editor = test_editor(Vec::new());
         let ctx = egui::Context::default();
         assert!(load_fonts(&ctx).is_none());
         let raw = || egui::RawInput {
@@ -3731,7 +4129,7 @@ mod tests {
 
     #[test]
     fn home_view_blocks_hidden_doc_shortcuts_and_modifier_specificity_works() {
-        let mut editor = Editor::new(Vec::new(), None, None);
+        let mut editor = test_editor(Vec::new());
         editor.new_document();
         editor.new_document();
         editor.activate(0);
