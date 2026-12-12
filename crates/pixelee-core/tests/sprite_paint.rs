@@ -119,10 +119,7 @@ fn painting_a_link_creates_independent_pixels_and_keeps_cel_metadata() {
     cel.y = 3;
     cel.opacity = 123;
     cel.z = -1;
-    cel.user_data = UserData {
-        text: Some("Link".into()),
-        color: None,
-    };
+    cel.user_data = UserData::with_text("Link");
     cel.data = CelData::Link(0);
     sprite.set_cel(frame, layer, cel.clone()).unwrap();
     assert!(!sprite.paint(frame, layer, &[(3, 3)], white).unwrap());

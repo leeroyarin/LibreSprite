@@ -387,10 +387,7 @@ fn cel_range_smart_object_targets_keep_each_selected_frame() {
     for layer in [smart, hidden] {
         sprite
             .edit_layer(layer, |info| {
-                info.set_user_data(pixelee_core::UserData {
-                    text: Some("smart".into()),
-                    color: None,
-                })
+                info.set_user_data(pixelee_core::UserData::with_text("smart"))
             })
             .unwrap();
     }

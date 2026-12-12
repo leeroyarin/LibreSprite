@@ -19,6 +19,7 @@ pub mod resize;
 pub mod rotate;
 pub mod smart_object;
 mod tile;
+pub mod user_data;
 
 pub use brush::{Brush, BrushType, Freehand, FreehandAlgorithm};
 pub use color_profile::{ColorProfile, ColorProfileKind};
@@ -32,6 +33,10 @@ pub use model::{
 pub use range::{CelRange, CelRef, CelTarget, GroupExpansion, LayerState, LinkedCels, RangeKind};
 pub use render::{PreviewPass, PreviewScope, RenderPreviews};
 pub use smart_object::SmartObject;
+pub use user_data::{
+    MAX_PROPERTY_DEPTH, PropertyMap, PropertyMaps, PropertyPoint, PropertyRect, PropertySize,
+    PropertyType, PropertyValue, UserData,
+};
 
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -45,12 +50,6 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct UserData {
-    pub text: Option<String>,
-    pub color: Option<Rgba>,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sprite {

@@ -583,3 +583,71 @@ fn cli_content_import_keeps_known_extensions_strict() {
         }
     }
 }
+
+#[test]
+fn sheet_json_includes_user_properties() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sprite = Sprite::from_image(Image::blank(4, 4, Depth::Rgba, 0).unwrap()).unwrap();
+    let layer = sprite.layer_id_at(0).unwrap();
+
+    let mut layer_ud = pixelee_core::UserData::new(Some("layer-note".into()), Some([1, 2, 3, 255]));
+    layer_ud
+        .set_user_property("solid", pixelee_core::PropertyValue::Bool(true))
+        .unwrap();
+    let mut ext_map = pixelee_core::PropertyMap::new();
+    ext_map.insert("id".into(), pixelee_core::PropertyValue::I32(7));
+    layer_ud.set_property_map(1, ext_map).unwrap();
+    sprite
+        .edit_layer(layer, |info| info.set_user_data(layer_ud))
+        .unwrap();
+
+    let mut cel_ud = pixelee_core::UserData::default();
+    cel_ud
+        .set_user_property("damage", pixelee_core::PropertyValue::I16(15))
+        .unwrap();
+    sprite.set_cel_user_data(0, layer, cel_ud).unwrap();
+
+    let mut tag = Tag::new("Attack", 0, 0, TagDirection::Forward, 0, [10, 20, 30]).unwrap();
+    let mut tag_ud = pixelee_core::UserData::with_color([200, 100, 50, 255]);
+    tag_ud
+        .set_user_property("combo", pixelee_core::PropertyValue::U8(3))
+        .unwrap();
+    tag.set_user_data(tag_ud);
+    sprite.add_tag(tag).unwrap();
+
+    let src = dir.path().join("props.ase");
+    Project::new(sprite).save(&src).unwrap();
+
+    let data_path = dir.path().join("sheet.json");
+    let sheet_path = dir.path().join("sheet.png");
+    let output = studio()
+        .current_dir(dir.path())
+        .args([
+            "-b",
+            src.to_str().unwrap(),
+            "--sheet",
+            sheet_path.to_str().unwrap(),
+            "--data",
+            data_path.to_str().unwrap(),
+            "--list-layers",
+            "--list-tags",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+    assert_eq!(json["meta"]["layers"][0]["data"], "layer-note");
+    assert_eq!(json["meta"]["layers"][0]["color"], "#010203ff");
+    assert_eq!(json["meta"]["layers"][0]["properties"]["solid"], true);
+    assert_eq!(json["meta"]["layers"][0]["properties"]["1"]["id"], 7);
+    assert_eq!(
+        json["meta"]["layers"][0]["cels"][0]["properties"]["damage"],
+        15
+    );
+    assert_eq!(json["meta"]["frameTags"][0]["color"], "#c86432ff");
+    assert_eq!(json["meta"]["frameTags"][0]["properties"]["combo"], 3);
+}

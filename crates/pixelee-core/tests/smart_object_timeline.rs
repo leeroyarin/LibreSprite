@@ -120,10 +120,7 @@ fn smart_object_sync_detaches_frames_with_overrides() {
     let (mut host, layer) = host(5);
     let source = source(2);
     host.sync_smart_object_timeline(layer, &source).unwrap();
-    let note = UserData {
-        text: Some("notes belong to each slot".into()),
-        color: None,
-    };
+    let note = UserData::with_text("notes belong to each slot");
     host.set_cel_user_data(2, layer, note.clone()).unwrap();
     host.update_smart_object_timeline(layer, &source, |object| {
         object.set_frame_override(

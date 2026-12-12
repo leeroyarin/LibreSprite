@@ -253,15 +253,36 @@ def old_palette_chunk(kind: int, packets: list[tuple[int, list[tuple[int, int, i
 def encode_property_value(prop_type: int, value: object) -> bytes:
     if prop_type == 0x0001:
         return struct.pack("<B", 1 if value else 0)
+    if prop_type == 0x0002:
+        return struct.pack("<b", int(value))
+    if prop_type == 0x0003:
+        return struct.pack("<B", int(value))
     if prop_type == 0x0004:
+        return struct.pack("<h", int(value))
+    if prop_type == 0x0005:
+        return struct.pack("<H", int(value))
+    if prop_type == 0x0006:
+        return struct.pack("<i", int(value))
+    if prop_type == 0x0007:
+        return struct.pack("<I", int(value))
+    if prop_type == 0x0008:
+        return struct.pack("<q", int(value))
+    if prop_type == 0x0009:
+        return struct.pack("<Q", int(value))
+    if prop_type == 0x000A:
         return struct.pack("<i", int(value))
     if prop_type == 0x000B:
+        return struct.pack("<f", float(value))
+    if prop_type == 0x000C:
         return struct.pack("<d", float(value))
     if prop_type == 0x000D:
         return encode_string(str(value))
     if prop_type == 0x000E:
         x, y = value  # type: ignore[misc]
         return struct.pack("<ii", x, y)
+    if prop_type == 0x000F:
+        w, h = value  # type: ignore[misc]
+        return struct.pack("<ii", w, h)
     if prop_type == 0x0010:
         x, y, w, h = value  # type: ignore[misc]
         return struct.pack("<iiii", x, y, w, h)
@@ -274,6 +295,11 @@ def encode_property_value(prop_type: int, value: object) -> bytes:
     if prop_type == 0x0012:
         props = list(value)  # type: ignore[arg-type]
         return encode_property_map_entries(props)
+    if prop_type == 0x0013:
+        raw = bytes(value)  # type: ignore[arg-type]
+        if len(raw) != 16:
+            raise ValueError("UUID property requires 16 bytes")
+        return raw
     raise ValueError(f"unsupported property type {prop_type:#x}")
 
 
@@ -989,7 +1015,7 @@ def build_valid_fixtures() -> list[tuple[dict[str, object], bytes]]:
         layer_types=[0],
         cel_types=[2],
         chunks=["0x2004", "0x2005", "0x2020"],
-        round_trip_mode="preserve_unhandled_on_edit",
+        round_trip_mode="editable",
         data=encode_ase(
             width=2,
             height=2,

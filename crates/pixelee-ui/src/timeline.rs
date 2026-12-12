@@ -608,10 +608,7 @@ mod tests {
     fn tag_draft_edits_metadata_without_dropping_user_data() {
         let mut doc = document(TagDirection::Forward);
         let mut tag = doc.sprite().tags()[0].clone();
-        tag.set_user_data(UserData {
-            text: Some("Animation note".into()),
-            color: None,
-        });
+        tag.set_user_data(UserData::with_text("Animation note"));
         doc.edit_frame(FrameCommand::EditTag { index: 0, tag })
             .unwrap();
         let before = doc.sprite().tags()[0].clone();

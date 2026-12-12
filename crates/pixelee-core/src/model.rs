@@ -371,7 +371,18 @@ impl Tag {
         self.repeat
     }
     pub fn color(&self) -> [u8; 3] {
+        match self.user_data.color {
+            Some([r, g, b, _]) => [r, g, b],
+            None => self.color,
+        }
+    }
+    pub fn legacy_color(&self) -> [u8; 3] {
         self.color
+    }
+    pub fn rgba(&self) -> Rgba {
+        self.user_data
+            .color
+            .unwrap_or([self.color[0], self.color[1], self.color[2], 255])
     }
     pub fn user_data(&self) -> &UserData {
         &self.user_data

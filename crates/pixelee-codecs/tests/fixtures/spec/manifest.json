@@ -490,8 +490,8 @@
         "0x2005",
         "0x2020"
       ],
-      "round_trip_mode": "preserve_unhandled_on_edit",
-      "sha256": "5e785c3a179099c386a975f6b7ff3b6ef7f0dc6a92a9ea4b5204f7acfd5fa142"
+      "round_trip_mode": "editable",
+      "sha256": "1e4c9345c131046d842327195e1704990029a9a9ed52d00da91a5ba258ba883d"
     },
     {
       "file": "valid/chunk-2021-slice-deprecated.aseprite",

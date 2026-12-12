@@ -215,10 +215,7 @@ fn cel_properties_loop_and_tags_round_trip_through_ase() {
     let layer = sprite.layer_id_at(0).unwrap();
     sprite.append_frame(100).unwrap();
     let mut doc = Document::new(Project::new(sprite));
-    let data = UserData {
-        text: Some("ink".into()),
-        color: None,
-    };
+    let data = UserData::with_text("ink");
     let at = CelAddress { frame: 0, layer };
     doc.edit_frame(FrameCommand::CelProperties {
         at,

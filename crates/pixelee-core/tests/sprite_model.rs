@@ -79,10 +79,7 @@ fn frame_durations_tags_and_data_are_validated() {
     assert!(sprite.add_tag(tag.clone()).is_err());
     assert!(sprite.tags().is_empty());
     assert_eq!(sprite.append_frame(70).unwrap(), 1);
-    let data = UserData {
-        text: Some("Cycle note".into()),
-        color: Some([1, 2, 3, 4]),
-    };
+    let data = UserData::new(Some("Cycle note".into()), Some([1, 2, 3, 4]));
     tag.set_user_data(data.clone());
     sprite.add_tag(tag).unwrap();
     let tag = &sprite.tags()[0];
@@ -116,10 +113,7 @@ fn linked_image_edits_publish_only_successful_changes() {
     link.data = CelData::Link(0);
     link.x = 2;
     sprite.set_cel(frame, layer, link.clone()).unwrap();
-    let data = UserData {
-        text: Some("Link".into()),
-        color: None,
-    };
+    let data = UserData::with_text("Link");
     assert!(sprite.set_cel_user_data(0, group, data.clone()).is_err());
     sprite
         .set_cel_user_data(frame, layer, data.clone())
@@ -178,10 +172,7 @@ fn linked_image_edits_publish_only_successful_changes() {
 fn layer_metadata_edits_keep_identity_and_uninterpreted_flags() {
     let mut sprite = Sprite::blank(1, 1, Depth::Rgba).unwrap();
     let layer = sprite.layer_id_at(0).unwrap();
-    let data = UserData {
-        text: Some("Ink note".into()),
-        color: Some([1, 2, 3, 255]),
-    };
+    let data = UserData::new(Some("Ink note".into()), Some([1, 2, 3, 255]));
     sprite
         .edit_layer(layer, |layer| {
             layer.set_name("Ink");

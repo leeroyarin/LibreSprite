@@ -604,9 +604,22 @@ fn metadata(
         meta["image"] = json!(path.to_string_lossy());
     }
     if options.list_tags {
-        meta["frameTags"] = Value::Array(inputs.iter().flat_map(|input| input.sprite.tags()).map(|tag| {
-            json!({ "name": tag.name(), "from": tag.from(), "to": tag.to(), "direction": tag.direction().name() })
-        }).collect());
+        meta["frameTags"] = Value::Array(
+            inputs
+                .iter()
+                .flat_map(|input| input.sprite.tags())
+                .map(|tag| {
+                    let mut value = json!({
+                        "name": tag.name(),
+                        "from": tag.from(),
+                        "to": tag.to(),
+                        "direction": tag.direction().name(),
+                    });
+                    add_user_data(&mut value, tag.user_data());
+                    value
+                })
+                .collect(),
+        );
     }
     if options.list_layers {
         meta["layers"] = Value::Array(
@@ -685,5 +698,71 @@ fn add_user_data(value: &mut Value, data: &UserData) {
     }
     if let Some([r, g, b, a]) = data.color {
         value["color"] = json!(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"));
+    }
+    if !data.properties().is_empty() {
+        let mut props = serde_json::Map::new();
+        for (ext, entries) in data.properties() {
+            if *ext == 0 {
+                for (key, prop) in entries {
+                    props.insert(key.clone(), property_value_to_json(prop));
+                }
+            } else {
+                props.insert(ext.to_string(), property_map_to_json(entries));
+            }
+        }
+        value["properties"] = Value::Object(props);
+    }
+}
+
+fn property_map_to_json(entries: &pixelee_core::PropertyMap) -> Value {
+    let map = entries
+        .iter()
+        .map(|(key, value)| (key.clone(), property_value_to_json(value)))
+        .collect();
+    Value::Object(map)
+}
+
+fn property_value_to_json(value: &pixelee_core::PropertyValue) -> Value {
+    use pixelee_core::PropertyValue;
+    match value {
+        PropertyValue::Bool(v) => json!(v),
+        PropertyValue::I8(v) => json!(v),
+        PropertyValue::U8(v) => json!(v),
+        PropertyValue::I16(v) => json!(v),
+        PropertyValue::U16(v) => json!(v),
+        PropertyValue::I32(v) => json!(v),
+        PropertyValue::U32(v) => json!(v),
+        PropertyValue::I64(v) => json!(v),
+        PropertyValue::U64(v) => json!(v),
+        PropertyValue::Fixed(v) => json!(f64::from(*v) / 65_536.0),
+        PropertyValue::F32(v) => json!(v),
+        PropertyValue::F64(v) => json!(v),
+        PropertyValue::String(s) => json!(s),
+        PropertyValue::Point(p) => json!({ "x": p.x, "y": p.y }),
+        PropertyValue::Size(s) => json!({ "w": s.w, "h": s.h }),
+        PropertyValue::Rect(r) => json!({ "x": r.x, "y": r.y, "w": r.w, "h": r.h }),
+        PropertyValue::Vector(items) => {
+            Value::Array(items.iter().map(property_value_to_json).collect())
+        }
+        PropertyValue::Map(entries) => property_map_to_json(entries),
+        PropertyValue::Uuid(u) => json!(format!(
+            "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            u[0],
+            u[1],
+            u[2],
+            u[3],
+            u[4],
+            u[5],
+            u[6],
+            u[7],
+            u[8],
+            u[9],
+            u[10],
+            u[11],
+            u[12],
+            u[13],
+            u[14],
+            u[15]
+        )),
     }
 }

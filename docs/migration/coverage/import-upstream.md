@@ -30,14 +30,14 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Owners | Sprite, layer, cel, tag, slice, tileset and tile each hold text, color and properties, and each round-trips. | `user_data_round_trips_on_every_object` | P03 | Ignored (awaiting P03) |
-| Flags | Flags 1 (text), 2 (color) and 4 (properties) alone and in every combination round-trip; absent parts stay absent. | `user_data_flag_combinations` | P03 | Ignored (awaiting P03) |
-| Property types | Each of the 19 property types in the specification round-trips, including its smallest and largest values. | `user_properties_every_type_round_trips` | P03 | Ignored (awaiting P03) |
-| Vectors and maps | Typed vectors, mixed vectors, nested maps and maps nested to the documented depth limit round-trip; one level deeper is rejected. | `user_properties_vectors_and_nested_maps` | P03 | Ignored (awaiting P03) |
-| Extension maps | Property maps keyed by an extension id (key not 0) are kept separate from the user's own map and round-trip. | `user_properties_extension_keyed_maps` | P03 | Ignored (awaiting P03) |
-| Association order | User data for the sprite, for each tag after the tags chunk, and for each tileset and tile is associated in the order the specification describes. | `user_data_association_order` | P03 | Ignored (awaiting P03) |
-| Tag color | A tag's color comes from its user data when present, and from the legacy RGB otherwise. | `tag_color_prefers_user_data` | P03 | Ignored (awaiting P03) |
-| Export | User properties appear in the sprite sheet JSON for layers, tags, cels and slices. | `sheet_json_includes_user_properties` | P03 | Ignored (awaiting P03) |
+| Owners | Sprite, layer, cel, tag, slice, tileset and tile each hold text, color and properties, and each round-trips. | `user_data_round_trips_on_every_object` | P03 | Partial (Sprite, Layer, Cel and Tag covered; Slice and Tileset/Tile await P15 and P18) |
+| Flags | Flags 1 (text), 2 (color) and 4 (properties) alone and in every combination round-trip; absent parts stay absent. | `user_data_flag_combinations` | P03 | Covered |
+| Property types | Each of the 19 property types in the specification round-trips, including its smallest and largest values. | `user_properties_every_type_round_trips` | P03 | Covered |
+| Vectors and maps | Typed vectors, mixed vectors, nested maps and maps nested to the documented depth limit round-trip; one level deeper is rejected. | `user_properties_vectors_and_nested_maps` | P03 | Covered |
+| Extension maps | Property maps keyed by an extension id (key not 0) are kept separate from the user's own map and round-trip. | `user_properties_extension_keyed_maps` | P03 | Covered |
+| Association order | User data for the sprite, for each tag after the tags chunk, and for each tileset and tile is associated in the order the specification describes. | `user_data_association_order` | P03 | Partial (sprite before/after palette, layer, cel and tag order covered; tileset and tile order await P18) |
+| Tag color | A tag's color comes from its user data when present, and from the legacy RGB otherwise. | `tag_color_prefers_user_data` | P03 | Covered |
+| Export | User properties appear in the sprite sheet JSON for layers, tags, cels and slices. | `sheet_json_includes_user_properties` | P03 | Partial (layers, tags and cels covered; slices await P15; upstream JSON field-naming check awaits observation 12) |
 
 ### [P04](../tasks/P04.md) · Tag direction, repeat and playback order
 

@@ -104,10 +104,7 @@ fn placed(image: Image, x: i16, y: i16) -> Cel {
 }
 
 fn note(text: &str) -> UserData {
-    UserData {
-        text: Some(text.to_owned()),
-        color: None,
-    }
+    UserData::with_text(text)
 }
 
 fn find(sprite: &Sprite, name: &str) -> LayerId {

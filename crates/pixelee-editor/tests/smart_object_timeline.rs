@@ -34,14 +34,7 @@ fn document(mode: TimelineMapping) -> (Document, LayerId) {
     sprite.sync_smart_object_timeline(layer, &source).unwrap();
     for frame in 0..6 {
         sprite
-            .set_cel_user_data(
-                frame,
-                layer,
-                UserData {
-                    text: Some(frame.to_string()),
-                    color: None,
-                },
-            )
+            .set_cel_user_data(frame, layer, UserData::with_text(frame.to_string()))
             .unwrap();
     }
     (Document::new(Project::new(sprite)), layer)

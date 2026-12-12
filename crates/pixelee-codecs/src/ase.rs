@@ -5,7 +5,8 @@ use crate::{Error, Project, Result};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use pixelee_core::{
     BlendMode, Cel, CelData, ColorProfile, ColorProfileKind, Depth, Image, Layer, LayerFlags,
-    LayerId, PaletteEntry, Sprite, Tag, TagDirection, UserData,
+    LayerId, MAX_PROPERTY_DEPTH, PaletteEntry, PropertyMap, PropertyMaps, PropertyPoint,
+    PropertyRect, PropertySize, PropertyType, PropertyValue, Sprite, Tag, TagDirection, UserData,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Seek, SeekFrom, Write};
@@ -84,6 +85,9 @@ impl<'a> Bytes<'a> {
     fn u8(&mut self) -> Result<u8> {
         Ok(self.array::<1>()?[0])
     }
+    fn i8(&mut self) -> Result<i8> {
+        Ok(self.u8()? as i8)
+    }
     fn u16(&mut self) -> Result<u16> {
         Ok(u16::from_le_bytes(self.array()?))
     }
@@ -92,6 +96,15 @@ impl<'a> Bytes<'a> {
     }
     fn u32(&mut self) -> Result<u32> {
         Ok(u32::from_le_bytes(self.array()?))
+    }
+    fn i32(&mut self) -> Result<i32> {
+        Ok(i32::from_le_bytes(self.array()?))
+    }
+    fn u64(&mut self) -> Result<u64> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+    fn i64(&mut self) -> Result<i64> {
+        Ok(i64::from_le_bytes(self.array()?))
     }
 
     fn string(&mut self) -> Result<String> {
@@ -231,7 +244,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                     };
                 }
                 USER_DATA => {
-                    let (data, has_properties) = read_user_data(&mut chunk)?;
+                    let (data, has_unknown) = read_user_data(&mut chunk)?;
                     match anchor {
                         Anchor::Sprite => {
                             sprite.user_data = data;
@@ -257,7 +270,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                             unhandled.insert(kind);
                         }
                     }
-                    if has_properties {
+                    if has_unknown {
                         unhandled.insert(kind);
                     }
                 }
@@ -271,6 +284,9 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                     });
                     read_palette(&mut chunk, entries)?;
                     modern_palette = true;
+                    if !matches!(anchor, Anchor::Sprite) {
+                        anchor = Anchor::Opaque;
+                    }
                 }
                 0x0004 | 0x000b | 0x0011 if !modern_palette => {
                     let entries = palette.get_or_insert_with(|| {
@@ -281,8 +297,15 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                         }
                     });
                     read_old_palette(&mut chunk, entries, kind != 0x0004)?;
+                    if !matches!(anchor, Anchor::Sprite) {
+                        anchor = Anchor::Opaque;
+                    }
                 }
-                0x0004 | 0x000b | 0x0011 => {}
+                0x0004 | 0x000b | 0x0011 => {
+                    if !matches!(anchor, Anchor::Sprite) {
+                        anchor = Anchor::Opaque;
+                    }
+                }
                 _ => {
                     unhandled.insert(kind);
                     anchor = Anchor::Opaque;
@@ -561,10 +584,128 @@ fn read_user_data(chunk: &mut Bytes<'_>) -> Result<(UserData, bool)> {
     } else {
         None
     };
-    Ok((
-        UserData { text, color },
-        flags & !3 != 0 || !chunk.remaining.is_empty(),
-    ))
+    let mut data = UserData::new(text, color);
+    if flags & 4 != 0 {
+        let block_size = chunk.u32()?;
+        if block_size < 8 {
+            return Err(Error::Invalid(
+                "invalid ASE user data properties block size",
+            ));
+        }
+        let mut block = Bytes::new(chunk.take((block_size - 4) as usize)?);
+        let map_count = block.u32()?;
+        if (map_count as usize).saturating_mul(8) > block.remaining.len() {
+            return Err(Error::Invalid("ASE user data map count exceeds block size"));
+        }
+        let mut maps = PropertyMaps::new();
+        for _ in 0..map_count {
+            let key = block.u32()?;
+            let map = read_property_map(&mut block, 0)?;
+            if maps.insert(key, map).is_some() {
+                return Err(Error::Invalid("duplicate ASE user data property map key"));
+            }
+        }
+        if !block.remaining.is_empty() {
+            return Err(Error::Invalid(
+                "trailing bytes in ASE user data properties block",
+            ));
+        }
+        data.set_properties(maps)?;
+    }
+    Ok((data, flags & !7 != 0 || !chunk.remaining.is_empty()))
+}
+
+fn read_property_map(bytes: &mut Bytes<'_>, depth: usize) -> Result<PropertyMap> {
+    if depth > MAX_PROPERTY_DEPTH {
+        return Err(Error::Invalid(
+            "ASE user property nesting exceeds 128 levels",
+        ));
+    }
+    let count = bytes.u32()?;
+    if (count as usize).saturating_mul(4) > bytes.remaining.len() {
+        return Err(Error::Invalid("ASE property count exceeds remaining bytes"));
+    }
+    let mut map = PropertyMap::new();
+    for _ in 0..count {
+        let name = bytes.string()?;
+        let prop_type = bytes.u16()?;
+        let value = read_property_value(bytes, prop_type, depth)?;
+        if map.insert(name, value).is_some() {
+            return Err(Error::Invalid("duplicate ASE property key in map"));
+        }
+    }
+    Ok(map)
+}
+
+fn read_property_value(
+    bytes: &mut Bytes<'_>,
+    prop_type: u16,
+    depth: usize,
+) -> Result<PropertyValue> {
+    match prop_type {
+        0x0001 => Ok(PropertyValue::Bool(bytes.u8()? != 0)),
+        0x0002 => Ok(PropertyValue::I8(bytes.i8()?)),
+        0x0003 => Ok(PropertyValue::U8(bytes.u8()?)),
+        0x0004 => Ok(PropertyValue::I16(bytes.i16()?)),
+        0x0005 => Ok(PropertyValue::U16(bytes.u16()?)),
+        0x0006 => Ok(PropertyValue::I32(bytes.i32()?)),
+        0x0007 => Ok(PropertyValue::U32(bytes.u32()?)),
+        0x0008 => Ok(PropertyValue::I64(bytes.i64()?)),
+        0x0009 => Ok(PropertyValue::U64(bytes.u64()?)),
+        0x000A => Ok(PropertyValue::Fixed(bytes.i32()?)),
+        0x000B => Ok(PropertyValue::F32(f32::from_le_bytes(bytes.array()?))),
+        0x000C => Ok(PropertyValue::F64(f64::from_le_bytes(bytes.array()?))),
+        0x000D => Ok(PropertyValue::String(bytes.string()?)),
+        0x000E => Ok(PropertyValue::Point(PropertyPoint {
+            x: bytes.i32()?,
+            y: bytes.i32()?,
+        })),
+        0x000F => Ok(PropertyValue::Size(PropertySize {
+            w: bytes.i32()?,
+            h: bytes.i32()?,
+        })),
+        0x0010 => Ok(PropertyValue::Rect(PropertyRect {
+            x: bytes.i32()?,
+            y: bytes.i32()?,
+            w: bytes.i32()?,
+            h: bytes.i32()?,
+        })),
+        0x0011 => {
+            if depth >= MAX_PROPERTY_DEPTH {
+                return Err(Error::Invalid(
+                    "ASE user property nesting exceeds 128 levels",
+                ));
+            }
+            let len = bytes.u32()? as usize;
+            let elem_type = bytes.u16()?;
+            let min_item_bytes = if elem_type == 0 { 2usize } else { 1usize };
+            if len.saturating_mul(min_item_bytes) > bytes.remaining.len() {
+                return Err(Error::Invalid(
+                    "ASE property vector length exceeds remaining bytes",
+                ));
+            }
+            let mut items = Vec::with_capacity(len);
+            for _ in 0..len {
+                let item_type = if elem_type == 0 {
+                    bytes.u16()?
+                } else {
+                    elem_type
+                };
+                items.push(read_property_value(bytes, item_type, depth + 1)?);
+            }
+            Ok(PropertyValue::Vector(items))
+        }
+        0x0012 => {
+            if depth >= MAX_PROPERTY_DEPTH {
+                return Err(Error::Invalid(
+                    "ASE user property nesting exceeds 128 levels",
+                ));
+            }
+            Ok(PropertyValue::Map(read_property_map(bytes, depth + 1)?))
+        }
+        0x0013 => Ok(PropertyValue::Uuid(bytes.array()?)),
+        _ => Err(Error::Invalid("unknown ASE user property type")),
+    }
 }
 
 pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
@@ -608,18 +749,20 @@ pub fn encode(sprite: &Sprite, writer: &mut (impl Write + Seek)) -> Result<()> {
             count: 0,
         };
         if index == 0 {
-            chunks.user_data(&sprite.user_data, false)?;
             if let Some(profile) = sprite.color_profile() {
                 chunks.color_profile(profile)?;
             }
+            if let Some(palette) = sprite.palettes.get(&index) {
+                chunks.palette(palette)?;
+            }
+            chunks.user_data(&sprite.user_data, false)?;
             for layer in sprite.layers() {
                 chunks.layer(layer)?;
             }
             if !sprite.tags().is_empty() {
                 chunks.tags(sprite.tags())?;
             }
-        }
-        if let Some(palette) = sprite.palettes.get(&index) {
+        } else if let Some(palette) = sprite.palettes.get(&index) {
             chunks.palette(palette)?;
         }
         let mut ordered = Vec::with_capacity(frame.cels().len());
@@ -696,7 +839,10 @@ impl Chunks {
     }
 
     fn user_data(&mut self, data: &UserData, force: bool) -> Result<()> {
-        let flags = u32::from(data.text.is_some()) | (u32::from(data.color.is_some()) << 1);
+        let has_properties = !data.properties().is_empty();
+        let flags = u32::from(data.text.is_some())
+            | (u32::from(data.color.is_some()) << 1)
+            | (u32::from(has_properties) << 2);
         if flags == 0 && !force {
             return Ok(());
         }
@@ -707,6 +853,19 @@ impl Chunks {
         }
         if let Some(color) = &data.color {
             bytes.extend_from_slice(color);
+        }
+        if has_properties {
+            let mut maps_bytes = Vec::new();
+            push32(&mut maps_bytes, count32(data.properties().len())?);
+            for (&key, map) in data.properties() {
+                push32(&mut maps_bytes, key);
+                push_property_map(&mut maps_bytes, map, 0)?;
+            }
+            push32(
+                &mut bytes,
+                count32(4usize.saturating_add(maps_bytes.len()))?,
+            );
+            bytes.extend_from_slice(&maps_bytes);
         }
         self.push(USER_DATA, &bytes)
     }
@@ -770,7 +929,7 @@ impl Chunks {
             bytes.push(direction as u8);
             push16(&mut bytes, tag.repeat());
             bytes.extend_from_slice(&[0; 6]);
-            bytes.extend_from_slice(&tag.color());
+            bytes.extend_from_slice(&tag.legacy_color());
             bytes.push(0);
             push_string(&mut bytes, tag.name())?;
         }
@@ -820,6 +979,114 @@ impl Chunks {
         self.push(CEL, &bytes)?;
         self.user_data(&cel.user_data, false)
     }
+}
+
+fn property_type_id(prop_type: PropertyType) -> u16 {
+    match prop_type {
+        PropertyType::Bool => 0x0001,
+        PropertyType::I8 => 0x0002,
+        PropertyType::U8 => 0x0003,
+        PropertyType::I16 => 0x0004,
+        PropertyType::U16 => 0x0005,
+        PropertyType::I32 => 0x0006,
+        PropertyType::U32 => 0x0007,
+        PropertyType::I64 => 0x0008,
+        PropertyType::U64 => 0x0009,
+        PropertyType::Fixed => 0x000A,
+        PropertyType::F32 => 0x000B,
+        PropertyType::F64 => 0x000C,
+        PropertyType::String => 0x000D,
+        PropertyType::Point => 0x000E,
+        PropertyType::Size => 0x000F,
+        PropertyType::Rect => 0x0010,
+        PropertyType::Vector => 0x0011,
+        PropertyType::Map => 0x0012,
+        PropertyType::Uuid => 0x0013,
+    }
+}
+
+fn push_property_map(bytes: &mut Vec<u8>, map: &PropertyMap, depth: usize) -> Result<()> {
+    if depth > MAX_PROPERTY_DEPTH {
+        return Err(Error::Invalid(
+            "ASE user property nesting exceeds 128 levels",
+        ));
+    }
+    push32(bytes, count32(map.len())?);
+    for (name, value) in map {
+        push_string(bytes, name)?;
+        push16(bytes, property_type_id(value.property_type()));
+        push_property_payload(bytes, value, depth)?;
+    }
+    Ok(())
+}
+
+fn push_property_payload(bytes: &mut Vec<u8>, value: &PropertyValue, depth: usize) -> Result<()> {
+    match value {
+        PropertyValue::Bool(v) => bytes.push(u8::from(*v)),
+        PropertyValue::I8(v) => bytes.push(*v as u8),
+        PropertyValue::U8(v) => bytes.push(*v),
+        PropertyValue::I16(v) => bytes.extend_from_slice(&v.to_le_bytes()),
+        PropertyValue::U16(v) => push16(bytes, *v),
+        PropertyValue::I32(v) => bytes.extend_from_slice(&v.to_le_bytes()),
+        PropertyValue::U32(v) => push32(bytes, *v),
+        PropertyValue::I64(v) => bytes.extend_from_slice(&v.to_le_bytes()),
+        PropertyValue::U64(v) => bytes.extend_from_slice(&v.to_le_bytes()),
+        PropertyValue::Fixed(v) => bytes.extend_from_slice(&v.to_le_bytes()),
+        PropertyValue::F32(v) => bytes.extend_from_slice(&v.to_le_bytes()),
+        PropertyValue::F64(v) => bytes.extend_from_slice(&v.to_le_bytes()),
+        PropertyValue::String(s) => push_string(bytes, s)?,
+        PropertyValue::Point(p) => {
+            bytes.extend_from_slice(&p.x.to_le_bytes());
+            bytes.extend_from_slice(&p.y.to_le_bytes());
+        }
+        PropertyValue::Size(s) => {
+            bytes.extend_from_slice(&s.w.to_le_bytes());
+            bytes.extend_from_slice(&s.h.to_le_bytes());
+        }
+        PropertyValue::Rect(r) => {
+            bytes.extend_from_slice(&r.x.to_le_bytes());
+            bytes.extend_from_slice(&r.y.to_le_bytes());
+            bytes.extend_from_slice(&r.w.to_le_bytes());
+            bytes.extend_from_slice(&r.h.to_le_bytes());
+        }
+        PropertyValue::Vector(items) => {
+            if depth >= MAX_PROPERTY_DEPTH {
+                return Err(Error::Invalid(
+                    "ASE user property nesting exceeds 128 levels",
+                ));
+            }
+            push32(bytes, count32(items.len())?);
+            let common = items
+                .first()
+                .map(PropertyValue::property_type)
+                .filter(|first| items.iter().all(|item| item.property_type() == *first));
+            match common {
+                Some(ty) => {
+                    push16(bytes, property_type_id(ty));
+                    for item in items {
+                        push_property_payload(bytes, item, depth + 1)?;
+                    }
+                }
+                None => {
+                    push16(bytes, 0);
+                    for item in items {
+                        push16(bytes, property_type_id(item.property_type()));
+                        push_property_payload(bytes, item, depth + 1)?;
+                    }
+                }
+            }
+        }
+        PropertyValue::Map(map) => {
+            if depth >= MAX_PROPERTY_DEPTH {
+                return Err(Error::Invalid(
+                    "ASE user property nesting exceeds 128 levels",
+                ));
+            }
+            push_property_map(bytes, map, depth + 1)?;
+        }
+        PropertyValue::Uuid(uuid) => bytes.extend_from_slice(uuid),
+    }
+    Ok(())
 }
 
 fn push_string(bytes: &mut Vec<u8>, string: &str) -> Result<()> {

@@ -23,10 +23,7 @@ fn sample(depth: Depth) -> Sprite {
     highlights.set_opacity(190);
     highlights.set_flags(LayerFlags::from_bits_retain(0x8003));
     highlights.set_blend(BlendMode::Screen);
-    highlights.set_user_data(UserData {
-        text: Some("Layer note".into()),
-        color: None,
-    });
+    highlights.set_user_data(UserData::with_text("Layer note"));
     let layer = sprite.add_layer(highlights, 0).unwrap();
     let mut cel = Cel::image(Image::from_bytes(3, 1, depth, colors).unwrap());
     cel.x = 1;
@@ -47,10 +44,7 @@ fn sample(depth: Depth) -> Sprite {
         .collect();
     sprite.palettes.insert(0, palette);
     let mut tag = Tag::new("Idle", 0, 1, TagDirection::PingPong, 3, [20, 200, 100]).unwrap();
-    tag.set_user_data(UserData {
-        text: Some("Tag note".into()),
-        color: None,
-    });
+    tag.set_user_data(UserData::with_text("Tag note"));
     sprite.add_tag(tag).unwrap();
     sprite
 }
