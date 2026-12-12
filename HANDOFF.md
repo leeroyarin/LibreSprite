@@ -56,6 +56,12 @@ The [C++ parity inventory](docs/migration/parity.md) maps the registered command
 | Desktop and scripting duplicated layer edits | Both call `Sprite::add_image_layer`. The studio `Session` owns the open project, history, and saved state. Desktop handles dialogs and updates selection separately. | Desktop build checks and scripting integration tests passed. Move other mutations into shared operations as additional frontends adopt them. |
 | Cross-platform checks stopped at codecs | Added the `document_smoke` example and updated CI to exercise the session on native hosts and WASI, check the browser-target library, and check the example on Android. | Linux and WASI ran the example successfully. Browser WebAssembly and Android were compile checks. Native UI, browser UI, and Android UI each need their own runtime acceptance check. |
 
+## Windows preview and Smart Object checkpoint
+
+The 6ff17af17 Windows preview was built from a clean source export on the audited desktop and scripting profile. All 651 all-feature workspace tests passed with one existing ignored Pixly child harness. Both offline fixture suites passed. The executable opened the sample in a native window, recorded it in Recent Files, exported a PNG in batch mode, and exited cleanly. Live C++ fixture comparison was skipped in this run. U12 owns the remaining native input checks, and U14 owns the release.
+
+[O04](docs/migration/tasks/O04.md) is available for carryover with four recoverable draft files and 34 passing focused tests. Its fractional RotSprite follow-up addresses A1's request. The ClearCel resync decision and remaining SO-4 verification are open.
+
 ## Architecture review
 
 A review on 2026-12-05 compared the code at `b5377966c` with the goal of a shared, modular, and efficient editor. The review read the code but did not build or run it, because the reviewing machine had no Rust toolchain. Each finding names the [RULES.md](RULES.md) section it breaks. Remove a row when its fix lands with evidence.
