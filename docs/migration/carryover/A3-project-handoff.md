@@ -4,7 +4,7 @@
 
 Start from the GitHub branch **work**. Read the [agent instructions](../../../AGENTS.md), [migration board](../../../MIGRATION.md#7-task-board), [architecture rules](../../../RULES.md), and [project handoff](../../../HANDOFF.md). Use the current task cards and lane logs to confirm readiness and ownership before editing.
 
-**Resume [U08](../tasks/U08.md) in the shared checkout.** Commit 778a977fb has the tested Preferences dialog, themes, command shortcut editor, first-run import improvements and timeline-range transform toggle. Inventory remaining LibreSprite profile settings against data/pref.xml and the keyboard XML readers, then add fixtures for the mappings. U12 waits for U08 and owns native interactive acceptance. U04, U05, U06 and U09 are complete. See the [project handoff](../../../HANDOFF.md) for verification.
+**Next A3 task is [U12](../tasks/U12.md), native runtime acceptance.** U08 is Done in the shared checkout. Commit bd521a579 expands the migration to existing Pixelee profiles and restores supported legacy settings and assets. The original profile data remains available in the local legacy-libresprite archive. See the [U08 card](../tasks/U08.md) and [project handoff](../../../HANDOFF.md) for the 97 passing Windows tests, verification limits, and source commits.
 
 [U02](../tasks/U02.md), [A01](../tasks/A01.md), [A07](../tasks/A07.md), and [P07](../tasks/P07.md) are Done. The plan, task cards, and verification notes are tracked on work. Rebuild locally using the pinned Rust toolchain. The handoff requires no local build output or carryover patches.
 
