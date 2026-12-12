@@ -4,13 +4,14 @@
 use crate::options::AseOptions;
 use crate::{Error, Project, Result};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
+use pixelee_core::smart_object::{OVERRIDES_EXTENSION, PROPERTIES_EXTENSION};
 use pixelee_core::{
     BlendMode, Cel, CelData, CelExtra, ColorProfile, ColorProfileKind, Depth, Image, Layer,
     LayerFlags, LayerId, MAX_PROPERTY_DEPTH, PaletteEntry, PixelRatio, PropertyMap, PropertyMaps,
     PropertyPoint, PropertyRect, PropertySize, PropertyType, PropertyValue, Sprite, SpriteGrid,
     Tag, TagDirection, UnknownChunk, UserData,
 };
-use pixelee_core::{ExternalFile, ExternalFiles, ExternalKind};
+use pixelee_core::{ExternalFile, ExternalFiles, ExternalKind, LayerFlag, SmartObject};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Seek, SeekFrom, Write};
 
@@ -407,6 +408,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
     for tag in tags {
         sprite.add_tag(tag)?;
     }
+    load_smart_objects(&mut sprite)?;
     let warnings = unresolved_extensions(&sprite);
     Ok(Project {
         source: Some(Source {
@@ -494,6 +496,9 @@ fn read_layer(chunk: &mut Bytes<'_>, uuids: bool) -> Result<(Layer, u16)> {
     let name = chunk.string()?;
     let mut layer = if group {
         Layer::group(name)
+    } else if flags & LayerFlag::SmartObject as u16 != 0 {
+        // Its fields arrive with the layer's user data.
+        Layer::smart_object(name, SmartObject::new(""))
     } else {
         Layer::image(name)
     };
@@ -534,6 +539,57 @@ fn read_external_files(chunk: &mut Bytes<'_>, sprite: &mut Sprite) -> Result<boo
     }
     *sprite.external_files_mut() = files;
     Ok(true)
+}
+
+/// Moves each Smart Object's property maps out of its user data into its
+/// fields.
+fn load_smart_objects(sprite: &mut Sprite) -> Result<()> {
+    let files = sprite.external_files();
+    let keys = [
+        files.extension_id(PROPERTIES_EXTENSION),
+        files.extension_id(OVERRIDES_EXTENSION),
+    ];
+    let layers: Vec<LayerId> = sprite
+        .layers()
+        .iter()
+        .filter(|layer| layer.is_smart_object())
+        .map(Layer::id)
+        .collect();
+    for id in layers {
+        sprite.edit_layer(id, |layer| {
+            let mut data = layer.user_data().clone();
+            let [object, overrides] =
+                keys.map(|key| key.and_then(|key| data.remove_property_map(key)));
+            if let Some(slot) = layer.smart_object_data_mut() {
+                *slot = SmartObject::from_properties(object.as_ref(), overrides.as_ref());
+            }
+            layer.set_user_data(data);
+        })?;
+    }
+    Ok(())
+}
+
+/// The external files to save, with the extensions that hold Smart
+/// Objects, and the keys of those two maps.
+fn saved_extensions(sprite: &Sprite) -> Result<(ExternalFiles, [Option<u32>; 2])> {
+    let mut files = sprite.external_files().clone();
+    let objects: Vec<&SmartObject> = sprite
+        .layers()
+        .iter()
+        .filter_map(Layer::smart_object_data)
+        .collect();
+    let object = match objects.is_empty() {
+        true => None,
+        false => Some(files.ensure_extension(PROPERTIES_EXTENSION)?),
+    };
+    let overrides = match objects
+        .iter()
+        .any(|object| !object.frame_overrides().is_empty())
+    {
+        true => Some(files.ensure_extension(OVERRIDES_EXTENSION)?),
+        false => None,
+    };
+    Ok((files, [object, overrides]))
 }
 
 /// A warning for each property map whose key names no extension entry.
@@ -952,6 +1008,7 @@ pub fn encode_with_options(
     writer.write_all(&header)?;
 
     let uuids = layer_uuids(sprite);
+    let (files, keys) = saved_extensions(sprite)?;
     let layer_indices: BTreeMap<_, _> = sprite
         .layers()
         .iter()
@@ -972,11 +1029,11 @@ pub fn encode_with_options(
                 chunks.palette(palette)?;
             }
             chunks.user_data(&sprite.user_data, false)?;
-            if !sprite.external_files().is_empty() {
-                chunks.external_files(sprite.external_files())?;
+            if !files.is_empty() {
+                chunks.external_files(&files)?;
             }
             for (layer, uuid) in sprite.layers().iter().zip(&uuids) {
-                chunks.layer(layer, *uuid)?;
+                chunks.layer(layer, *uuid, keys)?;
             }
             if !sprite.tags().is_empty() {
                 chunks.tags(sprite.tags())?;
@@ -1152,7 +1209,12 @@ impl Chunks {
         self.push(EXTERNAL_FILES, &bytes)
     }
 
-    fn layer(&mut self, layer: &Layer, uuid: Option<[u8; 16]>) -> Result<()> {
+    fn layer(
+        &mut self,
+        layer: &Layer,
+        uuid: Option<[u8; 16]>,
+        keys: [Option<u32>; 2],
+    ) -> Result<()> {
         let mut bytes = Vec::new();
         push16(&mut bytes, layer.flags().bits());
         push16(&mut bytes, u16::from(layer.is_group()));
@@ -1169,7 +1231,20 @@ impl Chunks {
             bytes.extend_from_slice(&uuid);
         }
         self.push(LAYER, &bytes)?;
-        self.user_data(layer.user_data(), false)
+        let Some(object) = layer.smart_object_data() else {
+            return self.user_data(layer.user_data(), false);
+        };
+        let mut data = layer.user_data().clone();
+        let maps = [
+            Some(object.to_properties()),
+            object.overrides_to_properties(),
+        ];
+        for (key, map) in keys.into_iter().zip(maps) {
+            if let (Some(key), Some(map)) = (key, map) {
+                data.set_property_map(key, map)?;
+            }
+        }
+        self.user_data(&data, false)
     }
 
     fn palette(&mut self, palette: &[PaletteEntry]) -> Result<()> {

@@ -10,7 +10,10 @@ use crate::{Cel, CelData, Depth, Error, Image, LayerId, Rect, Result, Sprite};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod pack;
+mod properties;
 pub mod tag_states;
+
+pub use properties::{OVERRIDES_EXTENSION, PROPERTIES_EXTENSION};
 
 /// Drawing tools on a Smart Object layer.
 pub const DRAW_REFUSED: &str = "cannot draw on a smart object layer";
