@@ -104,6 +104,14 @@ impl Sprite {
     }
 
     fn rebuild_frames(&mut self, order: Vec<FrameContent>) {
+        let baked = self.baked_plain_smart_cels();
+        let origins: Vec<_> = order
+            .iter()
+            .map(|content| match content {
+                FrameContent::Existing(frame) => Some(*frame),
+                FrameContent::Copy(_) | FrameContent::Empty(_) => None,
+            })
+            .collect();
         let mut anchors = BTreeMap::new();
         let mut roots = BTreeMap::new();
         let mut palettes = BTreeMap::new();
@@ -133,6 +141,9 @@ impl Sprite {
             let original = &self.frames[usize::from(old)];
             let mut rebuilt = Frame::with_duration(original.duration());
             for (&layer, cel) in original.cels() {
+                if duplicate && self.layer(layer).is_some_and(crate::Layer::is_smart_object) {
+                    continue;
+                }
                 let root = roots[&(layer, old)];
                 let mut cel = cel.clone();
                 let keep_link = !duplicate
@@ -161,6 +172,7 @@ impl Sprite {
         }
         self.frames = frames;
         self.palettes = palettes;
+        self.remap_smart_cels(&origins, baked);
     }
 
     fn adjust_tags_for_insertion(&mut self, frame: u16) {
@@ -240,10 +252,54 @@ impl Sprite {
         linked: bool,
         background_fill: Option<&[u8]>,
     ) -> Result<bool> {
+        let smart = |layer| self.layer(layer).is_some_and(crate::Layer::is_smart_object);
+        if smart(from.1) || smart(to.1) {
+            if self.frame(from.0).is_none()
+                || self.layer(from.1).is_none()
+                || self.layer(to.1).is_none()
+            {
+                return Err(Error::Invalid("invalid Smart Object cel copy"));
+            }
+            return self.extend_smart_copy_destination(to.0);
+        }
         self.validate_cel_slot(to)?;
         if from == to {
             return Ok(false);
         }
+        self.copy_timeline_pixels(from, to, linked, background_fill)
+    }
+
+    fn extend_smart_copy_destination(&mut self, to: u16) -> Result<bool> {
+        let count = self.frames.len();
+        if usize::from(to) < count {
+            return Ok(false);
+        }
+        if to == u16::MAX {
+            return Err(Error::Invalid("too many frames"));
+        }
+        let duration = self.frames.last().map_or(100, Frame::duration);
+        let mut empty = Frame::with_duration(duration);
+        if let Some(background) = self.layers.iter().find(|layer| layer.background()) {
+            empty
+                .cels
+                .insert(background.id(), self.make_background_cel(None)?);
+        }
+        let mut order = self.existing_frames();
+        order.extend((count..=usize::from(to)).map(|_| FrameContent::Empty(empty.clone())));
+        self.rebuild_frames(order);
+        for frame in count as u16..=to {
+            self.adjust_tags_for_insertion(frame);
+        }
+        Ok(true)
+    }
+
+    fn copy_timeline_pixels(
+        &mut self,
+        from: (u16, LayerId),
+        to: (u16, LayerId),
+        linked: bool,
+        background_fill: Option<&[u8]>,
+    ) -> Result<bool> {
         let mut incoming = self
             .cel(from.0, from.1)
             .ok_or(Error::Invalid("missing source cel"))?
@@ -333,7 +389,7 @@ impl Sprite {
             return Err(Error::Invalid("missing source cel"));
         }
         let replacement = self.cleared_cel(from, background_fill)?;
-        self.copy_timeline_cel(from, to, false, background_fill)?;
+        self.copy_timeline_pixels(from, to, false, background_fill)?;
         self.replace_cleared_cel(from, replacement);
         Ok(true)
     }
@@ -415,6 +471,15 @@ impl Sprite {
 
     fn replace_cleared_cel(&mut self, at: (u16, LayerId), cel: Option<Cel>) {
         self.detach_cel_dependents(at);
+        // A cleared Smart Object slot stays empty through later syncs.
+        if let Some(object) = self
+            .layers
+            .iter_mut()
+            .find(|layer| layer.id() == at.1)
+            .and_then(crate::Layer::smart_object_data_mut)
+        {
+            object.set_had_cels(true);
+        }
         let cels = &mut self.frames[usize::from(at.0)].cels;
         if let Some(cel) = cel {
             cels.insert(at.1, cel);

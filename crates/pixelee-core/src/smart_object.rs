@@ -4,9 +4,10 @@
 //! transform. The layer's cels hold the rendered pixels; this module holds
 //! the layer data and the transform maths.
 
-use crate::rotate::{Flip, Turn, flip_image, parallelogram, rotsprite_image, turn_image};
-use crate::{Depth, Error, Image, Rect, Result};
-use std::collections::BTreeMap;
+use crate::convert::IndexedPalette;
+use crate::rotate::{Flip, Turn, flip_image, parallelogram, rotsprite_image_subpixel, turn_image};
+use crate::{Cel, CelData, Depth, Error, Image, LayerId, Rect, Result, Sprite};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Values this close to an integer are stored as that integer.
 pub const SNAP_EPSILON: f64 = 1e-9;
@@ -37,6 +38,21 @@ pub enum TimelineMapping {
     Hold,
     /// Always shows the first source frame.
     Fixed,
+}
+
+impl TimelineMapping {
+    /// Resolves a zero-based host frame. Negative indices wrap only in Loop mode.
+    pub fn source_frame(self, host_frame: i32, source_frames: u16) -> Option<u16> {
+        if source_frames == 0 {
+            return None;
+        }
+        let count = i32::from(source_frames);
+        Some(match self {
+            Self::Loop => host_frame.rem_euclid(count),
+            Self::Hold => host_frame.clamp(0, count - 1),
+            Self::Fixed => 0,
+        } as u16)
+    }
 }
 
 /// The per-frame part of a transform: everything but the pivot.
@@ -136,6 +152,8 @@ pub struct SmartObject {
     source_size: (u32, u32),
     last_modified: i64,
     had_cels: bool,
+    baked_source_frames: u16,
+    pending_frames: BTreeSet<u16>,
 }
 
 // Every stored float is finite, so equality is reflexive.
@@ -154,6 +172,8 @@ impl SmartObject {
             source_size: (0, 0),
             last_modified: 0,
             had_cels: false,
+            baked_source_frames: 0,
+            pending_frames: BTreeSet::new(),
         }
     }
 
@@ -267,6 +287,283 @@ impl SmartObject {
     }
 }
 
+impl SmartObject {
+    fn plain_timeline(&self) -> bool {
+        self.overrides.is_empty() && self.animation_states.is_empty()
+    }
+
+    pub(crate) fn remap_frames(&mut self, origins: &[Option<u16>], populated: bool) {
+        let mut overrides = BTreeMap::new();
+        let mut pending = BTreeSet::new();
+        for (new, origin) in origins.iter().copied().enumerate() {
+            let new = new as u16;
+            if let Some(old) = origin {
+                if let Some(value) = self.overrides.get(&old) {
+                    overrides.insert(new, *value);
+                }
+                if self.pending_frames.contains(&old) {
+                    pending.insert(new);
+                }
+            } else if self.had_cels || populated {
+                pending.insert(new);
+            }
+        }
+        self.overrides = overrides;
+        self.pending_frames = pending;
+    }
+}
+
+pub(crate) type BakedSmartCels = BTreeMap<LayerId, BTreeMap<u16, Cel>>;
+
+impl Sprite {
+    /// Rebuilds a Smart Object's existing cels from an explicitly loaded source.
+    /// A never-populated layer initializes once.
+    pub fn sync_smart_object_timeline(&mut self, layer: LayerId, source: &Self) -> Result<bool> {
+        let object = self
+            .layer(layer)
+            .and_then(crate::Layer::smart_object_data)
+            .ok_or(Error::Invalid("missing Smart Object layer"))?;
+        self.rebuild_smart_object_cels(layer, source, object.clone(), None)
+    }
+
+    /// Edits the transform or mapping, keeping unaffected baked pixels.
+    /// Use sync_smart_object_timeline when the source contents have changed.
+    pub fn update_smart_object_timeline(
+        &mut self,
+        layer: LayerId,
+        source: &Self,
+        update: impl FnOnce(&mut SmartObject) -> Result<()>,
+    ) -> Result<bool> {
+        let old = self
+            .layer(layer)
+            .and_then(crate::Layer::smart_object_data)
+            .ok_or(Error::Invalid("missing Smart Object layer"))?
+            .clone();
+        let mut updated = old.clone();
+        update(&mut updated)?;
+        // Replacing the properties never forgets that cels existed.
+        updated.had_cels |= old.had_cels;
+        updated.pending_frames.clone_from(&old.pending_frames);
+        self.rebuild_smart_object_cels(layer, source, updated, Some(&old))
+    }
+
+    fn rebuild_smart_object_cels(
+        &mut self,
+        layer: LayerId,
+        source: &Self,
+        mut object: SmartObject,
+        reuse: Option<&SmartObject>,
+    ) -> Result<bool> {
+        let source_frames = source.frames().len() as u16;
+        if source_frames == 0 {
+            return Ok(false);
+        }
+        let initialized =
+            object.had_cels || self.frames().iter().any(|frame| frame.cel(layer).is_some());
+        let mut rendered = BTreeMap::new();
+        let mut anchors = BTreeMap::new();
+        let mut updates = Vec::new();
+        let mut rewritten = BTreeSet::new();
+        for frame in 0..self.frames().len() as u16 {
+            let existing = self.cel(frame, layer);
+            if initialized && existing.is_none() && !object.pending_frames.contains(&frame) {
+                continue;
+            }
+            let mapped = object
+                .mapping
+                .source_frame(i32::from(frame), source_frames)
+                .expect("source has at least one frame");
+            // Only a plain timeline records anchors.
+            let cel = if let Some((earlier, x, y)) = anchors.get(&mapped) {
+                let mut cel = existing.cloned().unwrap_or_else(|| Cel {
+                    x: *x,
+                    y: *y,
+                    z: 0,
+                    opacity: 255,
+                    data: CelData::Link(*earlier),
+                    user_data: Default::default(),
+                });
+                (cel.x, cel.y, cel.data) = (*x, *y, CelData::Link(*earlier));
+                cel
+            } else {
+                let transform = object.frame_transform(frame);
+                let can_reuse = reuse.is_some_and(|old| {
+                    old.filepath == object.filepath
+                        && old.baked_source_frames == source_frames
+                        && old.mapping.source_frame(i32::from(frame), source_frames) == Some(mapped)
+                        && old.frame_transform(frame) == transform
+                        && old.animation_states == object.animation_states
+                });
+                if can_reuse
+                    && !object.plain_timeline()
+                    && let Some(old) = existing
+                {
+                    // An unchanged frame keeps its cel, links included, unless
+                    // the frame it links to is rendered again.
+                    let mut cel = old.clone();
+                    if let CelData::Link(target) = cel.data
+                        && rewritten.contains(&target)
+                    {
+                        let image = self.image(frame, layer).expect("valid baked cel");
+                        cel.data = CelData::Pixels(image.clone());
+                    }
+                    object.pending_frames.remove(&frame);
+                    if existing != Some(&cel) {
+                        rewritten.insert(frame);
+                        updates.push((frame, cel));
+                    }
+                    continue;
+                }
+                let rendered_cel = if can_reuse && let Some(old) = existing {
+                    let image = self.image(frame, layer).expect("valid baked cel");
+                    (image.clone(), old.x, old.y)
+                } else {
+                    let source_image = match rendered.entry(mapped) {
+                        std::collections::btree_map::Entry::Occupied(value) => value.into_mut(),
+                        std::collections::btree_map::Entry::Vacant(slot) => {
+                            slot.insert(source.render(mapped, None, false)?)
+                        }
+                    };
+                    let image = self.import_cel_image(
+                        frame,
+                        source_image,
+                        IndexedPalette {
+                            palette: source.palette(mapped),
+                            transparent: source.transparent,
+                            background: false,
+                        },
+                    )?;
+                    let Some(image) = render_transformed(
+                        &image,
+                        &transform,
+                        Quality::RotSprite,
+                        u32::from(self.transparent),
+                    )?
+                    else {
+                        continue;
+                    };
+                    let x = i16::try_from(image.x)
+                        .map_err(|_| Error::Invalid("Smart Object cel position is out of range"))?;
+                    let y = i16::try_from(image.y)
+                        .map_err(|_| Error::Invalid("Smart Object cel position is out of range"))?;
+                    (image.image, x, y)
+                };
+                let (image, x, y) = rendered_cel;
+                if object.plain_timeline() {
+                    anchors.insert(mapped, (frame, x, y));
+                }
+                let mut cel = Cel::image(image);
+                (cel.x, cel.y) = (x, y);
+                if let Some(old) = existing {
+                    cel.z = old.z;
+                    cel.opacity = old.opacity;
+                    cel.user_data = old.user_data.clone();
+                }
+                cel
+            };
+            object.pending_frames.remove(&frame);
+            if existing != Some(&cel) {
+                if existing.is_none_or(|old| old.data != cel.data) {
+                    rewritten.insert(frame);
+                }
+                updates.push((frame, cel));
+            }
+        }
+        object.baked_source_frames = source_frames;
+        object.source_size = (u32::from(source.width), u32::from(source.height));
+        object.had_cels = initialized || !updates.is_empty();
+        let current = self
+            .layers
+            .iter_mut()
+            .find(|entry| entry.id() == layer)
+            .and_then(crate::Layer::smart_object_data_mut)
+            .expect("Smart Object still exists");
+        let changed = *current != object || !updates.is_empty();
+        *current = object;
+        for (frame, cel) in updates {
+            self.frames[usize::from(frame)].cels.insert(layer, cel);
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn baked_plain_smart_cels(&self) -> BakedSmartCels {
+        let mut result = BTreeMap::new();
+        for layer in &self.layers {
+            let Some(object) = layer
+                .smart_object_data()
+                .filter(|object| object.plain_timeline())
+            else {
+                continue;
+            };
+            let mut cached = BTreeMap::new();
+            let id = layer.id();
+            for (index, frame) in self.frames.iter().enumerate() {
+                let host = index as u16;
+                if let (Some(cel), Some(mapped)) = (
+                    frame.cel(id),
+                    object
+                        .mapping
+                        .source_frame(i32::from(host), object.baked_source_frames),
+                ) && let std::collections::btree_map::Entry::Vacant(slot) = cached.entry(mapped)
+                    && let Some(image) = self.image(host, id)
+                {
+                    let mut cached_cel = cel.clone();
+                    cached_cel.data = CelData::Pixels(image.clone());
+                    slot.insert(cached_cel);
+                }
+            }
+            result.insert(id, cached);
+        }
+        result
+    }
+
+    pub(crate) fn remap_smart_cels(&mut self, origins: &[Option<u16>], mut baked: BakedSmartCels) {
+        for layer in &mut self.layers {
+            let id = layer.id();
+            let Some(object) = layer.smart_object_data_mut() else {
+                continue;
+            };
+            let populated = self.frames.iter().any(|frame| frame.cel(id).is_some());
+            object.remap_frames(origins, populated);
+            let Some(cached) = baked.remove(&id) else {
+                continue;
+            };
+            let mut anchors = BTreeMap::new();
+            for (index, frame) in self.frames.iter_mut().enumerate() {
+                let host = index as u16;
+                let existing = frame.cel(id);
+                if existing.is_none() && !object.pending_frames.contains(&host) {
+                    continue;
+                }
+                let Some(mapped) = object
+                    .mapping
+                    .source_frame(i32::from(host), object.baked_source_frames)
+                else {
+                    continue;
+                };
+                let Some(mut cel) = cached.get(&mapped).cloned() else {
+                    continue;
+                };
+                if let Some(old) = existing {
+                    cel.z = old.z;
+                    cel.opacity = old.opacity;
+                    cel.user_data.clone_from(&old.user_data);
+                }
+                match anchors.entry(mapped) {
+                    std::collections::btree_map::Entry::Occupied(anchor) => {
+                        cel.data = CelData::Link(*anchor.get());
+                    }
+                    std::collections::btree_map::Entry::Vacant(anchor) => {
+                        anchor.insert(host);
+                    }
+                }
+                frame.cels.insert(id, cel);
+                object.pending_frames.remove(&host);
+            }
+        }
+    }
+}
+
 /// How arbitrary angles are drawn.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Quality {
@@ -300,7 +597,7 @@ enum Plan {
     /// `corners` relative to it.
     Arbitrary {
         bounds: Rect,
-        corners: [(i32, i32); 4],
+        corners: [(f64, f64); 4],
     },
 }
 
@@ -394,8 +691,7 @@ fn analyze(width: u16, height: u16, transform: &Transform) -> Result<Option<Anal
                 w: dimension(right - left)?,
                 h: dimension(bottom - top)?,
             };
-            let corners =
-                corners.map(|(x, y)| ((x - left).round() as i32, (y - top).round() as i32));
+            let corners = corners.map(|(x, y)| (x - left, y - top));
             Plan::Arbitrary { bounds, corners }
         }
     };
@@ -440,7 +736,9 @@ pub fn render_transformed(
         transform,
         quality,
         mask_color,
-        |dst, src, corners| rotsprite_image(dst, src, None, corners, mask_color, mask_color),
+        |dst, src, corners| {
+            rotsprite_image_subpixel(dst, src, None, corners, mask_color, mask_color)
+        },
     )
 }
 
@@ -451,7 +749,7 @@ fn render_with(
     transform: &Transform,
     quality: Quality,
     mask_color: u32,
-    rotsprite: impl FnOnce(&mut Image, &Image, [(i32, i32); 4]) -> Result<()>,
+    rotsprite: impl FnOnce(&mut Image, &Image, [(f64, f64); 4]) -> Result<()>,
 ) -> Result<Option<Rendered>> {
     let Some(analysis) = analyze(source.width(), source.height(), transform)? else {
         return Ok(None);
@@ -483,6 +781,7 @@ fn render_with(
             let mut image = blank()?;
             if quality == Quality::Fast || rotsprite(&mut image, &flipped, corners).is_err() {
                 image = blank()?;
+                let corners = corners.map(|(x, y)| (x.round() as i32, y.round() as i32));
                 parallelogram(&mut image, &flipped, None, corners, mask_color);
             }
             image
@@ -527,6 +826,43 @@ mod tests {
             }
         }
         image
+    }
+
+    #[test]
+    fn quality_render_preserves_fractional_corners() {
+        let transform = Transform {
+            frame: FrameTransform {
+                position: (3.25, 2.75),
+                angle: 30.0,
+                ..FrameTransform::default()
+            },
+            ..Transform::default()
+        };
+        let source = square();
+        let plan = analyze(source.width(), source.height(), &transform)
+            .unwrap()
+            .unwrap()
+            .plan;
+        let Plan::Arbitrary { bounds, corners } = plan else {
+            panic!("expected arbitrary rotation");
+        };
+        assert!(
+            corners
+                .iter()
+                .any(|&(x, y)| x.fract() != 0.0 || y.fract() != 0.0)
+        );
+
+        let mut expected = Image::blank(bounds.w, bounds.h, source.depth(), 0).unwrap();
+        rotsprite_image_subpixel(&mut expected, &source, None, corners, 0, 0).unwrap();
+        let rendered = render_transformed(&source, &transform, Quality::RotSprite, 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(rendered.image, expected);
+
+        let mut rounded = Image::blank(bounds.w, bounds.h, source.depth(), 0).unwrap();
+        let rounded_corners = corners.map(|(x, y)| (x.round(), y.round()));
+        rotsprite_image_subpixel(&mut rounded, &source, None, rounded_corners, 0, 0).unwrap();
+        assert_ne!(rendered.image, rounded);
     }
 
     #[test]
