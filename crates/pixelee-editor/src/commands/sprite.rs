@@ -16,7 +16,8 @@ use pixelee_core::resize::{
 use pixelee_core::rotate::{Bitmap, Flip, Turn, flip_bitmap, flip_image, turn_bitmap, turn_image};
 use pixelee_core::smart_object::CanvasChange;
 use pixelee_core::{
-    Cel, CelData, Depth, Image, Layer, LayerFlag, LayerId, Mask, Rect, Rgba, Selection, Sprite,
+    Cel, CelData, Depth, Image, Layer, LayerFlag, LayerId, Mask, PixelRatio, Rect, Rgba, Selection,
+    Sprite, SpriteGrid,
 };
 
 use crate::{Document, Edit, Region, Session};
@@ -58,6 +59,13 @@ pub enum SpriteCommand {
     /// Sets the transparent index of an indexed sprite. Other sprites have
     /// none, so nothing changes.
     TransparentColor(u8),
+    /// Updates sprite properties (pixel aspect ratio, grid bounds, and
+    /// optional transparent index for indexed sprites) as one undo step.
+    Properties {
+        pixel_ratio: PixelRatio,
+        grid: SpriteGrid,
+        transparent: Option<u8>,
+    },
 }
 
 impl Session {
@@ -141,6 +149,20 @@ fn run(sprite: &mut Sprite, command: &SpriteCommand) -> Result<()> {
         },
         SpriteCommand::TransparentColor(index) => {
             if sprite.depth == Depth::Indexed {
+                sprite.transparent = index;
+            }
+            Ok(())
+        }
+        SpriteCommand::Properties {
+            pixel_ratio,
+            grid,
+            transparent,
+        } => {
+            sprite.set_pixel_ratio(pixel_ratio);
+            sprite.set_grid(grid);
+            if sprite.depth == Depth::Indexed
+                && let Some(index) = transparent
+            {
                 sprite.transparent = index;
             }
             Ok(())

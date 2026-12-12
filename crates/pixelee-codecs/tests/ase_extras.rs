@@ -2,7 +2,8 @@
 
 use pixelee_codecs::{AseOptions, Error, ExportOptions, Project, ase};
 use pixelee_core::{
-    Cel, CelData, CelExtra, Depth, Image, Layer, Sprite, Tag, TagDirection, UnknownChunk, UserData,
+    Cel, CelData, CelExtra, Depth, Image, Layer, PixelRatio, Sprite, SpriteGrid, Tag, TagDirection,
+    UnknownChunk, UserData,
 };
 
 fn build_ase(width: u16, height: u16, depth: u16, frames: &[Vec<Vec<u8>>]) -> Vec<u8> {
@@ -964,4 +965,92 @@ fn p02_edge_cases_cel_extra_lifecycle_and_decode_guards() {
     );
     assert_eq!(link_sprite.cel_extra(0, ll), None);
     assert_eq!(link_sprite.cel_extra(1, ll), None);
+}
+
+#[test]
+fn pixel_ratio_round_trips() {
+    assert!(PixelRatio::new(0, 1).is_err());
+    assert!(PixelRatio::new(1, 0).is_err());
+    assert!(PixelRatio::new(0, 0).is_err());
+
+    for (w, h) in [(1, 1), (2, 1), (1, 2)] {
+        let mut sprite = Sprite::blank(2, 2, Depth::Rgba).unwrap();
+        let ratio = PixelRatio::new(w, h).unwrap();
+        sprite.set_pixel_ratio(ratio);
+        let bytes = Project::new(sprite.clone())
+            .to_bytes("ase")
+            .unwrap()
+            .primary;
+        assert_eq!(&bytes[34..36], &[w, h]);
+        let reopened = Project::from_bytes("ase", bytes).unwrap();
+        assert_eq!(reopened.sprite.pixel_ratio(), ratio);
+        assert_eq!(reopened.sprite, sprite);
+    }
+
+    // Any zero byte in the ASE header pixel ratio decodes as 1:1.
+    for raw_ratio in [[0_u8, 0], [0, 2], [2, 0]] {
+        let mut raw = build_ase(
+            2,
+            2,
+            32,
+            &[vec![
+                layer_chunk("Layer 1"),
+                raw_cel_chunk(0, 0, 0, 1, 1, &[1, 2, 3, 255]),
+            ]],
+        );
+        raw[34..36].copy_from_slice(&raw_ratio);
+        let project = Project::from_bytes("ase", raw.clone()).unwrap();
+        assert_eq!(project.sprite.pixel_ratio(), PixelRatio::SQUARE);
+        assert_eq!(project.to_bytes("ase").unwrap().primary, raw);
+    }
+}
+
+#[test]
+fn grid_round_trips_and_defaults() {
+    let blank = Sprite::blank(4, 4, Depth::Rgba).unwrap();
+    assert_eq!(blank.grid(), SpriteGrid::new(0, 0, 16, 16));
+    assert!(!blank.grid().is_empty());
+
+    let empty = Sprite::empty(4, 4, Depth::Rgba).unwrap();
+    assert_eq!(empty.grid(), SpriteGrid::new(0, 0, 16, 16));
+
+    // Negative and positive origins and arbitrary sizes round-trip through ASE.
+    let custom = SpriteGrid::new(-4, 7, 32, 24);
+    let mut sprite = Sprite::blank(4, 4, Depth::Rgba).unwrap();
+    sprite.set_grid(custom);
+    let bytes = Project::new(sprite.clone())
+        .to_bytes("ase")
+        .unwrap()
+        .primary;
+    let reopened = Project::from_bytes("ase", bytes).unwrap();
+    assert_eq!(reopened.sprite.grid(), custom);
+    assert!(!reopened.sprite.grid().is_empty());
+
+    // Size 0 means no grid and round-trips cleanly.
+    for none_grid in [
+        SpriteGrid::NONE,
+        SpriteGrid::new(3, -5, 0, 8),
+        SpriteGrid::new(-2, 4, 8, 0),
+    ] {
+        assert!(none_grid.is_empty());
+        let mut s = Sprite::blank(4, 4, Depth::Rgba).unwrap();
+        s.set_grid(none_grid);
+        let bytes = Project::new(s.clone()).to_bytes("ase").unwrap().primary;
+        let decoded = Project::from_bytes("ase", bytes).unwrap();
+        assert_eq!(decoded.sprite.grid(), none_grid);
+        assert!(decoded.sprite.grid().is_empty());
+    }
+
+    // Out-of-i16 grid origin fails cleanly on ASE encode rather than truncating.
+    for bad_grid in [
+        SpriteGrid::new(i32::from(i16::MAX) + 1, 0, 16, 16),
+        SpriteGrid::new(0, i32::from(i16::MIN) - 1, 16, 16),
+    ] {
+        let mut s = Sprite::blank(4, 4, Depth::Rgba).unwrap();
+        s.set_grid(bad_grid);
+        assert!(matches!(
+            Project::new(s).to_bytes("ase"),
+            Err(Error::Invalid(_))
+        ));
+    }
 }

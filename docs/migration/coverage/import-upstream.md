@@ -53,9 +53,9 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Pixel ratio | 1:1, 2:1 and 1:2 round-trip in the header; a zero in either byte reads as 1:1. | `pixel_ratio_round_trips` | P05 | Ignored (awaiting P05) |
-| Grid | Grid origin and size round-trip; size 0 means no grid; a new sprite defaults to 16×16. | `grid_round_trips_and_defaults` | P05 | Ignored (awaiting P05) |
-| Sprite properties | Changing the pixel ratio and grid is one undoable edit. | `sprite_properties_edit_is_undoable` | P05 | Ignored (awaiting P05) |
+| Pixel ratio | 1:1, 2:1 and 1:2 round-trip in the header; a zero in either byte reads as 1:1. | `pixel_ratio_round_trips` | P05 | Covered (`crates/pixelee-codecs/tests/ase_extras.rs`) |
+| Grid | Grid origin and size round-trip; size 0 means no grid; a new sprite defaults to 16×16. | `grid_round_trips_and_defaults` | P05 | Covered (`crates/pixelee-codecs/tests/ase_extras.rs`) |
+| Sprite properties | Changing the pixel ratio and grid is one undoable edit. | `sprite_properties_edit_is_undoable` | P05 | Covered (`crates/pixelee-editor/tests/sprite.rs`, `crates/pixelee-ui/src/dialogs/mod.rs`) |
 | Display | A 2:1 sprite is drawn twice as wide on screen. | `view_draws_non_square_pixels` | P06 | Ignored (awaiting P06) |
 | Export | Export with "Apply pixel ratio" scales the output; without it the output keeps sprite pixels. | `export_applies_pixel_ratio_when_asked` | P06 | Ignored (awaiting P06) |
 | Ratio list and snapping | The full list of ratios and whether tools snap in screen or sprite pixels. | `pixel_ratio_options_and_snapping` | P06 | Observe first (6) |

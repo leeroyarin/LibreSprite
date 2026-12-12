@@ -1947,7 +1947,10 @@ impl Editor {
                     self.bindings.clone(),
                 ));
             }
-            Command::CanvasSize | Command::SpriteSize | Command::ColorMode => {
+            Command::CanvasSize
+            | Command::SpriteSize
+            | Command::ColorMode
+            | Command::SpriteProperties => {
                 self.finish_gesture();
                 self.playback = None;
                 self.preview_playback = None;

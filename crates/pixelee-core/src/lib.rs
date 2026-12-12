@@ -51,14 +51,110 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PixelRatio {
+    width: u8,
+    height: u8,
+}
+
+impl PixelRatio {
+    pub const SQUARE: Self = Self {
+        width: 1,
+        height: 1,
+    };
+
+    pub const fn new(width: u8, height: u8) -> Result<Self> {
+        if width == 0 || height == 0 {
+            return Err(Error::Invalid("pixel ratio must be positive"));
+        }
+        Ok(Self { width, height })
+    }
+
+    pub const fn width(self) -> u8 {
+        self.width
+    }
+
+    pub const fn height(self) -> u8 {
+        self.height
+    }
+
+    pub const fn as_array(self) -> [u8; 2] {
+        [self.width, self.height]
+    }
+}
+
+impl Default for PixelRatio {
+    fn default() -> Self {
+        Self::SQUARE
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpriteGrid {
+    x: i32,
+    y: i32,
+    width: u16,
+    height: u16,
+}
+
+impl SpriteGrid {
+    pub const DEFAULT_SIZE: u16 = 16;
+    pub const NONE: Self = Self {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+    };
+
+    pub const fn new(x: i32, y: i32, width: u16, height: u16) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub const fn x(self) -> i32 {
+        self.x
+    }
+
+    pub const fn y(self) -> i32 {
+        self.y
+    }
+
+    pub const fn width(self) -> u16 {
+        self.width
+    }
+
+    pub const fn height(self) -> u16 {
+        self.height
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+}
+
+impl Default for SpriteGrid {
+    fn default() -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            width: Self::DEFAULT_SIZE,
+            height: Self::DEFAULT_SIZE,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sprite {
     pub width: u16,
     pub height: u16,
     pub depth: Depth,
     pub transparent: u8,
-    pub pixel_ratio: [u8; 2],
-    pub grid: [u16; 4],
+    pixel_ratio: PixelRatio,
+    grid: SpriteGrid,
     pub layer_opacity_valid: bool,
     pub user_data: UserData,
     layers: Vec<Layer>,
@@ -86,8 +182,8 @@ impl Sprite {
             height,
             depth,
             transparent: 0,
-            pixel_ratio: [1, 1],
-            grid: [0; 4],
+            pixel_ratio: PixelRatio::SQUARE,
+            grid: SpriteGrid::default(),
             layer_opacity_valid: true,
             user_data: UserData::default(),
             layers: Vec::new(),
@@ -115,6 +211,22 @@ impl Sprite {
 
     pub fn set_color_profile(&mut self, profile: Option<ColorProfile>) {
         self.color_profile = profile;
+    }
+
+    pub fn pixel_ratio(&self) -> PixelRatio {
+        self.pixel_ratio
+    }
+
+    pub fn set_pixel_ratio(&mut self, ratio: PixelRatio) {
+        self.pixel_ratio = ratio;
+    }
+
+    pub fn grid(&self) -> SpriteGrid {
+        self.grid
+    }
+
+    pub fn set_grid(&mut self, grid: SpriteGrid) {
+        self.grid = grid;
     }
 
     pub fn from_image(image: Image) -> Result<Self> {

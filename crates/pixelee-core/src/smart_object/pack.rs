@@ -42,8 +42,8 @@ impl Sprite {
         }
         let mut source = Sprite::empty(self.width, self.height, self.depth)?;
         source.transparent = self.transparent;
-        source.pixel_ratio = self.pixel_ratio;
-        source.grid = self.grid;
+        source.set_pixel_ratio(self.pixel_ratio());
+        source.set_grid(self.grid());
         source.layer_opacity_valid = self.layer_opacity_valid;
         source.user_data = self.user_data.clone();
         source.palettes = self.palettes.clone();

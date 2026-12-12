@@ -3,8 +3,8 @@
 use pixelee_codecs::Project;
 use pixelee_core::smart_object::{FrameTransform, TimelineMapping};
 use pixelee_core::{
-    BlendMode, Cel, CelData, Depth, Image, Layer, LayerFlag, LayerId, PaletteEntry, SmartObject,
-    Sprite, Tag, TagDirection, UserData,
+    BlendMode, Cel, CelData, Depth, Image, Layer, LayerFlag, LayerId, PaletteEntry, PixelRatio,
+    SmartObject, Sprite, SpriteGrid, Tag, TagDirection, UserData,
 };
 use pixelee_editor::Document;
 use pixelee_editor::commands::frame::{CelAddress, FrameCommand};
@@ -141,8 +141,8 @@ fn scene() -> Sprite {
         sprite.append_frame(duration).unwrap();
     }
     sprite.user_data = note("sprite note");
-    sprite.pixel_ratio = [2, 1];
-    sprite.grid = [1, 1, 4, 4];
+    sprite.set_pixel_ratio(PixelRatio::new(2, 1).unwrap());
+    sprite.set_grid(SpriteGrid::new(1, 1, 4, 4));
     sprite.palettes.insert(
         0,
         vec![PaletteEntry {
@@ -304,7 +304,10 @@ fn smart_object_convert_copies_source_document_and_layer_data() {
         (source.width, source.height, source.depth),
         (6, 4, Depth::Rgba)
     );
-    assert_eq!((source.pixel_ratio, source.grid), ([2, 1], [1, 1, 4, 4]));
+    assert_eq!(
+        (source.pixel_ratio(), source.grid()),
+        (PixelRatio::new(2, 1).unwrap(), SpriteGrid::new(1, 1, 4, 4))
+    );
     assert_eq!(source.palette(0), sprite.palette(0));
     assert_eq!(source.user_data, sprite.user_data);
     let durations: Vec<_> = source

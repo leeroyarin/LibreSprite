@@ -13,8 +13,8 @@ use pixelee_codecs::Project;
 use pixelee_core::resize::ResizeMethod;
 use pixelee_core::rotate::{Flip, Turn};
 use pixelee_core::{
-    Cel, CelData, Depth, Image, LayerFlag, LayerId, Mask, PaletteEntry, Rect, Rgba, Selection,
-    Sprite, Tag, TagDirection,
+    Cel, CelData, Depth, Image, LayerFlag, LayerId, Mask, PaletteEntry, PixelRatio, Rect, Rgba,
+    Selection, Sprite, SpriteGrid, Tag, TagDirection,
 };
 use pixelee_editor::commands::sprite::{
     SpriteCommand, duplicate_sprite, new_sprite_from_selection,
@@ -581,4 +581,56 @@ fn document_sprite_commands_close_the_open_gesture_first() {
 
     let copy = document.duplicate_sprite(false).unwrap();
     assert_eq!(copy, *document.sprite());
+}
+
+#[test]
+fn sprite_properties_edit_is_undoable() {
+    let sprite = Sprite::blank(4, 4, Depth::Indexed).unwrap();
+    assert_eq!(sprite.pixel_ratio(), PixelRatio::SQUARE);
+    assert_eq!(sprite.grid(), SpriteGrid::new(0, 0, 16, 16));
+    let mut session = Session::new(Project::new(sprite));
+
+    let next_ratio = PixelRatio::new(2, 1).unwrap();
+    let next_grid = SpriteGrid::new(-3, 5, 24, 12);
+    run_once(
+        &mut session,
+        SpriteCommand::Properties {
+            pixel_ratio: next_ratio,
+            grid: next_grid,
+            transparent: Some(7),
+        },
+    );
+    assert_eq!(session.sprite().pixel_ratio(), next_ratio);
+    assert_eq!(session.sprite().grid(), next_grid);
+    assert_eq!(session.sprite().transparent, 7);
+
+    // Repeating identical properties produces no undo step.
+    assert!(
+        session
+            .edit_sprite(SpriteCommand::Properties {
+                pixel_ratio: next_ratio,
+                grid: next_grid,
+                transparent: Some(7),
+            })
+            .unwrap()
+            .is_none()
+    );
+
+    // Non-indexed sprites ignore transparent index while updating pixel ratio and grid.
+    let rgba = Sprite::blank(4, 4, Depth::Rgba).unwrap();
+    let mut rgba_session = Session::new(Project::new(rgba));
+    run_once(
+        &mut rgba_session,
+        SpriteCommand::Properties {
+            pixel_ratio: PixelRatio::new(1, 2).unwrap(),
+            grid: SpriteGrid::NONE,
+            transparent: Some(4),
+        },
+    );
+    assert_eq!(
+        rgba_session.sprite().pixel_ratio(),
+        PixelRatio::new(1, 2).unwrap()
+    );
+    assert_eq!(rgba_session.sprite().grid(), SpriteGrid::NONE);
+    assert_eq!(rgba_session.sprite().transparent, 0);
 }

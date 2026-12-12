@@ -53,8 +53,8 @@ pub fn import_grid(session: &mut Session, grid: GridImport) -> Result<Option<Edi
         0
     };
     animation.transparent = sprite.transparent;
-    animation.pixel_ratio = sprite.pixel_ratio;
-    animation.grid = sprite.grid;
+    animation.set_pixel_ratio(sprite.pixel_ratio());
+    animation.set_grid(sprite.grid());
     animation.user_data = sprite.user_data.clone();
     let palette = sprite.palette(grid.frame);
     if !palette.is_empty() {

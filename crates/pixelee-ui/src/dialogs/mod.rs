@@ -143,7 +143,7 @@ mod tests {
     }
 }
 
-use pixelee_core::{Rgba, quantize::Dithering, resize::ResizeMethod};
+use pixelee_core::{PixelRatio, Rgba, SpriteGrid, quantize::Dithering, resize::ResizeMethod};
 use pixelee_editor::{Document, Edit, commands::sprite::SpriteCommand};
 
 pub(crate) enum SpriteDraft {
@@ -156,6 +156,15 @@ pub(crate) enum SpriteDraft {
         method: ResizeMethod,
     },
     ColorMode(Depth),
+    Properties {
+        pixel_ratio: [u8; 2],
+        grid_x: i32,
+        grid_y: i32,
+        grid_width: u16,
+        grid_height: u16,
+        indexed: bool,
+        transparent: u8,
+    },
 }
 
 pub(crate) enum SpriteEdit {
@@ -185,6 +194,18 @@ impl SpriteDraft {
                 method: ResizeMethod::default(),
             },
             Command::ColorMode => Self::ColorMode(sprite.depth),
+            Command::SpriteProperties => {
+                let grid = sprite.grid();
+                Self::Properties {
+                    pixel_ratio: sprite.pixel_ratio().as_array(),
+                    grid_x: grid.x(),
+                    grid_y: grid.y(),
+                    grid_width: grid.width(),
+                    grid_height: grid.height(),
+                    indexed: sprite.depth == Depth::Indexed,
+                    transparent: sprite.transparent,
+                }
+            }
             _ => unreachable!("only sprite dialog commands open a draft"),
         }
     }
@@ -210,6 +231,20 @@ impl SpriteDraft {
                 method,
             }),
             Self::ColorMode(depth) => SpriteEdit::ColorMode(depth),
+            Self::Properties {
+                pixel_ratio,
+                grid_x,
+                grid_y,
+                grid_width,
+                grid_height,
+                indexed,
+                transparent,
+            } => SpriteEdit::Geometry(SpriteCommand::Properties {
+                pixel_ratio: PixelRatio::new(pixel_ratio[0].max(1), pixel_ratio[1].max(1))
+                    .unwrap_or(PixelRatio::SQUARE),
+                grid: SpriteGrid::new(grid_x, grid_y, grid_width, grid_height),
+                transparent: indexed.then_some(transparent),
+            }),
         }
     }
 }
@@ -274,6 +309,54 @@ pub(crate) fn sprite_edit(
                     ui.selectable_value(depth, Depth::Indexed, "Indexed");
                 });
             }
+            SpriteDraft::Properties {
+                pixel_ratio,
+                grid_x,
+                grid_y,
+                grid_width,
+                grid_height,
+                indexed,
+                transparent,
+            } => {
+                ui.heading("Sprite Properties");
+                ui.horizontal(|ui| {
+                    ui.label("Pixel ratio:");
+                    ui.selectable_value(pixel_ratio, [1, 1], "1:1");
+                    ui.selectable_value(pixel_ratio, [2, 1], "2:1");
+                    ui.selectable_value(pixel_ratio, [1, 2], "1:2");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Width:");
+                    ui.add(egui::DragValue::new(&mut pixel_ratio[0]).range(1..=u8::MAX));
+                    ui.label("Height:");
+                    ui.add(egui::DragValue::new(&mut pixel_ratio[1]).range(1..=u8::MAX));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Grid X:");
+                    ui.add(
+                        egui::DragValue::new(grid_x)
+                            .range(i32::from(i16::MIN)..=i32::from(i16::MAX)),
+                    );
+                    ui.label("Y:");
+                    ui.add(
+                        egui::DragValue::new(grid_y)
+                            .range(i32::from(i16::MIN)..=i32::from(i16::MAX)),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Grid width:");
+                    ui.add(egui::DragValue::new(grid_width).range(0..=u16::MAX));
+                    ui.label("height:");
+                    ui.add(egui::DragValue::new(grid_height).range(0..=u16::MAX));
+                });
+                if *indexed {
+                    ui.horizontal(|ui| {
+                        ui.label("Transparent index:");
+                        ui.add(egui::DragValue::new(transparent).range(0..=u8::MAX));
+                    });
+                }
+                valid = pixel_ratio[0] > 0 && pixel_ratio[1] > 0;
+            }
         }
         ui.horizontal(|ui| {
             let apply = ui
@@ -325,6 +408,21 @@ fn sprite_dialog_edits_apply_once_and_undo_independently() {
         .unwrap()
         .unwrap();
     assert_eq!(doc.sprite().depth, Depth::Grayscale);
+    let props = SpriteDraft::Properties {
+        pixel_ratio: [2, 1],
+        grid_x: -2,
+        grid_y: 4,
+        grid_width: 0,
+        grid_height: 0,
+        indexed: false,
+        transparent: 0,
+    };
+    props.edit([0; 4]).apply(&mut doc).unwrap().unwrap();
+    assert_eq!(doc.sprite().pixel_ratio(), PixelRatio::new(2, 1).unwrap());
+    assert_eq!(doc.sprite().grid(), SpriteGrid::new(-2, 4, 0, 0));
+    doc.undo().unwrap();
+    assert_eq!(doc.sprite().pixel_ratio(), PixelRatio::SQUARE);
+    assert_eq!(doc.sprite().grid(), SpriteGrid::default());
     doc.undo().unwrap();
     assert_eq!(doc.sprite().depth, Depth::Rgba);
     doc.undo().unwrap();

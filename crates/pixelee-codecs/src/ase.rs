@@ -6,9 +6,9 @@ use crate::{Error, Project, Result};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use pixelee_core::{
     BlendMode, Cel, CelData, CelExtra, ColorProfile, ColorProfileKind, Depth, Image, Layer,
-    LayerFlags, LayerId, MAX_PROPERTY_DEPTH, PaletteEntry, PropertyMap, PropertyMaps,
-    PropertyPoint, PropertyRect, PropertySize, PropertyType, PropertyValue, Sprite, Tag,
-    TagDirection, UnknownChunk, UserData,
+    LayerFlags, LayerId, MAX_PROPERTY_DEPTH, PaletteEntry, PixelRatio, PropertyMap, PropertyMaps,
+    PropertyPoint, PropertyRect, PropertySize, PropertyType, PropertyValue, Sprite, SpriteGrid,
+    Tag, TagDirection, UnknownChunk, UserData,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Seek, SeekFrom, Write};
@@ -165,15 +165,25 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
         0 => 256,
         count => usize::from(count),
     };
-    let pixel_ratio = source.array()?;
-    let grid = [source.u16()?, source.u16()?, source.u16()?, source.u16()?];
+    let pixel_ratio = source.array::<2>()?;
+    let grid = SpriteGrid::new(
+        i32::from(source.i16()?),
+        i32::from(source.i16()?),
+        source.u16()?,
+        source.u16()?,
+    );
     source.skip(84)?;
 
     let mut sprite = Sprite::empty(width, height, depth)?;
     let mut tags = Vec::new();
     sprite.transparent = transparent;
-    sprite.pixel_ratio = pixel_ratio.map(|ratio| ratio.max(1));
-    sprite.grid = grid;
+    let pixel_ratio = if pixel_ratio[0] == 0 || pixel_ratio[1] == 0 {
+        PixelRatio::SQUARE
+    } else {
+        PixelRatio::new(pixel_ratio[0], pixel_ratio[1])?
+    };
+    sprite.set_pixel_ratio(pixel_ratio);
+    sprite.set_grid(grid);
     sprite.layer_opacity_valid = flags & 1 != 0;
 
     let default_palette = || vec![empty_entry(); palette_size];
@@ -818,10 +828,16 @@ pub fn encode_with_options(
         &mut header,
         u16::try_from(sprite.palette(0).len()).unwrap_or(0),
     );
-    header.extend_from_slice(&sprite.pixel_ratio);
-    for value in sprite.grid {
-        push16(&mut header, value);
-    }
+    header.extend_from_slice(&sprite.pixel_ratio().as_array());
+    let grid = sprite.grid();
+    let grid_x =
+        i16::try_from(grid.x()).map_err(|_| Error::Invalid("grid X outside ASE i16 range"))?;
+    let grid_y =
+        i16::try_from(grid.y()).map_err(|_| Error::Invalid("grid Y outside ASE i16 range"))?;
+    push16(&mut header, grid_x as u16);
+    push16(&mut header, grid_y as u16);
+    push16(&mut header, grid.width());
+    push16(&mut header, grid.height());
     header.resize(128, 0);
     writer.write_all(&header)?;
 
