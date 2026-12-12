@@ -247,6 +247,7 @@ impl MovingPixels {
                 if !info.editable() {
                     return Err(Error::Invalid("The layer is locked"));
                 }
+                crate::smart_object::refuse_pixels(sprite, layer)?;
                 vec![(frame, layer)]
             }
         };
@@ -821,6 +822,7 @@ pub(crate) fn cel_movement_error(
 }
 
 fn editable_layer(sprite: &Sprite, layer: LayerId) -> Result<&Layer> {
+    crate::smart_object::refuse_pixels(sprite, layer)?;
     match sprite.layer(layer) {
         Some(info) if !info.is_group() && info.editable() => Ok(info),
         _ => Err(Error::Invalid("choose an editable image layer")),

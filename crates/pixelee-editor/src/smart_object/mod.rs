@@ -13,9 +13,26 @@ pub use refresh::{
     HostRef, RefreshRequest, Refreshed, Sources, refresh_available, refresh_targets,
 };
 
-use pixelee_core::SmartObject;
-use pixelee_core::smart_object::SourceStamp;
+use pixelee_core::smart_object::{SourceStamp, lockout_status};
+use pixelee_core::{LayerId, SmartObject, Sprite};
 use std::path::{Component, Path, PathBuf};
+
+/// The status tip for a tool that would change `layer`'s pixels, when it
+/// is a Smart Object; frontends show it instead of drawing.
+pub fn lockout_tip(sprite: &Sprite, layer: LayerId) -> Option<String> {
+    sprite
+        .layer(layer)
+        .filter(|info| info.is_smart_object())
+        .map(|info| lockout_status(info.name()))
+}
+
+/// Refuses a direct pixel edit of a Smart Object layer with its status tip.
+pub(crate) fn refuse_pixels(sprite: &Sprite, layer: LayerId) -> pixelee_codecs::Result<()> {
+    match lockout_tip(sprite, layer) {
+        Some(tip) => Err(pixelee_codecs::Error::Unsupported(tip)),
+        None => Ok(()),
+    }
+}
 
 /// How a Smart Object's linked file looks on disk.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

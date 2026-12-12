@@ -53,6 +53,12 @@ impl Session {
         if sprite.layer(layer).is_none() {
             return Err(Error::Invalid("missing layer"));
         }
+        if !matches!(
+            target.cels,
+            CelTarget::AllLayers | CelTarget::AllFramesAllLayers
+        ) {
+            crate::smart_object::refuse_pixels(sprite, layer)?;
+        }
         let area = canvas(sprite);
         let changes: Vec<_> = target_cels(sprite, frame, layer, target.cels)
             .into_iter()
@@ -202,7 +208,7 @@ fn target_cels(
                 groups.last().is_none_or(|(_, open)| *open) && info.visible() && info.editable();
             if info.is_group() {
                 groups.push((info.level(), open));
-            } else if open {
+            } else if open && !info.is_smart_object() {
                 layers.push(info.id());
             }
         }

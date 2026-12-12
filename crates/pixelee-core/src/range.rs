@@ -41,7 +41,8 @@ pub enum CelTarget {
     /// layers move too.
     Move,
     /// Pixel edits such as paint, fill, stroke, shift, flip, rotate and selection transforms:
-    /// visible, editable layers other than reference layers. The background is included.
+    /// visible, editable layers other than reference and Smart Object layers. The background is
+    /// included.
     Pixels,
 }
 
@@ -61,7 +62,7 @@ impl CelTarget {
             && !layer.is_group()
             && match self {
                 Self::Move => !layer.background() && !flags.contains(LayerFlag::LockMovement),
-                Self::Pixels => !flags.contains(LayerFlag::Reference),
+                Self::Pixels => !flags.contains(LayerFlag::Reference) && !layer.is_smart_object(),
             }
     }
 }

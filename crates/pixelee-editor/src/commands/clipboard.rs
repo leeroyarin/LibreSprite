@@ -276,7 +276,7 @@ impl Session {
         let sprite = self.sprite();
         if sprite
             .layer(layer)
-            .is_none_or(|info| !info.visible() || !info.editable())
+            .is_none_or(|info| !info.visible() || !info.editable() || info.is_smart_object())
         {
             return Ok(None);
         }
@@ -317,7 +317,9 @@ impl Session {
         if target == PasteTarget::InPlace
             && layer
                 .and_then(|layer| sprite.layer(layer))
-                .is_none_or(|info| info.is_group() || !info.visible() || !info.editable())
+                .is_none_or(|info| {
+                    info.is_group() || !info.visible() || !info.editable() || info.is_smart_object()
+                })
         {
             return Err(Error::Invalid("choose a shown, editable image layer"));
         }

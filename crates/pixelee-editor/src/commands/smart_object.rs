@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pixelee_codecs::{Error, Project, Result};
-use pixelee_core::smart_object::SourceStamp;
+use pixelee_core::smart_object::{SourceStamp, protected_layer as protected};
 use pixelee_core::{Layer, LayerFlag, LayerId, SmartObject, Sprite};
 
 use crate::smart_object::{Sources, normalize, resolve_source_path};
@@ -154,6 +154,34 @@ pub fn separate_folder(
         .map(Path::to_path_buf)
         .or_else(|| dialog_folder(host_path))
         .unwrap_or_else(|| temp.to_path_buf())
+}
+
+/// Whether Flatten is disabled: the sprite has a Smart Object, whose
+/// pixels only Convert to Group may turn into plain layers.
+pub fn flatten_blocked(sprite: &Sprite) -> bool {
+    sprite.layers().iter().any(Layer::is_smart_object)
+}
+
+/// Whether Merge Down is disabled for `layer`: it or the layer below is a
+/// Smart Object or reference layer.
+pub fn merge_down_blocked(sprite: &Sprite, layer: LayerId) -> bool {
+    let layers = sprite.layers();
+    let Some(at) = layers.iter().position(|item| item.id() == layer) else {
+        return false;
+    };
+    let level = layers[at].level();
+    let below = layers[..at]
+        .iter()
+        .rev()
+        .take_while(|item| item.level() >= level)
+        .find(|item| item.level() == level);
+    protected(&layers[at]) || below.is_some_and(protected)
+}
+
+/// Whether the background conversions are disabled for `layer`: it is a
+/// Smart Object or reference layer.
+pub fn background_blocked(sprite: &Sprite, layer: LayerId) -> bool {
+    sprite.layer(layer).is_some_and(protected)
 }
 
 impl Session {

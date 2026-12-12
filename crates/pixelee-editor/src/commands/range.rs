@@ -183,6 +183,7 @@ impl Session {
                 || layer.is_group()
                 || !state.visible
                 || layer.flags().contains(LayerFlag::Reference)
+                || layer.is_smart_object()
             {
                 continue;
             }
@@ -241,6 +242,7 @@ impl Session {
     /// once, background layers take `background`, other layers are trimmed,
     /// and the selection is then hidden. Without a shown selection the
     /// range's cels are cleared as by [`Session::cut_range`]. One undo step.
+    /// A range of only Smart Objects keeps the selection and adds no step.
     pub fn clear_range(&mut self, range: &CelRange, background: Rgba) -> Result<RangeCut> {
         let sprite = self.sprite();
         let Some(mask) = sprite.selection().active().cloned() else {
@@ -248,6 +250,19 @@ impl Session {
         };
         let targets = range.cels_for(sprite, CelTarget::Pixels);
         let picked = range.layers_in(sprite, GroupExpansion::WithoutSelectedDescendants);
+        // Only Smart Objects picked: nothing to clear, and the selection stays.
+        if !picked.is_empty()
+            && picked.iter().all(|&id| {
+                sprite
+                    .layer(id)
+                    .is_some_and(|layer| layer.is_smart_object())
+            })
+        {
+            return Ok(RangeCut {
+                edit: None,
+                locked_layers: false,
+            });
+        }
         let frames = range.frames_in(sprite);
         let locked_layers = sprite.layer_states().iter().any(|state| {
             let id = state.layer.id();

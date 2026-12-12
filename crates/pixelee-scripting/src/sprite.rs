@@ -8,6 +8,7 @@ use boa_engine::{
     },
     property::Attribute,
 };
+use pixelee_core::smart_object::{NEW_CEL_REFUSED, PIXELS_REFUSED};
 use pixelee_core::{
     Cel, Depth, Image, Layer, LayerFlag, LayerId, Mask, PaletteEntry, Rect, Selection, Tag,
     TagDirection,
@@ -1444,6 +1445,9 @@ fn edit_image(
 ) -> JsResult<()> {
     let mut state = crate::host(context)?.borrow_mut();
     let sprite = state.sprite.as_mut().ok_or_else(crate::no_sprite)?;
+    if sprite.layer(layer).is_some_and(Layer::is_smart_object) {
+        return Err(crate::script_error(PIXELS_REFUSED).into());
+    }
     if !sprite.edit_image(frame, layer, edit)? {
         return Err(crate::script_error("cel has no editable image").into());
     }
@@ -1465,6 +1469,9 @@ fn create_cel(context: &Context, (frame, layer): Site) -> JsResult<()> {
     let sprite = state.sprite.as_mut().ok_or_else(crate::no_sprite)?;
     if sprite.layer(layer).is_none_or(Layer::is_group) {
         return Err(crate::script_error("createCel requires an image layer").into());
+    }
+    if sprite.layer(layer).is_some_and(Layer::is_smart_object) {
+        return Err(crate::script_error(NEW_CEL_REFUSED).into());
     }
     let slot = sprite
         .frame(frame)

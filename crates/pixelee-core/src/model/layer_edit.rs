@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+use crate::smart_object::{
+    BACKGROUND_REFUSED, FLATTEN_REFUSED, MERGE_REFUSED, protected_layer as protected,
+};
 use crate::{
     BlendMode, Cel, CelData, Depth, Error, Image, Layer, LayerFlag, LayerId, Rect, Result, Sprite,
     blend,
@@ -192,6 +195,9 @@ impl Sprite {
         if src_layer.is_group() || dst_layer.is_group() || src_layer.background() {
             return Err(Error::Invalid("merge down needs neighboring image layers"));
         }
+        if [src_layer, dst_layer].iter().any(|layer| protected(layer)) {
+            return Err(Error::Invalid(MERGE_REFUSED));
+        }
         let dest = dst_layer.id();
         let mut merged = Vec::with_capacity(self.frames.len());
         for frame in 0..self.frames.len() as u16 {
@@ -262,6 +268,9 @@ impl Sprite {
     }
 
     pub fn flatten_layers(&mut self) -> Result<LayerId> {
+        if self.layers.iter().any(Layer::is_smart_object) {
+            return Err(Error::Invalid(FLATTEN_REFUSED));
+        }
         let background = self
             .layers
             .first()
@@ -295,6 +304,9 @@ impl Sprite {
     pub fn convert_to_background(&mut self, layer: LayerId, fill: &[u8]) -> Result<()> {
         let at = self.layer_position(layer)?;
         let info = &self.layers[at];
+        if protected(info) {
+            return Err(Error::Invalid(BACKGROUND_REFUSED));
+        }
         if info.is_group() || !info.editable() || !info.visible() {
             return Err(Error::Invalid(
                 "background conversion needs a visible editable image layer",

@@ -138,8 +138,9 @@ impl Document {
         let Some(cel) = cel_bounds(sprite, frame, layer) else {
             return Ok(None);
         };
-        // Painting refuses locked layers, which LibreSprite would clear.
-        if info.is_group() || !info.editable() {
+        // Painting refuses locked layers, which LibreSprite would clear, and
+        // Smart Objects.
+        if info.is_group() || !info.editable() || info.is_smart_object() {
             return Ok(None);
         }
         let mut value = [0; 4];

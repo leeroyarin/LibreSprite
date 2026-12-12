@@ -204,6 +204,7 @@ impl Session {
         points: &[(u16, u16)],
         color: Rgba,
     ) -> Result<Option<Edit>> {
+        crate::smart_object::refuse_pixels(self.sprite(), layer)?;
         self.apply(|sprite| {
             let old_bounds = cel_bounds(sprite, frame, layer);
             if !sprite.paint(frame, layer, points, color)? {
@@ -224,6 +225,7 @@ impl Session {
         ink: &InkPaint,
         source: InkSource,
     ) -> Result<Option<Edit>> {
+        crate::smart_object::refuse_pixels(self.sprite(), layer)?;
         let reader = match (&self.gesture, source) {
             (Some(gesture), InkSource::Start) => &gesture.before,
             _ => &self.history.sprite,

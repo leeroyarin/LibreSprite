@@ -64,10 +64,16 @@ impl Session {
                     Region::Document
                 }
                 LayerCommand::MergeDown(layer) => {
+                    if super::smart_object::merge_down_blocked(sprite, layer) {
+                        return Ok(None);
+                    }
                     active = Some(sprite.merge_layer_down(layer)?);
                     Region::Document
                 }
                 LayerCommand::Flatten => {
+                    if super::smart_object::flatten_blocked(sprite) {
+                        return Ok(None);
+                    }
                     active = Some(sprite.flatten_layers()?);
                     Region::Document
                 }

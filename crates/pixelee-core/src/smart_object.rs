@@ -12,6 +12,31 @@ use std::collections::{BTreeMap, BTreeSet};
 mod pack;
 pub mod tag_states;
 
+/// Drawing tools on a Smart Object layer.
+pub const DRAW_REFUSED: &str = "cannot draw on a smart object layer";
+/// Script writes to a Smart Object layer's pixels.
+pub const PIXELS_REFUSED: &str = "cannot modify pixels on a smart object layer";
+/// A script creating a cel on a Smart Object layer.
+pub const NEW_CEL_REFUSED: &str = "cannot create new cel on a smart object layer";
+/// Flattening a sprite that has a Smart Object layer.
+pub const FLATTEN_REFUSED: &str =
+    "cannot flatten a sprite containing smart object layers without explicit rasterization";
+/// Merging down from or into a Smart Object or reference layer.
+pub const MERGE_REFUSED: &str = "cannot merge a smart object or reference layer";
+/// Background conversions of a Smart Object or reference layer.
+pub const BACKGROUND_REFUSED: &str = "cannot convert a smart object or reference layer";
+
+/// Whether merges and background conversions must leave `layer` alone:
+/// it is a Smart Object or reference layer.
+pub fn protected_layer(layer: &crate::Layer) -> bool {
+    layer.is_smart_object() || layer.flags().contains(crate::LayerFlag::Reference)
+}
+
+/// The status tip shown when a tool tries to change a Smart Object's pixels.
+pub fn lockout_status(layer_name: &str) -> String {
+    format!("Layer \"{layer_name}\" is a smart object and direct pixel editing is disabled")
+}
+
 /// Values this close to an integer are stored as that integer.
 pub const SNAP_EPSILON: f64 = 1e-9;
 
