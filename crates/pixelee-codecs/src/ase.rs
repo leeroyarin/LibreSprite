@@ -8,8 +8,9 @@ use pixelee_core::smart_object::{OVERRIDES_EXTENSION, PROPERTIES_EXTENSION};
 use pixelee_core::{
     BlendMode, Cel, CelData, CelExtra, ColorProfile, ColorProfileKind, Depth, Image, Layer,
     LayerFlags, LayerId, MAX_PROPERTY_DEPTH, PaletteEntry, PixelRatio, PropertyMap, PropertyMaps,
-    PropertyPoint, PropertyRect, PropertySize, PropertyType, PropertyValue, Sprite, SpriteGrid,
-    Tag, TagDirection, UnknownChunk, UserData,
+    PropertyPoint, PropertyRect, PropertySize, PropertyType, PropertyValue, Slice, SliceBounds,
+    SliceCenter, SliceKey, SlicePivot, Sprite, SpriteGrid, Tag, TagDirection, UnknownChunk,
+    UserData,
 };
 use pixelee_core::{ExternalFile, ExternalFiles, ExternalKind, LayerFlag, SmartObject};
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,6 +33,8 @@ const PALETTE: u16 = 0x2019;
 const USER_DATA: u16 = 0x2020;
 const SLICE_DEPRECATED: u16 = 0x2021;
 const SLICE: u16 = 0x2022;
+const SLICE_HAS_NINE_PATCH: u32 = 1;
+const SLICE_HAS_PIVOT: u32 = 2;
 const TILESET: u16 = 0x2023;
 const MAX_PALETTE: usize = 65_536;
 const MAX_DECODED_BYTES: usize = 256 * 1024 * 1024;
@@ -140,6 +143,7 @@ enum Anchor {
     Layer(LayerId),
     Cel(LayerId),
     Tag(usize),
+    Slice(usize),
     Opaque,
 }
 
@@ -315,6 +319,10 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                             };
                             tags[index].set_user_data(data);
                         }
+                        Anchor::Slice(index) => {
+                            sprite.set_slice_user_data(index, data)?;
+                            anchor = Anchor::Opaque;
+                        }
                         Anchor::Opaque => {
                             unhandled.insert(kind);
                         }
@@ -374,7 +382,18 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                     }
                     last_cel = None;
                 }
-                MASK_DEPRECATED | PATH_UNUSED | SLICE | TILESET => {
+                SLICE => {
+                    if let Some(slice) = read_slice(&mut chunk)? {
+                        let index = sprite.slices().len();
+                        sprite.add_slice(slice);
+                        anchor = Anchor::Slice(index);
+                    } else {
+                        unhandled.insert(kind);
+                        anchor = Anchor::Opaque;
+                    }
+                    last_cel = None;
+                }
+                MASK_DEPRECATED | PATH_UNUSED | TILESET => {
                     unhandled.insert(kind);
                     anchor = Anchor::Opaque;
                     last_cel = None;
@@ -610,6 +629,9 @@ fn unresolved_extensions(sprite: &Sprite) -> Vec<String> {
     for tag in sprite.tags() {
         data.push((format!("tag \"{}\"", tag.name()), tag.user_data()));
     }
+    for slice in sprite.slices() {
+        data.push((format!("slice \"{}\"", slice.name()), slice.user_data()));
+    }
     let files = sprite.external_files();
     let mut warnings = Vec::new();
     for (owner, data) in data {
@@ -821,6 +843,50 @@ fn read_tags(chunk: &mut Bytes<'_>, frames: u16, tags: &mut Vec<Tag>) -> Result<
         tags.push(Tag::new(name, from, to, direction, repeat, color)?);
     }
     Ok(())
+}
+
+fn read_slice(chunk: &mut Bytes<'_>) -> Result<Option<Slice>> {
+    let count = chunk.u32()? as usize;
+    let flags = chunk.u32()?;
+    let reserved = chunk.u32()?;
+    let name = chunk.string()?;
+    if flags & !(SLICE_HAS_NINE_PATCH | SLICE_HAS_PIVOT) != 0 || reserved != 0 {
+        return Ok(None);
+    }
+    let per_key = 20usize
+        + if flags & SLICE_HAS_NINE_PATCH != 0 {
+            16
+        } else {
+            0
+        }
+        + if flags & SLICE_HAS_PIVOT != 0 { 8 } else { 0 };
+    if count.saturating_mul(per_key) > chunk.remaining.len() {
+        return Err(Error::Invalid(
+            "ASE slice key count exceeds remaining bytes",
+        ));
+    }
+    let mut keys = Vec::with_capacity(count);
+    for _ in 0..count {
+        let frame = chunk.u32()?;
+        let bounds = SliceBounds::new(chunk.i32()?, chunk.i32()?, chunk.u32()?, chunk.u32()?);
+        let mut key = SliceKey::new(frame, bounds);
+        if flags & SLICE_HAS_NINE_PATCH != 0 {
+            key.set_center(Some(SliceCenter::new(
+                chunk.i32()?,
+                chunk.i32()?,
+                chunk.u32()?,
+                chunk.u32()?,
+            )));
+        }
+        if flags & SLICE_HAS_PIVOT != 0 {
+            key.set_pivot(Some(SlicePivot::new(chunk.i32()?, chunk.i32()?)));
+        }
+        keys.push(key);
+    }
+    if !chunk.remaining.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Slice::with_keys(name, keys)))
 }
 
 fn read_user_data(chunk: &mut Bytes<'_>) -> Result<(UserData, bool)> {
@@ -1037,6 +1103,9 @@ pub fn encode_with_options(
             }
             if !sprite.tags().is_empty() {
                 chunks.tags(sprite.tags())?;
+            }
+            for slice in sprite.slices() {
+                chunks.slice(slice)?;
             }
         } else if let Some(palette) = sprite.palettes.get(&index) {
             chunks.palette(palette)?;
@@ -1303,6 +1372,40 @@ impl Chunks {
             }
         }
         Ok(())
+    }
+
+    fn slice(&mut self, slice: &Slice) -> Result<()> {
+        let has_center = slice.keys().iter().any(|key| key.center().is_some());
+        let has_pivot = slice.keys().iter().any(|key| key.pivot().is_some());
+        let flags = if has_center { SLICE_HAS_NINE_PATCH } else { 0 }
+            | if has_pivot { SLICE_HAS_PIVOT } else { 0 };
+        let mut bytes = Vec::new();
+        push32(&mut bytes, count32(slice.keys().len())?);
+        push32(&mut bytes, flags);
+        push32(&mut bytes, 0);
+        push_string(&mut bytes, slice.name())?;
+        for key in slice.keys() {
+            push32(&mut bytes, key.frame());
+            let bounds = key.bounds();
+            bytes.extend_from_slice(&bounds.x().to_le_bytes());
+            bytes.extend_from_slice(&bounds.y().to_le_bytes());
+            push32(&mut bytes, bounds.width());
+            push32(&mut bytes, bounds.height());
+            if has_center {
+                let center = key.center().unwrap_or(SliceCenter::new(0, 0, 0, 0));
+                bytes.extend_from_slice(&center.x().to_le_bytes());
+                bytes.extend_from_slice(&center.y().to_le_bytes());
+                push32(&mut bytes, center.width());
+                push32(&mut bytes, center.height());
+            }
+            if has_pivot {
+                let pivot = key.pivot().unwrap_or(SlicePivot::new(0, 0));
+                bytes.extend_from_slice(&pivot.x().to_le_bytes());
+                bytes.extend_from_slice(&pivot.y().to_le_bytes());
+            }
+        }
+        self.push(SLICE, &bytes)?;
+        self.user_data(slice.user_data(), false)
     }
 
     fn cel_extra(&mut self, extra: &CelExtra) -> Result<()> {

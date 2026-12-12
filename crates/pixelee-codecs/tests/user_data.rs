@@ -3,8 +3,8 @@
 use pixelee_codecs::ase;
 use pixelee_core::{
     Cel, CelData, ColorProfile, Depth, Image, Layer, MAX_PROPERTY_DEPTH, PaletteEntry, PropertyMap,
-    PropertyMaps, PropertyPoint, PropertyRect, PropertySize, PropertyValue, Sprite, Tag,
-    TagDirection, UserData,
+    PropertyMaps, PropertyPoint, PropertyRect, PropertySize, PropertyValue, Slice, SliceBounds,
+    SliceKey, Sprite, Tag, TagDirection, UserData,
 };
 use std::io::Cursor;
 
@@ -167,6 +167,17 @@ fn user_data_round_trips_on_every_object() {
     tag.set_user_data(tag_ud.clone());
     sprite.add_tag(tag).unwrap();
 
+    let mut slice = Slice::with_keys(
+        "Hitbox",
+        vec![SliceKey::new(0, SliceBounds::new(0, 0, 2, 2))],
+    );
+    let mut slice_ud = UserData::new(Some("slice text".into()), Some([77, 88, 99, 255]));
+    slice_ud
+        .set_user_property("damage", PropertyValue::U16(12))
+        .unwrap();
+    slice.set_user_data(slice_ud.clone());
+    sprite.add_slice(slice);
+
     let decoded = round_trip(&sprite);
     assert_eq!(decoded.user_data, sprite_ud);
     assert_eq!(decoded.layer(layer).unwrap().user_data(), &layer_ud);
@@ -176,6 +187,8 @@ fn user_data_round_trips_on_every_object() {
     assert_eq!(decoded.tags()[0].user_data(), &tag_ud);
     assert_eq!(decoded.tags()[0].color(), [200, 150, 100]);
     assert_eq!(decoded.tags()[0].legacy_color(), [50, 60, 70]);
+    assert_eq!(decoded.slices()[0].user_data(), &slice_ud);
+    assert_eq!(decoded.slices()[0].color(), Some([77, 88, 99, 255]));
 }
 
 #[test]

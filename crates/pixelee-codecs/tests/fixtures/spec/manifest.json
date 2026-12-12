@@ -530,7 +530,7 @@
         "0x2005",
         "0x2022"
       ],
-      "round_trip_mode": "preserve_unhandled_on_edit",
+      "round_trip_mode": "editable",
       "sha256": "b39ea7795e3e860b8bf1ae56513abd906c6ad955c5e0f73912848f86efcaef6a"
     },
     {

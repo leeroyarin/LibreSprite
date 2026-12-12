@@ -18,6 +18,7 @@ mod range;
 mod render;
 pub mod resize;
 pub mod rotate;
+pub mod slice;
 pub mod smart_object;
 mod tile;
 pub mod user_data;
@@ -34,6 +35,7 @@ pub use model::{
 };
 pub use range::{CelRange, CelRef, CelTarget, GroupExpansion, LayerState, LinkedCels, RangeKind};
 pub use render::{PreviewPass, PreviewScope, RenderPreviews};
+pub use slice::{Slice, SliceBounds, SliceCenter, SliceKey, SlicePivot};
 pub use smart_object::SmartObject;
 pub use user_data::{
     MAX_PROPERTY_DEPTH, PropertyMap, PropertyMaps, PropertyPoint, PropertyRect, PropertySize,
@@ -164,6 +166,7 @@ pub struct Sprite {
     frames: Vec<Frame>,
     pub palettes: BTreeMap<u16, Vec<PaletteEntry>>,
     tags: Vec<Tag>,
+    slices: Vec<Slice>,
     selection: Selection,
     color_profile: Option<ColorProfile>,
     external_files: ExternalFiles,
@@ -195,6 +198,7 @@ impl Sprite {
             frames: Vec::new(),
             palettes: BTreeMap::new(),
             tags: Vec::new(),
+            slices: Vec::new(),
             selection: Selection::default(),
             color_profile: None,
             external_files: ExternalFiles::default(),
@@ -509,6 +513,33 @@ impl Sprite {
         }
         self.tags.push(tag);
         Ok(())
+    }
+
+    pub fn slices(&self) -> &[Slice] {
+        &self.slices
+    }
+
+    pub fn add_slice(&mut self, slice: Slice) {
+        self.slices.push(slice);
+    }
+
+    pub fn edit_slice<R>(&mut self, index: usize, edit: impl FnOnce(&mut Slice) -> R) -> Result<R> {
+        let slice = self
+            .slices
+            .get_mut(index)
+            .ok_or(Error::Invalid("missing slice"))?;
+        Ok(edit(slice))
+    }
+
+    pub fn remove_slice(&mut self, index: usize) -> Result<Slice> {
+        if index >= self.slices.len() {
+            return Err(Error::Invalid("missing slice"));
+        }
+        Ok(self.slices.remove(index))
+    }
+
+    pub fn set_slice_user_data(&mut self, index: usize, user_data: UserData) -> Result<()> {
+        self.edit_slice(index, |slice| slice.set_user_data(user_data))
     }
 
     fn image_frame(&self, mut frame: u16, layer: LayerId) -> Option<u16> {
