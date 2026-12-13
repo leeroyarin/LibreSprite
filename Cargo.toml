@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/pixelee-core", "crates/pixelee-codecs", "crates/pixelee-scripting", "crates/pixelee-editor", "crates/pixelee-platform", "crates/pixelee-studio", "crates/pixelee-ui", "crates/unicode-general-category"]
+members = ["crates/pixelee-core", "crates/pixelee-codecs", "crates/pixelee-scripting", "crates/pixelee-editor", "crates/pixelee-platform", "crates/pixelee-studio", "crates/pixelee-ui", "crates/pixelee-web", "crates/unicode-general-category"]
 default-members = ["crates/pixelee-studio"]
 resolver = "3"
 

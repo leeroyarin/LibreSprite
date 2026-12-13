@@ -1639,6 +1639,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pixelee-web"
+version = "0.1.0"
+dependencies = [
+ "pixelee-codecs",
+ "pixelee-core",
+ "pixelee-editor",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"

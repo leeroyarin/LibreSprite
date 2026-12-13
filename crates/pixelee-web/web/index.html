@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pixelee Studio</title>
+  <link rel="stylesheet" href="./editor.css">
+</head>
+<body>
+  <header class="toolbar">
+    <h1>Pixelee Studio</h1>
+    <div class="controls">
+      <button id="open" type="button" title="Open a sprite from this device" disabled>Open</button>
+      <input id="file" type="file" hidden>
+      <button id="download" type="button" title="Download an editable ASE file" disabled>Download ASE</button>
+      <button id="undo" type="button" title="Undo the last edit" aria-label="Undo" disabled>↶</button>
+      <button id="redo" type="button" title="Redo the last undone edit" aria-label="Redo" disabled>↷</button>
+      <label class="color" title="Pencil color">Color <input id="color" type="color" value="#a9eca4"></label>
+    </div>
+  </header>
+  <main>
+    <div class="stage">
+      <canvas id="canvas" aria-label="Sprite canvas"></canvas>
+    </div>
+  </main>
+  <footer>
+    <span id="document">Untitled</span>
+    <output id="status" role="status">Loading editor</output>
+  </footer>
+  <script type="module" src="./editor.js"></script>
+</body>
+</html>
