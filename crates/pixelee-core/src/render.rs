@@ -106,7 +106,7 @@ impl Sprite {
                         };
                         let flipped;
                         let source = if entry.flip_x() || entry.flip_y() || entry.flip_d() {
-                            flipped = orient_tile(tile_img, entry)?;
+                            flipped = orient_tile(tile_img, entry, self.transparent)?;
                             &flipped
                         } else {
                             tile_img
@@ -177,12 +177,17 @@ fn composite_layer_image(
     });
 }
 
-pub(crate) fn orient_tile(image: &Image, entry: TileEntry) -> Result<Image> {
+pub(crate) fn orient_tile(image: &Image, entry: TileEntry, transparent: u8) -> Result<Image> {
     let w = usize::from(image.width());
     let h = usize::from(image.height());
     let channels = image.depth().channels();
     let src = image.to_bytes();
-    let mut dst = vec![0u8; src.len()];
+    let fill = if image.depth() == Depth::Indexed {
+        transparent
+    } else {
+        0
+    };
+    let mut dst = vec![fill; src.len()];
     for dy in 0..h {
         for dx in 0..w {
             let mut sx = if entry.flip_x() { w - 1 - dx } else { dx };

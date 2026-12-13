@@ -860,10 +860,43 @@ impl Sprite {
                 images.push((index, layer, image));
             }
         }
+        let tile_palette = self.palette(0);
+        let tile_source = IndexedPalette {
+            palette: tile_palette,
+            transparent: self.transparent,
+            background: false,
+        };
+        let mut converted_tilesets = Vec::with_capacity(self.tilesets.len());
+        for tileset in &self.tilesets {
+            let mut converted_tiles = Vec::with_capacity(tileset.tiles().len());
+            for tile in tileset.tiles() {
+                let image = match tile.image() {
+                    Some(image) => {
+                        if depth == Depth::Indexed && tile_palette.is_empty() {
+                            return Err(Error::Invalid("indexed color needs a palette"));
+                        }
+                        Some(convert_pixel_format_with(
+                            image,
+                            tile_source,
+                            depth,
+                            options,
+                            Some(self.transparent),
+                            self.transparent,
+                        )?)
+                    }
+                    None => None,
+                };
+                converted_tiles.push(image);
+            }
+            converted_tilesets.push(converted_tiles);
+        }
         for (index, layer, image) in images {
             if let Some(cel) = self.frames[index].cels.get_mut(&layer) {
                 cel.data = CelData::Pixels(image);
             }
+        }
+        for (tileset, tile_images) in self.tilesets.iter_mut().zip(converted_tilesets) {
+            tileset.replace_converted_images(depth, tile_images)?;
         }
         match depth {
             Depth::Indexed => {

@@ -483,7 +483,10 @@ impl Sprite {
     }
 
     fn cleared_cel(&self, at: (u16, LayerId), fill: Option<&[u8]>) -> Result<Option<Cel>> {
-        if !self.layer(at.1).is_some_and(crate::Layer::background) {
+        if !self
+            .layer(at.1)
+            .is_some_and(|layer| layer.background() && !layer.is_tilemap())
+        {
             return Ok(None);
         }
         self.make_background_cel(fill).map(Some)

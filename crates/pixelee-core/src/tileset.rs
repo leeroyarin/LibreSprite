@@ -99,6 +99,9 @@ impl Tileset {
         if tile_width == 0 || tile_height == 0 {
             return Err(Error::Invalid("tileset tile size must be positive"));
         }
+        if tile_width > crate::MAX_IMAGE_DIMENSION || tile_height > crate::MAX_IMAGE_DIMENSION {
+            return Err(Error::ImageTooLarge);
+        }
         Ok(Self {
             id,
             name: name.into(),
@@ -127,6 +130,9 @@ impl Tileset {
     ) -> Result<Self> {
         if tile_width == 0 || tile_height == 0 {
             return Err(Error::Invalid("tileset tile size must be positive"));
+        }
+        if tile_width > crate::MAX_IMAGE_DIMENSION || tile_height > crate::MAX_IMAGE_DIMENSION {
+            return Err(Error::ImageTooLarge);
         }
         if flags & !TILESET_KNOWN_FLAGS != 0 {
             return Err(Error::Invalid("unsupported tileset flags"));
@@ -295,6 +301,40 @@ impl Tileset {
 
     pub fn set_user_data(&mut self, user_data: UserData) {
         self.user_data = user_data;
+    }
+
+    pub(crate) fn replace_converted_images(
+        &mut self,
+        depth: Depth,
+        images: Vec<Option<Image>>,
+    ) -> Result<()> {
+        if images.len() != self.tiles.len() {
+            return Err(Error::Invalid("converted tile count differs from tileset"));
+        }
+        let embedded = self.flags & TILESET_FLAG_EMBEDDED != 0;
+        for image in &images {
+            match image {
+                Some(img) => {
+                    if img.width() != self.tile_width || img.height() != self.tile_height {
+                        return Err(Error::Invalid("tile dimensions differ from tileset"));
+                    }
+                    if img.depth() != depth {
+                        return Err(Error::Invalid("tile depth differs from tileset"));
+                    }
+                }
+                None if embedded => {
+                    return Err(Error::Invalid(
+                        "embedded tileset requires pixel data on every tile",
+                    ));
+                }
+                None => {}
+            }
+        }
+        self.depth = depth;
+        for (tile, image) in self.tiles.iter_mut().zip(images) {
+            tile.image = image;
+        }
+        Ok(())
     }
 }
 

@@ -777,9 +777,12 @@ impl Sprite {
                         else {
                             continue;
                         };
+                        if tile_img.depth() != Depth::Indexed {
+                            return Err(Error::Invalid("tile depth differs from the sprite depth"));
+                        }
                         let flipped;
                         let source = if entry.flip_x() || entry.flip_y() || entry.flip_d() {
-                            flipped = render::orient_tile(tile_img, entry)?;
+                            flipped = render::orient_tile(tile_img, entry, self.transparent)?;
                             &flipped
                         } else {
                             tile_img

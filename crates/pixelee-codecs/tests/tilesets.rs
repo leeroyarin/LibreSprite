@@ -552,4 +552,149 @@ fn tileset_validation_and_malformed_ase_cases() {
         chunk(0x2005, &bad_cel),
     ]]);
     assert!(ase::decode(raw).is_err());
+
+    // Malformed: layer_type == 2 with SmartObject (0x80) or Background (0x08) flag.
+    for invalid_flag in [0x80u16, 0x08u16] {
+        let mut bad_layer = layer_body.clone();
+        bad_layer[0..2].copy_from_slice(&(3u16 | invalid_flag).to_le_bytes());
+        let raw = build_ase(&[&[chunk(0x2023, &ts_body), chunk(0x2004, &bad_layer)]]);
+        assert!(
+            ase::decode(raw).is_err(),
+            "layer_type == 2 with flag {invalid_flag:#x} must be rejected"
+        );
+    }
+
+    // Malformed: layer_type == 2 referencing missing/out-of-range tileset index.
+    let mut bad_ref_layer = layer_body.clone();
+    let len = bad_ref_layer.len();
+    bad_ref_layer[len - 4..len].copy_from_slice(&99u32.to_le_bytes());
+    let raw = build_ase(&[&[chunk(0x2023, &ts_body), chunk(0x2004, &bad_ref_layer)]]);
+    assert!(ase::decode(raw).is_err());
+
+    // Malformed: external-only tileset exceeding MAX_IMAGE_DIMENSION.
+    let mut huge_ts = Vec::new();
+    huge_ts.extend_from_slice(&0u32.to_le_bytes());
+    huge_ts.extend_from_slice(&TILESET_FLAG_EXTERNAL.to_le_bytes());
+    huge_ts.extend_from_slice(&1u32.to_le_bytes());
+    huge_ts.extend_from_slice(&u16::MAX.to_le_bytes());
+    huge_ts.extend_from_slice(&2u16.to_le_bytes());
+    huge_ts.extend_from_slice(&1i16.to_le_bytes());
+    huge_ts.extend_from_slice(&[0u8; 14]);
+    huge_ts.extend_from_slice(&ase_string("Huge"));
+    huge_ts.extend_from_slice(&0u32.to_le_bytes());
+    huge_ts.extend_from_slice(&0u32.to_le_bytes());
+    assert!(ase::decode(build_ase(&[&[chunk(0x2023, &huge_ts)]])).is_err());
+    assert!(
+        Tileset::from_parts(
+            0,
+            "Huge",
+            0,
+            1,
+            u16::MAX,
+            2,
+            Depth::Rgba,
+            None,
+            vec![Tile::metadata_only()],
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn tileset_color_mode_conversion_and_nonsquare_indexed_flip() {
+    use pixelee_core::quantize::Dithering;
+
+    let mut sprite = Sprite::empty(4, 2, Depth::Rgba).unwrap();
+    sprite.append_frame(100).unwrap();
+    sprite.transparent = 2;
+    sprite.palettes.insert(
+        0,
+        vec![
+            PaletteEntry {
+                color: [200, 30, 40, 255],
+                name: None,
+            },
+            PaletteEntry {
+                color: [30, 180, 70, 255],
+                name: None,
+            },
+            PaletteEntry {
+                color: [0, 0, 0, 0],
+                name: None,
+            },
+        ],
+    );
+
+    let mut tileset = Tileset::new(0, "Converted", 4, 2, Depth::Rgba).unwrap();
+    let tile1 = Image::from_bytes(
+        4,
+        2,
+        Depth::Rgba,
+        vec![
+            200, 30, 40, 255, 30, 180, 70, 255, 200, 30, 40, 255, 0, 0, 0, 0, //
+            30, 180, 70, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ],
+    )
+    .unwrap();
+    assert_eq!(tileset.push_tile(tile1).unwrap(), 1);
+    tileset
+        .set_tile_user_data(1, UserData::with_text("keep-ud"))
+        .unwrap();
+    let ext = Tileset::from_parts(
+        1,
+        "External",
+        TILESET_FLAG_EXTERNAL,
+        1,
+        2,
+        2,
+        Depth::Rgba,
+        Some(ExternalTileset {
+            file_id: 1,
+            tileset_id: 0,
+        }),
+        vec![Tile::metadata_only()],
+    )
+    .unwrap();
+    let ts_idx = sprite.add_tileset(tileset).unwrap() as u32;
+    sprite.add_tileset(ext).unwrap();
+
+    let map_layer = sprite.add_layer(Layer::tilemap("Map", ts_idx), 0).unwrap();
+    let map = Tilemap::new(1, 1, vec![TileEntry::new(1, false, false, true)]).unwrap();
+    sprite.set_cel(0, map_layer, Cel::tilemap(map)).unwrap();
+
+    assert!(
+        sprite
+            .set_color_mode(Depth::Indexed, Dithering::None)
+            .unwrap()
+    );
+    assert_eq!(sprite.tilesets()[0].depth(), Depth::Indexed);
+    assert_eq!(sprite.tilesets()[1].depth(), Depth::Indexed);
+    assert_eq!(
+        sprite.tilesets()[0].tiles()[1].user_data().text.as_deref(),
+        Some("keep-ud")
+    );
+
+    // Non-square 4x2 indexed tile with flip_d: out-of-range mapped pixels keep transparent index 2, not 0.
+    let indexed = sprite.render_indexed(0, None, false).unwrap();
+    assert_eq!(
+        indexed.to_bytes(),
+        vec![
+            0, 1, 2, 2, //
+            1, 2, 2, 2,
+        ]
+    );
+
+    let mut encoded = Cursor::new(Vec::new());
+    ase::encode(&sprite, &mut encoded).unwrap();
+    let reopened = ase::decode(encoded.into_inner()).unwrap().sprite;
+    assert_eq!(reopened, sprite);
+
+    assert!(
+        sprite
+            .set_color_mode(Depth::Grayscale, Dithering::None)
+            .unwrap()
+    );
+    assert_eq!(sprite.tilesets()[0].depth(), Depth::Grayscale);
+    assert!(sprite.set_color_mode(Depth::Rgba, Dithering::None).unwrap());
+    assert_eq!(sprite.tilesets()[0].depth(), Depth::Rgba);
 }

@@ -470,6 +470,20 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
     for tag in tags {
         sprite.add_tag(tag)?;
     }
+    if !unhandled.contains(&TILESET) {
+        for layer in sprite.layers() {
+            if let Some(tileset_index) = layer.tileset()
+                && usize::try_from(tileset_index)
+                    .ok()
+                    .and_then(|index| sprite.tileset(index))
+                    .is_none()
+            {
+                return Err(Error::Invalid(
+                    "ASE tilemap layer refers to a missing tileset",
+                ));
+            }
+        }
+    }
     load_smart_objects(&mut sprite)?;
     let warnings = unresolved_extensions(&sprite);
     Ok(Project {
@@ -559,6 +573,9 @@ fn read_layer(chunk: &mut Bytes<'_>, uuids: bool) -> Result<(Layer, u16)> {
         None
     };
     let mut layer = if let Some(tileset_index) = tileset_index {
+        if flags & (LayerFlag::Background as u16 | LayerFlag::SmartObject as u16) != 0 {
+            return Err(Error::Invalid("invalid flags for ASE tilemap layer"));
+        }
         Layer::tilemap(name, tileset_index)
     } else if layer_type == 1 {
         Layer::group(name)
@@ -1008,8 +1025,12 @@ fn read_tileset(chunk: &mut Bytes<'_>, depth: Depth, total: &mut usize) -> Resul
     if flags & !TILESET_KNOWN_FLAGS != 0 || reserved != [0; 14] {
         return Ok(None);
     }
-    if tile_width == 0 || tile_height == 0 {
-        return Err(Error::Invalid("ASE tileset tile size must be positive"));
+    if tile_width == 0
+        || tile_height == 0
+        || tile_width > pixelee_core::MAX_IMAGE_DIMENSION
+        || tile_height > pixelee_core::MAX_IMAGE_DIMENSION
+    {
+        return Err(Error::Invalid("ASE tileset tile size is out of bounds"));
     }
     let external = if flags & TILESET_FLAG_EXTERNAL != 0 {
         Some(ExternalTileset {
