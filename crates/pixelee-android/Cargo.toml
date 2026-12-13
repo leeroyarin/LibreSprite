@@ -1,0 +1,17 @@
+[package]
+name = "pixelee-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pixelee-core.workspace = true
+pixelee-codecs.workspace = true
+pixelee-editor.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "=0.21.1", default-features = false }
