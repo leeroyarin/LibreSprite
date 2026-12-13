@@ -4,7 +4,7 @@ mod overlay;
 
 pub use overlay::{PreviewPass, PreviewScope, RenderPreviews};
 
-use crate::{BlendMode, Depth, Error, Image, LayerId, Rect, Result, Sprite, blend};
+use crate::{BlendMode, Depth, Error, Image, LayerId, Rect, Result, Sprite, TileEntry, blend};
 
 impl Sprite {
     pub fn render(&self, frame: u16, layer: Option<LayerId>, show_all: bool) -> Result<Image> {
@@ -68,12 +68,6 @@ impl Sprite {
         draw_order.sort_by_key(|(index, _, cel)| (*index as i64 + i64::from(cel.z), cel.z));
         for (_, layer, cel) in draw_order {
             let id = layer.id();
-            let source = self
-                .image(frame, id)
-                .ok_or(Error::Invalid("missing linked cel"))?;
-            let (image, (x, y)) = previews
-                .and_then(|(previews, pass)| previews.cel(id, frame, source, pass))
-                .unwrap_or((source, (i32::from(cel.x), i32::from(cel.y))));
             let palette = self.palette(frame);
             let opacity = blend::multiply(
                 cel.opacity.into(),
@@ -84,27 +78,126 @@ impl Sprite {
             } else {
                 layer.blend()
             };
-            output.composite(
+            if layer.is_tilemap() {
+                let tilemap = self
+                    .tilemap(frame, id)
+                    .ok_or(Error::Invalid("missing linked cel"))?;
+                let Some(tileset) = self.layer_tileset(layer) else {
+                    continue;
+                };
+                let tw = i32::from(tileset.tile_width());
+                let th = i32::from(tileset.tile_height());
+                let ox = i32::from(cel.x);
+                let oy = i32::from(cel.y);
+                for ty in 0..tilemap.height() {
+                    for tx in 0..tilemap.width() {
+                        let Some(entry) = tilemap.get(tx, ty) else {
+                            continue;
+                        };
+                        if entry.is_empty() {
+                            continue;
+                        }
+                        let Some(tile_img) = usize::try_from(entry.id())
+                            .ok()
+                            .and_then(|idx| tileset.tile(idx))
+                            .and_then(|tile| tile.image())
+                        else {
+                            continue;
+                        };
+                        let flipped;
+                        let source = if entry.flip_x() || entry.flip_y() || entry.flip_d() {
+                            flipped = orient_tile(tile_img, entry)?;
+                            &flipped
+                        } else {
+                            tile_img
+                        };
+                        let px = ox.saturating_add(i32::from(tx).saturating_mul(tw));
+                        let py = oy.saturating_add(i32::from(ty).saturating_mul(th));
+                        composite_layer_image(
+                            &mut output,
+                            source,
+                            px.saturating_sub(area.x),
+                            py.saturating_sub(area.y),
+                            palette,
+                            self.transparent,
+                            layer.background(),
+                            opacity,
+                            mode,
+                        );
+                    }
+                }
+                continue;
+            }
+            let source = self
+                .image(frame, id)
+                .ok_or(Error::Invalid("missing linked cel"))?;
+            let (image, (x, y)) = previews
+                .and_then(|(previews, pass)| previews.cel(id, frame, source, pass))
+                .unwrap_or((source, (i32::from(cel.x), i32::from(cel.y))));
+            composite_layer_image(
+                &mut output,
                 image,
                 x.saturating_sub(area.x),
                 y.saturating_sub(area.y),
-                |dst, source| {
-                    let color = match image.depth() {
-                        Depth::Rgba => [source[0], source[1], source[2], source[3]],
-                        Depth::Grayscale => [source[0], source[0], source[0], source[1]],
-                        Depth::Indexed if source[0] == self.transparent && !layer.background() => {
-                            return dst;
-                        }
-                        Depth::Indexed => palette
-                            .get(usize::from(source[0]))
-                            .map_or([source[0], source[0], source[0], 255], |entry| entry.color),
-                    };
-                    blend::rgba(dst, color, opacity, mode)
-                },
+                palette,
+                self.transparent,
+                layer.background(),
+                opacity,
+                mode,
             );
         }
         Ok(output)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn composite_layer_image(
+    output: &mut Image,
+    image: &Image,
+    x: i32,
+    y: i32,
+    palette: &[crate::PaletteEntry],
+    transparent: u8,
+    background: bool,
+    opacity: u8,
+    mode: BlendMode,
+) {
+    output.composite(image, x, y, |dst, source| {
+        let color = match image.depth() {
+            Depth::Rgba => [source[0], source[1], source[2], source[3]],
+            Depth::Grayscale => [source[0], source[0], source[0], source[1]],
+            Depth::Indexed if source[0] == transparent && !background => {
+                return dst;
+            }
+            Depth::Indexed => palette
+                .get(usize::from(source[0]))
+                .map_or([source[0], source[0], source[0], 255], |entry| entry.color),
+        };
+        blend::rgba(dst, color, opacity, mode)
+    });
+}
+
+pub(crate) fn orient_tile(image: &Image, entry: TileEntry) -> Result<Image> {
+    let w = usize::from(image.width());
+    let h = usize::from(image.height());
+    let channels = image.depth().channels();
+    let src = image.to_bytes();
+    let mut dst = vec![0u8; src.len()];
+    for dy in 0..h {
+        for dx in 0..w {
+            let mut sx = if entry.flip_x() { w - 1 - dx } else { dx };
+            let mut sy = if entry.flip_y() { h - 1 - dy } else { dy };
+            if entry.flip_d() {
+                std::mem::swap(&mut sx, &mut sy);
+            }
+            if sx < w && sy < h {
+                let s = (sy * w + sx) * channels;
+                let d = (dy * w + dx) * channels;
+                dst[d..d + channels].copy_from_slice(&src[s..s + channels]);
+            }
+        }
+    }
+    Image::from_bytes(image.width(), image.height(), image.depth(), dst)
 }
 
 #[cfg(test)]

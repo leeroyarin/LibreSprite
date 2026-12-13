@@ -4,7 +4,7 @@ use pixelee_codecs::ase;
 use pixelee_core::{
     Cel, CelData, ColorProfile, Depth, Image, Layer, MAX_PROPERTY_DEPTH, PaletteEntry, PropertyMap,
     PropertyMaps, PropertyPoint, PropertyRect, PropertySize, PropertyValue, Slice, SliceBounds,
-    SliceKey, Sprite, Tag, TagDirection, UserData,
+    SliceKey, Sprite, Tag, TagDirection, Tileset, UserData,
 };
 use std::io::Cursor;
 
@@ -178,6 +178,22 @@ fn user_data_round_trips_on_every_object() {
     slice.set_user_data(slice_ud.clone());
     sprite.add_slice(slice);
 
+    let mut tileset = Tileset::new(0, "Ground", 2, 2, Depth::Rgba).unwrap();
+    let mut tile1 = Image::blank(2, 2, Depth::Rgba, 0).unwrap();
+    tile1.replace_bytes(&[9; 16]).unwrap();
+    tileset.push_tile(tile1).unwrap();
+    let mut ts_ud = UserData::new(Some("tileset text".into()), Some([31, 41, 51, 255]));
+    ts_ud
+        .set_user_property("biome", PropertyValue::String("forest".into()))
+        .unwrap();
+    tileset.set_user_data(ts_ud.clone());
+    let mut tile_ud = UserData::new(Some("tile1 text".into()), Some([61, 71, 81, 255]));
+    tile_ud
+        .set_user_property("walkable", PropertyValue::Bool(true))
+        .unwrap();
+    tileset.set_tile_user_data(1, tile_ud.clone()).unwrap();
+    sprite.add_tileset(tileset).unwrap();
+
     let decoded = round_trip(&sprite);
     assert_eq!(decoded.user_data, sprite_ud);
     assert_eq!(decoded.layer(layer).unwrap().user_data(), &layer_ud);
@@ -189,6 +205,12 @@ fn user_data_round_trips_on_every_object() {
     assert_eq!(decoded.tags()[0].legacy_color(), [50, 60, 70]);
     assert_eq!(decoded.slices()[0].user_data(), &slice_ud);
     assert_eq!(decoded.slices()[0].color(), Some([77, 88, 99, 255]));
+    assert_eq!(decoded.tilesets()[0].user_data(), &ts_ud);
+    assert_eq!(
+        decoded.tilesets()[0].tiles()[0].user_data(),
+        &UserData::default()
+    );
+    assert_eq!(decoded.tilesets()[0].tiles()[1].user_data(), &tile_ud);
 }
 
 #[test]
@@ -466,6 +488,75 @@ fn user_data_association_order() {
     let mut mid_edited = mid_profile.sprite.clone();
     mid_edited.set_frame_duration(0, 123).unwrap();
     assert!(mid_profile.to_bytes_sprite(&mid_edited, "ase").is_err());
+
+    // 3. Tileset user data attaches to the tileset first, then each tile in order.
+    let mut ts_body = Vec::new();
+    ts_body.extend_from_slice(&0u32.to_le_bytes()); // id
+    ts_body.extend_from_slice(&4u32.to_le_bytes()); // flags (zero empty)
+    ts_body.extend_from_slice(&2u32.to_le_bytes()); // num_tiles
+    ts_body.extend_from_slice(&2u16.to_le_bytes()); // w
+    ts_body.extend_from_slice(&2u16.to_le_bytes()); // h
+    ts_body.extend_from_slice(&1i16.to_le_bytes()); // base_index
+    ts_body.extend_from_slice(&[0u8; 14]);
+    ts_body.extend_from_slice(&ase_string("Terrain"));
+    let ts_frame = [
+        chunk(0x2023, &ts_body),
+        user_data_chunk(Some("tileset owner"), None, None),
+        user_data_chunk(Some("tile 0"), None, None),
+        user_data_chunk(Some("tile 1"), Some([1, 2, 3, 255]), None),
+        layer_chunk("Base"),
+    ];
+    let ts_project = ase::decode(build_ase(&[&ts_frame])).unwrap();
+    assert_eq!(
+        ts_project.sprite.tilesets()[0].user_data().text.as_deref(),
+        Some("tileset owner")
+    );
+    assert_eq!(
+        ts_project.sprite.tilesets()[0].tiles()[0]
+            .user_data()
+            .text
+            .as_deref(),
+        Some("tile 0")
+    );
+    assert_eq!(
+        ts_project.sprite.tilesets()[0].tiles()[1]
+            .user_data()
+            .text
+            .as_deref(),
+        Some("tile 1")
+    );
+    assert_eq!(
+        ts_project.sprite.tilesets()[0].tiles()[1].user_data().color,
+        Some([1, 2, 3, 255])
+    );
+    let mut ts_edited = ts_project.sprite.clone();
+    ts_edited.set_frame_duration(0, 123).unwrap();
+    assert!(ts_project.to_bytes_sprite(&ts_edited, "ase").is_ok());
+
+    // Extra user data chunk beyond tile count does not overwrite previous tile and stays unhandled.
+    let ts_overflow_frame = [
+        chunk(0x2023, &ts_body),
+        user_data_chunk(Some("tileset owner"), None, None),
+        user_data_chunk(Some("tile 0"), None, None),
+        user_data_chunk(Some("tile 1"), None, None),
+        user_data_chunk(Some("stray after last tile"), None, None),
+        layer_chunk("Base"),
+    ];
+    let ts_overflow = ase::decode(build_ase(&[&ts_overflow_frame])).unwrap();
+    assert_eq!(
+        ts_overflow.sprite.tilesets()[0].tiles()[1]
+            .user_data()
+            .text
+            .as_deref(),
+        Some("tile 1")
+    );
+    let mut ts_overflow_edited = ts_overflow.sprite.clone();
+    ts_overflow_edited.set_frame_duration(0, 123).unwrap();
+    assert!(
+        ts_overflow
+            .to_bytes_sprite(&ts_overflow_edited, "ase")
+            .is_err()
+    );
 }
 
 #[test]

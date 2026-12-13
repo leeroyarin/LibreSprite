@@ -138,7 +138,7 @@
     },
     {
       "file": "valid/layer-type-2-tilemap.aseprite",
-      "description": "Tilemap layer (0x2004 type 2) referencing a tileset chunk (0x2023); rejected as unsupported on open until tilemap model lands.",
+      "description": "Tilemap layer (0x2004 type 2) referencing a tileset chunk (0x2023).",
       "header_flags": [
         1
       ],
@@ -150,7 +150,7 @@
         "0x2004",
         "0x2023"
       ],
-      "round_trip_mode": "unsupported_on_open",
+      "round_trip_mode": "editable",
       "sha256": "3568f8da2539ba1a5649038bb0906753907e092b534b5aa15f92ef6fa769ce91"
     },
     {
@@ -233,7 +233,7 @@
     },
     {
       "file": "valid/cel-type-3-compressed-tilemap.aseprite",
-      "description": "Cel type 3 (compressed tilemap) on tilemap layer with 0x2023 tileset; rejected as unsupported on open until tilemap support lands.",
+      "description": "Cel type 3 (compressed tilemap) on tilemap layer with 0x2023 tileset.",
       "header_flags": [
         1
       ],
@@ -248,7 +248,7 @@
         "0x2005",
         "0x2023"
       ],
-      "round_trip_mode": "unsupported_on_open",
+      "round_trip_mode": "editable",
       "sha256": "48b6c6a2b3e60fc6b7c573d2fba73117bc32620cac9d8800be14bbab43632ade"
     },
     {
@@ -550,7 +550,7 @@
         "0x2005",
         "0x2023"
       ],
-      "round_trip_mode": "preserve_unhandled_on_edit",
+      "round_trip_mode": "editable",
       "sha256": "ca2c820fc4b8ab3a1b6119470304c73914569b7e212facf453cc5fb9684e814a"
     }
   ],

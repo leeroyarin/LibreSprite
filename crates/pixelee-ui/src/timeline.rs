@@ -159,7 +159,9 @@ pub(crate) fn grid(ui: &mut Ui, document: usize, doc: &Document) -> Option<Actio
                         Some(CelData::Link(previous)) => {
                             ("↪", format!("Linked to frame {}", previous + 1))
                         }
-                        Some(CelData::Pixels(_)) => ("●", format!("Cel on frame {}", frame + 1)),
+                        Some(CelData::Pixels(_) | CelData::Tilemap(_)) => {
+                            ("●", format!("Cel on frame {}", frame + 1))
+                        }
                         None => ("", format!("Empty cel on frame {}", frame + 1)),
                     };
                     paint_cell(

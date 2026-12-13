@@ -223,7 +223,7 @@ fn capture(inputs: &[Input<'_>], options: &Options, indexed: bool) -> Result<Vec
             let cel = input.layer.and_then(|layer| sprite.cel(frame, layer));
             let target = cel.and_then(|cel| match cel.data {
                 CelData::Link(link) => previous.get(&link).copied(),
-                CelData::Pixels(_) => None,
+                CelData::Pixels(_) | CelData::Tilemap(_) => None,
             });
             let filename = sample_filename(input, options, frame, multi);
             let duration = sprite.frames()[usize::from(frame)].duration();
@@ -674,7 +674,7 @@ fn layer_metadata(sprite: &Sprite) -> impl Iterator<Item = Value> + '_ {
             .filter_map(|(frame, item)| {
                 let cel = item.cel(id)?;
                 let data = match cel.data {
-                    CelData::Pixels(_) => &cel.user_data,
+                    CelData::Pixels(_) | CelData::Tilemap(_) => &cel.user_data,
                     CelData::Link(link) => &sprite.cel(link, id)?.user_data,
                 };
                 if *data == UserData::default() {

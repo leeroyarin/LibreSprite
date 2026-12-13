@@ -243,6 +243,7 @@ fn own_frame(sprite: &Sprite, mut frame: u16, layer: LayerId) -> Option<u16> {
     loop {
         match &sprite.cel(frame, layer)?.data {
             CelData::Pixels(_) => return Some(frame),
+            CelData::Tilemap(_) => return None,
             CelData::Link(previous) if *previous < frame => frame = *previous,
             CelData::Link(_) => return None,
         }

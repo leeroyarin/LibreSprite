@@ -559,12 +559,12 @@ def build_valid_fixtures() -> list[tuple[dict[str, object], bytes]]:
     # 6. Layer type 2 tilemap layer
     add(
         "layer-type-2-tilemap.aseprite",
-        "Tilemap layer (0x2004 type 2) referencing a tileset chunk (0x2023); rejected as unsupported on open until tilemap model lands.",
+        "Tilemap layer (0x2004 type 2) referencing a tileset chunk (0x2023).",
         header_flags=[1],
         layer_types=[2],
         cel_types=[],
         chunks=["0x2004", "0x2023"],
-        round_trip_mode="unsupported_on_open",
+        round_trip_mode="editable",
         data=encode_ase(
             width=4,
             height=4,
@@ -685,12 +685,12 @@ def build_valid_fixtures() -> list[tuple[dict[str, object], bytes]]:
     # 11. Cel type 3 compressed tilemap
     add(
         "cel-type-3-compressed-tilemap.aseprite",
-        "Cel type 3 (compressed tilemap) on tilemap layer with 0x2023 tileset; rejected as unsupported on open until tilemap support lands.",
+        "Cel type 3 (compressed tilemap) on tilemap layer with 0x2023 tileset.",
         header_flags=[1],
         layer_types=[2],
         cel_types=[3],
         chunks=["0x2004", "0x2005", "0x2023"],
-        round_trip_mode="unsupported_on_open",
+        round_trip_mode="editable",
         data=encode_ase(
             width=4,
             height=4,
@@ -1112,7 +1112,7 @@ def build_valid_fixtures() -> list[tuple[dict[str, object], bytes]]:
         layer_types=[0],
         cel_types=[2],
         chunks=["0x2004", "0x2005", "0x2023"],
-        round_trip_mode="preserve_unhandled_on_edit",
+        round_trip_mode="editable",
         data=encode_ase(
             width=4,
             height=4,

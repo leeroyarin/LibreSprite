@@ -197,7 +197,12 @@ impl Sprite {
             .find(|&index| self.layers[index].level() == src_layer.level())
             .ok_or(Error::Invalid("no layer below"))?;
         let dst_layer = &self.layers[below];
-        if src_layer.is_group() || dst_layer.is_group() || src_layer.background() {
+        if src_layer.is_group()
+            || dst_layer.is_group()
+            || src_layer.is_tilemap()
+            || dst_layer.is_tilemap()
+            || src_layer.background()
+        {
             return Err(Error::Invalid("merge down needs neighboring image layers"));
         }
         if [src_layer, dst_layer].iter().any(|layer| protected(layer)) {
@@ -314,7 +319,7 @@ impl Sprite {
         if protected(info) {
             return Err(Error::Invalid(BACKGROUND_REFUSED));
         }
-        if info.is_group() || !info.editable() || !info.visible() {
+        if info.is_group() || info.is_tilemap() || !info.editable() || !info.visible() {
             return Err(Error::Invalid(
                 "background conversion needs a visible editable image layer",
             ));

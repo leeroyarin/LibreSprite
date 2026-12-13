@@ -608,9 +608,10 @@ fn can_preserve_indexed(sprite: &Sprite) -> bool {
         .all(|(layer, is_visible)| {
             layer.is_group()
                 || !is_visible
-                || layer.background()
-                || (layer.blend() == BlendMode::Normal
-                    && sprite.effective_layer_opacity(layer) == 255)
+                || (!layer.is_tilemap()
+                    && (layer.background()
+                        || (layer.blend() == BlendMode::Normal
+                            && sprite.effective_layer_opacity(layer) == 255)))
         })
 }
 
@@ -643,9 +644,10 @@ fn composite_indexed_frame(sprite: &Sprite, frame_index: u16) -> Result<Vec<Opti
         }
         let img_opt = match &cel.data {
             CelData::Pixels(img) => Some(img),
+            CelData::Tilemap(_) => None,
             CelData::Link(to) => sprite.cel(*to, layer.id()).and_then(|c| match &c.data {
                 CelData::Pixels(img) => Some(img),
-                CelData::Link(_) => None,
+                CelData::Tilemap(_) | CelData::Link(_) => None,
             }),
         };
         let Some(image) = img_opt else {

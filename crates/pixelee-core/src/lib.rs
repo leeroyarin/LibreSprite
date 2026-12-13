@@ -21,6 +21,7 @@ pub mod rotate;
 pub mod slice;
 pub mod smart_object;
 mod tile;
+pub mod tileset;
 pub mod user_data;
 
 pub use brush::{Brush, BrushType, Freehand, FreehandAlgorithm};
@@ -37,6 +38,11 @@ pub use range::{CelRange, CelRef, CelTarget, GroupExpansion, LayerState, LinkedC
 pub use render::{PreviewPass, PreviewScope, RenderPreviews};
 pub use slice::{Slice, SliceBounds, SliceCenter, SliceKey, SlicePivot};
 pub use smart_object::SmartObject;
+pub use tileset::{
+    ExternalTileset, TILESET_FLAG_EMBEDDED, TILESET_FLAG_EXTERNAL, TILESET_FLAG_MATCH_DIAG,
+    TILESET_FLAG_MATCH_X, TILESET_FLAG_MATCH_Y, TILESET_FLAG_ZERO_EMPTY, TILESET_KNOWN_FLAGS, Tile,
+    TileEntry, TileMasks, Tilemap, Tileset,
+};
 pub use user_data::{
     MAX_PROPERTY_DEPTH, PropertyMap, PropertyMaps, PropertyPoint, PropertyRect, PropertySize,
     PropertyType, PropertyValue, UserData,
@@ -167,6 +173,7 @@ pub struct Sprite {
     pub palettes: BTreeMap<u16, Vec<PaletteEntry>>,
     tags: Vec<Tag>,
     slices: Vec<Slice>,
+    tilesets: Vec<Tileset>,
     selection: Selection,
     color_profile: Option<ColorProfile>,
     external_files: ExternalFiles,
@@ -199,6 +206,7 @@ impl Sprite {
             palettes: BTreeMap::new(),
             tags: Vec::new(),
             slices: Vec::new(),
+            tilesets: Vec::new(),
             selection: Selection::default(),
             color_profile: None,
             external_files: ExternalFiles::default(),
@@ -290,8 +298,12 @@ impl Sprite {
             .ok_or(Error::Invalid("missing layer"))?;
         let mut updated = stored.clone();
         edit(&mut updated);
-        if (updated.id(), updated.is_group(), updated.level())
-            != (id, stored.is_group(), stored.level())
+        if (
+            updated.id(),
+            updated.is_group(),
+            updated.is_tilemap(),
+            updated.level(),
+        ) != (id, stored.is_group(), stored.is_tilemap(), stored.level())
         {
             return Err(Error::Invalid(
                 "layer metadata edit changed its identity or hierarchy",
@@ -432,17 +444,40 @@ impl Sprite {
     }
 
     pub fn set_cel(&mut self, frame: u16, layer: LayerId, cel: Cel) -> Result<Option<Cel>> {
-        if self.layer(layer).is_none_or(Layer::is_group) {
+        let Some(target_layer) = self.layer(layer) else {
+            return Err(Error::Invalid("cel refers to a missing image layer"));
+        };
+        if target_layer.is_group() {
             return Err(Error::Invalid("cel refers to a missing image layer"));
         }
+        let is_tilemap = target_layer.is_tilemap();
         match &cel.data {
-            CelData::Pixels(image) if image.depth() != self.depth => {
-                return Err(Error::Invalid("cel depth differs from the sprite depth"));
+            CelData::Pixels(image) => {
+                if is_tilemap {
+                    return Err(Error::Invalid(
+                        "image cel cannot be placed on a tilemap layer",
+                    ));
+                }
+                if image.depth() != self.depth {
+                    return Err(Error::Invalid("cel depth differs from the sprite depth"));
+                }
             }
-            CelData::Link(to) if *to >= frame || self.image(*to, layer).is_none() => {
-                return Err(Error::Invalid("cel refers to a missing linked image"));
+            CelData::Tilemap(_) => {
+                if !is_tilemap {
+                    return Err(Error::Invalid("tilemap cel requires a tilemap layer"));
+                }
             }
-            _ => {}
+            CelData::Link(to) => {
+                let valid = *to < frame
+                    && if is_tilemap {
+                        self.tilemap(*to, layer).is_some()
+                    } else {
+                        self.image(*to, layer).is_some()
+                    };
+                if !valid {
+                    return Err(Error::Invalid("cel refers to a missing linked image"));
+                }
+            }
         }
         let destination = self
             .frames
@@ -542,10 +577,64 @@ impl Sprite {
         self.edit_slice(index, |slice| slice.set_user_data(user_data))
     }
 
+    pub fn tilesets(&self) -> &[Tileset] {
+        &self.tilesets
+    }
+
+    pub fn tileset(&self, index: usize) -> Option<&Tileset> {
+        self.tilesets.get(index)
+    }
+
+    pub fn layer_tileset(&self, layer: &Layer) -> Option<&Tileset> {
+        let index = layer.tileset()?;
+        self.tilesets
+            .get(usize::try_from(index).ok()?)
+            .or_else(|| self.tilesets.iter().find(|ts| ts.id() == index))
+    }
+
+    pub fn add_tileset(&mut self, tileset: Tileset) -> Result<usize> {
+        if tileset.depth() != self.depth {
+            return Err(Error::Invalid(
+                "tileset depth differs from the sprite depth",
+            ));
+        }
+        let index = self.tilesets.len();
+        self.tilesets.push(tileset);
+        Ok(index)
+    }
+
+    pub fn edit_tileset<R>(
+        &mut self,
+        index: usize,
+        edit: impl FnOnce(&mut Tileset) -> R,
+    ) -> Result<R> {
+        let tileset = self
+            .tilesets
+            .get_mut(index)
+            .ok_or(Error::Invalid("missing tileset"))?;
+        Ok(edit(tileset))
+    }
+
+    pub fn set_tileset_user_data(&mut self, index: usize, user_data: UserData) -> Result<()> {
+        self.edit_tileset(index, |tileset| tileset.set_user_data(user_data))
+    }
+
+    pub fn set_tile_user_data(
+        &mut self,
+        tileset_index: usize,
+        tile_index: usize,
+        user_data: UserData,
+    ) -> Result<()> {
+        self.edit_tileset(tileset_index, |tileset| {
+            tileset.set_tile_user_data(tile_index, user_data)
+        })?
+    }
+
     fn image_frame(&self, mut frame: u16, layer: LayerId) -> Option<u16> {
         loop {
             match &self.cel(frame, layer)?.data {
                 CelData::Pixels(_) => return Some(frame),
+                CelData::Tilemap(_) => return None,
                 CelData::Link(previous) if *previous < frame => frame = *previous,
                 CelData::Link(_) => return None,
             }
@@ -555,7 +644,18 @@ impl Sprite {
     pub fn image(&self, frame: u16, layer: LayerId) -> Option<&Image> {
         match &self.cel(self.image_frame(frame, layer)?, layer)?.data {
             CelData::Pixels(image) => Some(image),
-            CelData::Link(_) => None,
+            CelData::Tilemap(_) | CelData::Link(_) => None,
+        }
+    }
+
+    pub fn tilemap(&self, mut frame: u16, layer: LayerId) -> Option<&Tilemap> {
+        loop {
+            match &self.cel(frame, layer)?.data {
+                CelData::Tilemap(map) => return Some(map),
+                CelData::Pixels(_) => return None,
+                CelData::Link(previous) if *previous < frame => frame = *previous,
+                CelData::Link(_) => return None,
+            }
         }
     }
 
@@ -648,6 +748,50 @@ impl Sprite {
             let Some(cel) = cels.get(&layer.id()) else {
                 continue;
             };
+            if layer.is_tilemap() {
+                let tilemap = self
+                    .tilemap(frame, layer.id())
+                    .ok_or(Error::Invalid("missing linked cel"))?;
+                let Some(tileset) = self.layer_tileset(layer) else {
+                    continue;
+                };
+                let tw = i32::from(tileset.tile_width());
+                let th = i32::from(tileset.tile_height());
+                let ox = i32::from(cel.x);
+                let oy = i32::from(cel.y);
+                for ty in 0..tilemap.height() {
+                    for tx in 0..tilemap.width() {
+                        let Some(entry) = tilemap.get(tx, ty) else {
+                            continue;
+                        };
+                        if entry.is_empty() {
+                            continue;
+                        }
+                        let Some(tile_img) = usize::try_from(entry.id())
+                            .ok()
+                            .and_then(|idx| tileset.tile(idx))
+                            .and_then(|tile| tile.image())
+                        else {
+                            continue;
+                        };
+                        let flipped;
+                        let source = if entry.flip_x() || entry.flip_y() || entry.flip_d() {
+                            flipped = render::orient_tile(tile_img, entry)?;
+                            &flipped
+                        } else {
+                            tile_img
+                        };
+                        output.blit_indices(
+                            source,
+                            ox.saturating_add(i32::from(tx).saturating_mul(tw)),
+                            oy.saturating_add(i32::from(ty).saturating_mul(th)),
+                            self.transparent,
+                            layer.background(),
+                        );
+                    }
+                }
+                continue;
+            }
             let image = self
                 .image(frame, layer.id())
                 .ok_or(Error::Invalid("missing linked cel"))?;
@@ -847,7 +991,7 @@ impl Sprite {
 
     fn paint_layer(&self, layer: LayerId) -> Result<()> {
         let layer_info = self.layer(layer).ok_or(Error::Invalid("missing layer"))?;
-        if layer_info.is_group() || !layer_info.editable() {
+        if layer_info.is_group() || layer_info.is_tilemap() || !layer_info.editable() {
             return Err(Error::Invalid("choose an editable image layer"));
         }
         Ok(())

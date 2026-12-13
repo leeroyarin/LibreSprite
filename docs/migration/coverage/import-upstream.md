@@ -30,12 +30,12 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Owners | Sprite, layer, cel, tag, slice, tileset and tile each hold text, color and properties, and each round-trips. | `user_data_round_trips_on_every_object` | P03 | Partial (Sprite, Layer, Cel, Tag and Slice covered; Tileset/Tile await P18) |
+| Owners | Sprite, layer, cel, tag, slice, tileset and tile each hold text, color and properties, and each round-trips. | `user_data_round_trips_on_every_object` | P03 | Covered |
 | Flags | Flags 1 (text), 2 (color) and 4 (properties) alone and in every combination round-trip; absent parts stay absent. | `user_data_flag_combinations` | P03 | Covered |
 | Property types | Each of the 19 property types in the specification round-trips, including its smallest and largest values. | `user_properties_every_type_round_trips` | P03 | Covered |
 | Vectors and maps | Typed vectors, mixed vectors, nested maps and maps nested to the documented depth limit round-trip; one level deeper is rejected. | `user_properties_vectors_and_nested_maps` | P03 | Covered |
 | Extension maps | Property maps keyed by an extension id (key not 0) are kept separate from the user's own map and round-trip. | `user_properties_extension_keyed_maps` | P03 | Covered |
-| Association order | User data for the sprite, for each tag after the tags chunk, and for each tileset and tile is associated in the order the specification describes. | `user_data_association_order` | P03 | Partial (sprite before/after palette, layer, cel and tag order covered; tileset and tile order await P18) |
+| Association order | User data for the sprite, for each tag after the tags chunk, and for each tileset and tile is associated in the order the specification describes. | `user_data_association_order` | P03 | Covered |
 | Tag color | A tag's color comes from its user data when present, and from the legacy RGB otherwise. | `tag_color_prefers_user_data` | P03 | Covered |
 | Export | User properties appear in the sprite sheet JSON for layers, tags, cels and slices. | `sheet_json_includes_user_properties` | P03 | Partial (layers, tags and cels covered; slices await P17; upstream JSON field-naming check awaits observation 12) |
 
@@ -117,9 +117,9 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Tileset chunk | Tilesets round-trip with their flags, base index, tile size and tiles; tile 0 is the empty tile. | `tileset_round_trips` | P18 | Ignored (awaiting P18) |
-| Tilemap cels | Cel type 3 round-trips tile ids with X, Y and diagonal flip bits, using the masks in the file. | `tilemap_cel_round_trips_with_flips` | P18 | Ignored (awaiting P18) |
-| Base index | Base index 1 and 0 change only how tiles are numbered for the user. | `tileset_base_index_numbering` | P18 | Ignored (awaiting P18) |
+| Tileset chunk | Tilesets round-trip with their flags, base index, tile size and tiles; tile 0 is the empty tile. | `tileset_round_trips` | P18 | Covered |
+| Tilemap cels | Cel type 3 round-trips tile ids with X, Y and diagonal flip bits, using the masks in the file. | `tilemap_cel_round_trips_with_flips` | P18 | Covered |
+| Base index | Base index 1 and 0 change only how tiles are numbered for the user. | `tileset_base_index_numbering` | P18 | Covered |
 | Convert | Converting an image layer to a tilemap uses the current grid and reuses identical tiles. | `convert_layer_to_tilemap_uses_grid` | P19 | Ignored (awaiting P19) |
 | Draw Tiles | Drawing tiles writes tile ids, with the foreground and background tile, and each flip. | `draw_tiles_mode_writes_ids` | P19 | Ignored (awaiting P19) |
 | Manual mode | Draw Pixels in manual mode edits the tile shared by every use, without creating tiles. | `draw_pixels_manual_edits_shared_tile` | P19 | Ignored (awaiting P19) |
@@ -160,7 +160,7 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Non-adjacent selection | Ctrl-click toggles layers and frames, Shift-click extends, and each range command acts on exactly the selected items. | `timeline_non_adjacent_selection` | P31 | Ignored (awaiting P31) |
+| Non-adjacent selection | Ctrl-click toggles layers and frames, Shift-click extends, and each range command acts on exactly the selected items. | core `range_pick::timeline_non_adjacent_selection`, with `timeline_pick_kind_change_starts_a_new_range`, `timeline_shift_extends_from_the_anchor` and `timeline_span_takes_missing_coordinates_from_the_pick`; the clicks in ui `timeline::tests::cel_grid_picks_ranges_with_modifiers_and_drags` and a non-adjacent Cut in ui `desktop::timeline_range::cel_range_timeline_focus_routes_cut_to_range_or_canvas` | P31 | Covered |
 | Thumbnails | Thumbnails show at each size and hide when off. | `timeline_thumbnails` | P32 | Ignored (awaiting P32) |
 | First frame number | 0, 1 and another value change only the displayed numbers. | `timeline_first_frame_number` | P32 | Ignored (awaiting P32) |
 | Tag dragging | Resizing a tag from either edge and moving frames into and out of it, with overlapping tags. | `timeline_tag_resize_and_move` | P32 | Ignored (awaiting P32) |

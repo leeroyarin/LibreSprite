@@ -122,7 +122,7 @@ impl Sprite {
             let index = index as u16;
             for (&layer, cel) in frame.cels() {
                 let root = match cel.data {
-                    CelData::Pixels(_) => index,
+                    CelData::Pixels(_) | CelData::Tilemap(_) => index,
                     CelData::Link(prior) => roots[&(layer, prior)],
                 };
                 roots.insert((layer, index), root);
@@ -320,6 +320,16 @@ impl Sprite {
             incoming.data = CelData::Link(from.0);
             return Ok(self.insert_timeline_cel(to, incoming));
         }
+        if self.layer(from.1).is_some_and(crate::Layer::is_tilemap) {
+            if !self.layer(to.1).is_some_and(crate::Layer::is_tilemap) {
+                return Err(Error::Invalid("tilemap cel requires a tilemap layer"));
+            }
+            let source = self
+                .tilemap(from.0, from.1)
+                .ok_or(Error::Invalid("missing source tilemap"))?;
+            incoming.data = CelData::Tilemap(source.clone());
+            return Ok(self.insert_timeline_cel(to, incoming));
+        }
         let source = self
             .image(from.0, from.1)
             .ok_or(Error::Invalid("missing source pixels"))?;
@@ -346,6 +356,12 @@ impl Sprite {
         background_fill: Option<&[u8]>,
     ) -> Result<bool> {
         self.validate_cel_slot(to)?;
+        if self.layer(to.1).is_some_and(crate::Layer::is_tilemap) {
+            if !matches!(cel.data, CelData::Tilemap(_)) {
+                return Err(Error::Invalid("tilemap cel requires a tilemap layer"));
+            }
+            return Ok(self.insert_timeline_cel(to, cel));
+        }
         let CelData::Pixels(source) = &cel.data else {
             return Err(Error::Invalid("a copied cel needs its own pixels"));
         };
@@ -417,16 +433,25 @@ impl Sprite {
         let CelData::Link(_) = cel.data else {
             return Ok(false);
         };
-        let image = self
-            .image(at.0, at.1)
-            .ok_or(Error::Invalid("missing linked pixels"))?
-            .clone();
+        let data = if self.layer(at.1).is_some_and(crate::Layer::is_tilemap) {
+            CelData::Tilemap(
+                self.tilemap(at.0, at.1)
+                    .ok_or(Error::Invalid("missing linked tilemap"))?
+                    .clone(),
+            )
+        } else {
+            CelData::Pixels(
+                self.image(at.0, at.1)
+                    .ok_or(Error::Invalid("missing linked pixels"))?
+                    .clone(),
+            )
+        };
         self.detach_cel_dependents(at);
         self.frames[usize::from(at.0)]
             .cels
             .get_mut(&at.1)
             .expect("cel exists")
-            .data = CelData::Pixels(image);
+            .data = data;
         Ok(true)
     }
 
@@ -508,9 +533,10 @@ impl Sprite {
         let Some(cel) = self.cel(frame, layer) else {
             return;
         };
-        let (mut anchor, pixels) = match &cel.data {
+        let (mut anchor, root_data) = match &cel.data {
             CelData::Link(prior) => (Some(*prior), None),
-            CelData::Pixels(image) => (None, Some(image.clone())),
+            CelData::Pixels(image) => (None, Some(CelData::Pixels(image.clone()))),
+            CelData::Tilemap(map) => (None, Some(CelData::Tilemap(map.clone()))),
         };
         for (index, later) in self
             .frames
@@ -523,8 +549,8 @@ impl Sprite {
             {
                 if let Some(anchor) = anchor {
                     cel.data = CelData::Link(anchor);
-                } else if let Some(image) = &pixels {
-                    cel.data = CelData::Pixels(image.clone());
+                } else if let Some(data) = &root_data {
+                    cel.data = data.clone();
                     anchor = Some(index as u16);
                 }
             }

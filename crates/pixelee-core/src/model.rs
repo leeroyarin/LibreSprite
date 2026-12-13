@@ -7,7 +7,7 @@ mod timeline_edit;
 use std::collections::BTreeMap;
 
 use crate::smart_object::SmartObject;
-use crate::{Error, Image, Result, Rgba, UserData};
+use crate::{Error, Image, Result, Rgba, Tilemap, UserData};
 
 /// Opaque identity for a layer in one sprite.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
@@ -104,6 +104,7 @@ pub struct Layer {
     name: String,
     flags: LayerFlags,
     group: bool,
+    tileset: Option<u32>,
     level: u16,
     blend: BlendMode,
     opacity: u8,
@@ -122,6 +123,7 @@ impl Layer {
             name: name.into(),
             flags,
             group: false,
+            tileset: None,
             level: 0,
             blend: BlendMode::Normal,
             opacity: 255,
@@ -142,6 +144,13 @@ impl Layer {
     pub fn group(name: impl Into<String>) -> Self {
         Self {
             group: true,
+            ..Self::image(name)
+        }
+    }
+
+    pub fn tilemap(name: impl Into<String>, tileset: u32) -> Self {
+        Self {
+            tileset: Some(tileset),
             ..Self::image(name)
         }
     }
@@ -188,6 +197,22 @@ impl Layer {
 
     pub fn is_group(&self) -> bool {
         self.group
+    }
+
+    pub fn is_tilemap(&self) -> bool {
+        self.tileset.is_some()
+    }
+
+    pub fn tileset(&self) -> Option<u32> {
+        self.tileset
+    }
+
+    pub fn set_tileset(&mut self, tileset: u32) -> Result<()> {
+        if self.tileset.is_none() {
+            return Err(Error::Invalid("layer is not a tilemap"));
+        }
+        self.tileset = Some(tileset);
+        Ok(())
     }
 
     /// The Smart Object data of a Smart Object layer.
@@ -248,6 +273,7 @@ impl Layer {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CelData {
     Pixels(Image),
+    Tilemap(Tilemap),
     Link(u16),
 }
 
@@ -269,6 +295,17 @@ impl Cel {
             z: 0,
             opacity: 255,
             data: CelData::Pixels(image),
+            user_data: UserData::default(),
+        }
+    }
+
+    pub fn tilemap(tilemap: Tilemap) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            z: 0,
+            opacity: 255,
+            data: CelData::Tilemap(tilemap),
             user_data: UserData::default(),
         }
     }

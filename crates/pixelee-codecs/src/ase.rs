@@ -6,11 +6,12 @@ use crate::{Error, Project, Result};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use pixelee_core::smart_object::{OVERRIDES_EXTENSION, PROPERTIES_EXTENSION};
 use pixelee_core::{
-    BlendMode, Cel, CelData, CelExtra, ColorProfile, ColorProfileKind, Depth, Image, Layer,
-    LayerFlags, LayerId, MAX_PROPERTY_DEPTH, PaletteEntry, PixelRatio, PropertyMap, PropertyMaps,
-    PropertyPoint, PropertyRect, PropertySize, PropertyType, PropertyValue, Slice, SliceBounds,
-    SliceCenter, SliceKey, SlicePivot, Sprite, SpriteGrid, Tag, TagDirection, UnknownChunk,
-    UserData,
+    BlendMode, Cel, CelData, CelExtra, ColorProfile, ColorProfileKind, Depth, ExternalTileset,
+    Image, Layer, LayerFlags, LayerId, MAX_PROPERTY_DEPTH, PaletteEntry, PixelRatio, PropertyMap,
+    PropertyMaps, PropertyPoint, PropertyRect, PropertySize, PropertyType, PropertyValue, Slice,
+    SliceBounds, SliceCenter, SliceKey, SlicePivot, Sprite, SpriteGrid, TILESET_FLAG_EMBEDDED,
+    TILESET_FLAG_EXTERNAL, TILESET_KNOWN_FLAGS, Tag, TagDirection, Tile, TileMasks, Tilemap,
+    Tileset, UnknownChunk, UserData,
 };
 use pixelee_core::{ExternalFile, ExternalFiles, ExternalKind, LayerFlag, SmartObject};
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,6 +38,7 @@ const SLICE_HAS_NINE_PATCH: u32 = 1;
 const SLICE_HAS_PIVOT: u32 = 2;
 const TILESET: u16 = 0x2023;
 const MAX_PALETTE: usize = 65_536;
+const MAX_EXTERNAL_TILES: u32 = 65_536;
 const MAX_DECODED_BYTES: usize = 256 * 1024 * 1024;
 
 const ASE_BLEND_MODES: [BlendMode; 19] = [
@@ -144,6 +146,8 @@ enum Anchor {
     Cel(LayerId),
     Tag(usize),
     Slice(usize),
+    Tileset(usize),
+    Tile { tileset: usize, tile: usize },
     Opaque,
 }
 
@@ -323,6 +327,34 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                             sprite.set_slice_user_data(index, data)?;
                             anchor = Anchor::Opaque;
                         }
+                        Anchor::Tileset(tileset_index) => {
+                            sprite.set_tileset_user_data(tileset_index, data)?;
+                            let tile_count = sprite
+                                .tileset(tileset_index)
+                                .map_or(0, |tileset| tileset.tiles().len());
+                            anchor = if tile_count > 0 {
+                                Anchor::Tile {
+                                    tileset: tileset_index,
+                                    tile: 0,
+                                }
+                            } else {
+                                Anchor::Opaque
+                            };
+                        }
+                        Anchor::Tile { tileset, tile } => {
+                            sprite.set_tile_user_data(tileset, tile, data)?;
+                            let tile_count = sprite
+                                .tileset(tileset)
+                                .map_or(0, |tileset| tileset.tiles().len());
+                            anchor = if tile + 1 < tile_count {
+                                Anchor::Tile {
+                                    tileset,
+                                    tile: tile + 1,
+                                }
+                            } else {
+                                Anchor::Opaque
+                            };
+                        }
                         Anchor::Opaque => {
                             unhandled.insert(kind);
                         }
@@ -393,7 +425,18 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
                     }
                     last_cel = None;
                 }
-                MASK_DEPRECATED | PATH_UNUSED | TILESET => {
+                TILESET => {
+                    if let Some(tileset) = read_tileset(&mut chunk, depth, &mut decoded_bytes)? {
+                        let index = sprite.tilesets().len();
+                        sprite.add_tileset(tileset)?;
+                        anchor = Anchor::Tileset(index);
+                    } else {
+                        unhandled.insert(kind);
+                        anchor = Anchor::Opaque;
+                    }
+                    last_cel = None;
+                }
+                MASK_DEPRECATED | PATH_UNUSED => {
                     unhandled.insert(kind);
                     anchor = Anchor::Opaque;
                     last_cel = None;
@@ -494,15 +537,12 @@ fn read_color_profile(chunk: &mut Bytes<'_>) -> Result<Option<ColorProfile>> {
 
 fn read_layer(chunk: &mut Bytes<'_>, uuids: bool) -> Result<(Layer, u16)> {
     let flags = chunk.u16()?;
-    let group = match chunk.u16()? {
-        0 => false,
-        1 => true,
-        kind => {
-            return Err(Error::Unsupported(format!(
-                "unsupported ASE layer type {kind}"
-            )));
-        }
-    };
+    let layer_type = chunk.u16()?;
+    if layer_type > 2 {
+        return Err(Error::Unsupported(format!(
+            "unsupported ASE layer type {layer_type}"
+        )));
+    }
     let level = chunk.u16()?;
     chunk.skip(4)?;
     let raw_blend = chunk.u16()?;
@@ -513,7 +553,14 @@ fn read_layer(chunk: &mut Bytes<'_>, uuids: bool) -> Result<(Layer, u16)> {
     let opacity = chunk.u8()?;
     chunk.skip(3)?;
     let name = chunk.string()?;
-    let mut layer = if group {
+    let tileset_index = if layer_type == 2 {
+        Some(chunk.u32()?)
+    } else {
+        None
+    };
+    let mut layer = if let Some(tileset_index) = tileset_index {
+        Layer::tilemap(name, tileset_index)
+    } else if layer_type == 1 {
         Layer::group(name)
     } else if flags & LayerFlag::SmartObject as u16 != 0 {
         // Its fields arrive with the layer's user data.
@@ -632,6 +679,18 @@ fn unresolved_extensions(sprite: &Sprite) -> Vec<String> {
     for slice in sprite.slices() {
         data.push((format!("slice \"{}\"", slice.name()), slice.user_data()));
     }
+    for tileset in sprite.tilesets() {
+        data.push((
+            format!("tileset \"{}\"", tileset.name()),
+            tileset.user_data(),
+        ));
+        for (index, tile) in tileset.tiles().iter().enumerate() {
+            data.push((
+                format!("tile {index} of tileset \"{}\"", tileset.name()),
+                tile.user_data(),
+            ));
+        }
+    }
     let files = sprite.external_files();
     let mut warnings = Vec::new();
     for (owner, data) in data {
@@ -732,6 +791,54 @@ fn read_cel(
                 image.replace_bytes(&scratch[..length])?;
             }
             CelData::Pixels(image)
+        }
+        3 => {
+            let width = chunk.u16()?;
+            let height = chunk.u16()?;
+            let bits_per_tile = chunk.u16()?;
+            let id_mask = chunk.u32()?;
+            let x_mask = chunk.u32()?;
+            let y_mask = chunk.u32()?;
+            let d_mask = chunk.u32()?;
+            chunk.skip(10)?;
+            let masks = TileMasks::new(bits_per_tile, id_mask, x_mask, y_mask, d_mask)?;
+            let bytes_per_tile = usize::from(bits_per_tile / 8);
+            let count = usize::from(width) * usize::from(height);
+            let length = count
+                .checked_mul(bytes_per_tile)
+                .ok_or(Error::Invalid("ASE tilemap dimensions overflow"))?;
+            if length > pixelee_core::MAX_IMAGE_BYTES || *total + length > MAX_DECODED_BYTES {
+                return Err(Error::Invalid("ASE tilemap data exceeds the image limits"));
+            }
+            *total += length;
+            let required = length + 1;
+            if scratch.len() < required {
+                scratch.resize(required, 0);
+            }
+            let mut decoder = Decompress::new(true);
+            let status = decoder
+                .decompress(
+                    chunk.remaining,
+                    &mut scratch[..required],
+                    FlushDecompress::Finish,
+                )
+                .map_err(|_| Error::Invalid("invalid zlib stream in ASE tilemap cel"))?;
+            if status != Status::StreamEnd || decoder.total_out() != length as u64 {
+                return Err(Error::Invalid(
+                    "wrong decompressed size for ASE tilemap cel",
+                ));
+            }
+            let mut entries = Vec::with_capacity(count);
+            for raw in scratch[..length].chunks_exact(bytes_per_tile) {
+                let word = match bytes_per_tile {
+                    1 => u32::from(raw[0]),
+                    2 => u32::from(u16::from_le_bytes([raw[0], raw[1]])),
+                    4 => u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
+                    _ => unreachable!("validated bits_per_tile"),
+                };
+                entries.push(masks.decode_word(word));
+            }
+            CelData::Tilemap(Tilemap::with_masks(width, height, masks, entries)?)
         }
         _ => {
             return Err(Error::Unsupported(format!(
@@ -887,6 +994,81 @@ fn read_slice(chunk: &mut Bytes<'_>) -> Result<Option<Slice>> {
         return Ok(None);
     }
     Ok(Some(Slice::with_keys(name, keys)))
+}
+
+fn read_tileset(chunk: &mut Bytes<'_>, depth: Depth, total: &mut usize) -> Result<Option<Tileset>> {
+    let id = chunk.u32()?;
+    let flags = chunk.u32()?;
+    let num_tiles = chunk.u32()?;
+    let tile_width = chunk.u16()?;
+    let tile_height = chunk.u16()?;
+    let base_index = chunk.i16()?;
+    let reserved = chunk.array::<14>()?;
+    let name = chunk.string()?;
+    if flags & !TILESET_KNOWN_FLAGS != 0 || reserved != [0; 14] {
+        return Ok(None);
+    }
+    if tile_width == 0 || tile_height == 0 {
+        return Err(Error::Invalid("ASE tileset tile size must be positive"));
+    }
+    let external = if flags & TILESET_FLAG_EXTERNAL != 0 {
+        Some(ExternalTileset {
+            file_id: chunk.u32()?,
+            tileset_id: chunk.u32()?,
+        })
+    } else {
+        None
+    };
+    let tiles = if flags & TILESET_FLAG_EMBEDDED != 0 {
+        let compressed_len = chunk.u32()? as usize;
+        let compressed = chunk.take(compressed_len)?;
+        if !chunk.remaining.is_empty() {
+            return Ok(None);
+        }
+        let tile_pixels_len = usize::from(tile_width) * usize::from(tile_height) * depth.channels();
+        let tile_count = usize::try_from(num_tiles)
+            .map_err(|_| Error::Invalid("ASE tileset count exceeds limits"))?;
+        let total_len = tile_count
+            .checked_mul(tile_pixels_len)
+            .ok_or(Error::Invalid("ASE tileset exceeds size limits"))?;
+        if total_len > pixelee_core::MAX_IMAGE_BYTES || *total + total_len > MAX_DECODED_BYTES {
+            return Err(Error::Invalid("ASE tileset data exceeds the image limits"));
+        }
+        *total += total_len;
+        let mut raw = vec![0u8; total_len + 1];
+        let mut decoder = Decompress::new(true);
+        let status = decoder
+            .decompress(compressed, &mut raw, FlushDecompress::Finish)
+            .map_err(|_| Error::Invalid("invalid zlib stream in ASE tileset"))?;
+        if status != Status::StreamEnd || decoder.total_out() != total_len as u64 {
+            return Err(Error::Invalid("wrong decompressed size for ASE tileset"));
+        }
+        let mut tiles = Vec::with_capacity(tile_count);
+        for chunk_bytes in raw[..total_len].chunks_exact(tile_pixels_len) {
+            let image = Image::from_bytes(tile_width, tile_height, depth, chunk_bytes.to_vec())?;
+            tiles.push(Tile::new(image));
+        }
+        tiles
+    } else {
+        if !chunk.remaining.is_empty() {
+            return Ok(None);
+        }
+        if num_tiles > MAX_EXTERNAL_TILES {
+            return Err(Error::Invalid("ASE external tileset exceeds tile limit"));
+        }
+        (0..num_tiles).map(|_| Tile::metadata_only()).collect()
+    };
+    Ok(Some(Tileset::from_parts(
+        id,
+        name,
+        flags,
+        base_index,
+        tile_width,
+        tile_height,
+        depth,
+        external,
+        tiles,
+    )?))
 }
 
 fn read_user_data(chunk: &mut Bytes<'_>) -> Result<(UserData, bool)> {
@@ -1098,6 +1280,9 @@ pub fn encode_with_options(
             if !files.is_empty() {
                 chunks.external_files(&files)?;
             }
+            for tileset in sprite.tilesets() {
+                chunks.tileset(tileset, sprite.depth)?;
+            }
             for (layer, uuid) in sprite.layers().iter().zip(&uuids) {
                 chunks.layer(layer, *uuid, keys)?;
             }
@@ -1286,7 +1471,14 @@ impl Chunks {
     ) -> Result<()> {
         let mut bytes = Vec::new();
         push16(&mut bytes, layer.flags().bits());
-        push16(&mut bytes, u16::from(layer.is_group()));
+        let layer_type = if layer.is_group() {
+            1
+        } else if layer.is_tilemap() {
+            2
+        } else {
+            0
+        };
+        push16(&mut bytes, layer_type);
         push16(&mut bytes, layer.level());
         bytes.extend_from_slice(&[0; 4]);
         let blend = ASE_BLEND_MODES
@@ -1296,6 +1488,9 @@ impl Chunks {
         push16(&mut bytes, blend as u16);
         bytes.extend_from_slice(&[layer.opacity(), 0, 0, 0]);
         push_string(&mut bytes, layer.name())?;
+        if let Some(tileset_index) = layer.tileset() {
+            push32(&mut bytes, tileset_index);
+        }
         if let Some(uuid) = uuid {
             bytes.extend_from_slice(&uuid);
         }
@@ -1408,6 +1603,55 @@ impl Chunks {
         self.user_data(slice.user_data(), false)
     }
 
+    fn tileset(&mut self, tileset: &Tileset, depth: Depth) -> Result<()> {
+        if tileset.depth() != depth {
+            return Err(Error::Invalid(
+                "ASE tileset depth differs from the sprite depth",
+            ));
+        }
+        let mut bytes = Vec::new();
+        push32(&mut bytes, tileset.id());
+        push32(&mut bytes, tileset.flags());
+        push32(&mut bytes, count32(tileset.tiles().len())?);
+        push16(&mut bytes, tileset.tile_width());
+        push16(&mut bytes, tileset.tile_height());
+        bytes.extend_from_slice(&tileset.base_index().to_le_bytes());
+        bytes.extend_from_slice(&[0; 14]);
+        push_string(&mut bytes, tileset.name())?;
+        if let Some(ext) = tileset.external() {
+            push32(&mut bytes, ext.file_id);
+            push32(&mut bytes, ext.tileset_id);
+        }
+        if tileset.flags() & TILESET_FLAG_EMBEDDED != 0 {
+            let mut raw = Vec::new();
+            for tile in tileset.tiles() {
+                let img = tile.image().ok_or(Error::Invalid(
+                    "embedded tileset requires pixel data on every tile",
+                ))?;
+                raw.extend_from_slice(&img.to_bytes());
+            }
+            let mut compressor = ZlibEncoder::new(Vec::new(), Compression::default());
+            compressor.write_all(&raw)?;
+            let compressed = compressor.finish()?;
+            push32(&mut bytes, count32(compressed.len())?);
+            bytes.extend_from_slice(&compressed);
+        }
+        self.push(TILESET, &bytes)?;
+        let last_tile_ud = tileset
+            .tiles()
+            .iter()
+            .rposition(|tile| *tile.user_data() != UserData::default());
+        if last_tile_ud.is_some() || *tileset.user_data() != UserData::default() {
+            self.user_data(tileset.user_data(), last_tile_ud.is_some())?;
+            if let Some(last) = last_tile_ud {
+                for tile in &tileset.tiles()[..=last] {
+                    self.user_data(tile.user_data(), true)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn cel_extra(&mut self, extra: &CelExtra) -> Result<()> {
         let mut bytes = Vec::with_capacity(36);
         push32(&mut bytes, extra.flags());
@@ -1436,6 +1680,7 @@ impl Chunks {
             CelData::Link(_) => 1,
             CelData::Pixels(_) if raw_cels => 0,
             CelData::Pixels(_) => 2,
+            CelData::Tilemap(_) => 3,
         };
         push16(&mut bytes, kind);
         bytes.extend_from_slice(&cel.z.to_le_bytes());
@@ -1457,6 +1702,30 @@ impl Chunks {
                     compressor.write_all(&image.to_bytes())?;
                     bytes = compressor.finish()?;
                 }
+            }
+            CelData::Tilemap(map) => {
+                let masks = map.masks();
+                push16(&mut bytes, map.width());
+                push16(&mut bytes, map.height());
+                push16(&mut bytes, masks.bits_per_tile());
+                push32(&mut bytes, masks.id_mask());
+                push32(&mut bytes, masks.x_mask());
+                push32(&mut bytes, masks.y_mask());
+                push32(&mut bytes, masks.d_mask());
+                bytes.extend_from_slice(&[0; 10]);
+                let mut raw = Vec::new();
+                for &entry in map.tiles() {
+                    let word = masks.encode_word(entry)?;
+                    match masks.bits_per_tile() {
+                        8 => raw.push(word as u8),
+                        16 => raw.extend_from_slice(&(word as u16).to_le_bytes()),
+                        32 => raw.extend_from_slice(&word.to_le_bytes()),
+                        _ => unreachable!("validated bits_per_tile"),
+                    }
+                }
+                let mut compressor = ZlibEncoder::new(bytes, Compression::default());
+                compressor.write_all(&raw)?;
+                bytes = compressor.finish()?;
             }
         }
         self.push(CEL, &bytes)?;
