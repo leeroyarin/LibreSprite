@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod command;
+mod range;
 mod sprite;
 mod storage;
 
@@ -18,8 +19,19 @@ use boa_engine::{
     property::Attribute,
     vm::RuntimeLimits,
 };
-use pixelee_core::{Depth, Layer, LayerId, Sprite};
+use pixelee_core::{CelRange, Depth, Layer, LayerId, Sprite};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+
+pub use range::{EditHost, RangeEdit, RangeRequest, SmartFields};
+
+/// Host services a script run can use besides its document.
+#[derive(Default)]
+pub struct Hooks {
+    /// What `app.range` starts as.
+    pub range: Option<CelRange>,
+    /// Runs `app.range` edits; without it they throw.
+    pub edits: Option<Box<dyn EditHost>>,
+}
 
 const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
 
@@ -35,6 +47,8 @@ pub(crate) struct Host {
     pub(crate) event_handler_sym: JsSymbol,
     pub(crate) transaction_depth: usize,
     pub(crate) critical_depth: usize,
+    pub(crate) range: Option<CelRange>,
+    pub(crate) edits: Option<Box<dyn EditHost>>,
 }
 
 pub struct Input<'a> {
@@ -69,6 +83,16 @@ pub fn run_with_events(
     input: Input<'_>,
     events: &[&[EventArg<'_>]],
 ) -> Result<Option<Sprite>, Error> {
+    run_with_hooks(input, events, Hooks::default())
+}
+
+/// [`run_with_events`] with the host services in `hooks`.
+pub fn run_with_hooks(
+    input: Input<'_>,
+    events: &[&[EventArg<'_>]],
+    hooks: Hooks,
+) -> Result<Option<Sprite>, Error> {
+    let Hooks { range, edits } = hooks;
     if input.source.len() > MAX_SCRIPT_BYTES {
         return Err(Error("script exceeds the size limit".into()));
     }
@@ -106,6 +130,8 @@ pub fn run_with_events(
         event_handler_sym: event_handler_sym.clone(),
         transaction_depth: 0,
         critical_depth: 0,
+        range: range.filter(|range| input.sprite.is_some() && !range.is_empty()),
+        edits,
     };
     context.insert_data(RefCell::new(host_state));
     install_api(&mut context).map_err(js_error)?;

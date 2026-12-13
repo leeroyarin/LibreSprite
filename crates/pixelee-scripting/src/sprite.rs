@@ -81,6 +81,7 @@ pub(crate) fn build_app_object(context: &mut Context) -> JsResult<JsObject> {
         let state = crate::host(context)?.borrow();
         (state.version.clone(), state.headless)
     };
+    let range = crate::range::build_range_object(context)?;
 
     Ok(ObjectInitializer::new(context)
         .property(js_string!("isHeadless"), headless, Attribute::READONLY)
@@ -136,6 +137,7 @@ pub(crate) fn build_app_object(context: &mut Context) -> JsResult<JsObject> {
             None,
             Attribute::READONLY,
         )
+        .property(js_string!("range"), range, Attribute::READONLY)
         .function(
             NativeFunction::from_fn_ptr(crate::transaction),
             js_string!("transaction"),

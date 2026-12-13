@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use crate::{Result, VERSION};
+use pixelee_codecs::Project;
+use pixelee_core::Sprite;
+use pixelee_editor::commands::smart_object::{SmartTransform, TransformFields, TransformScope};
+use pixelee_editor::smart_object::{NativeFiles, SourceCache, Sources};
+use pixelee_editor::tools::Brush;
 use pixelee_editor::{Document, Edit};
+use pixelee_scripting::{EditHost, RangeEdit, RangeRequest};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub fn run(
     path: &Path,
@@ -18,6 +24,11 @@ pub fn run(
     File::open(path)?
         .take(1024 * 1024 + 1)
         .read_to_end(&mut source)?;
+    let edits = StudioEdits {
+        cache: SourceCache::new(),
+        folder: filename.and_then(Path::parent).map(Path::to_path_buf),
+    };
+    let range = document.as_deref().and_then(Document::range).cloned();
     let filename = filename.map_or_else(Default::default, Path::to_string_lossy);
     let input = pixelee_scripting::Input {
         source: &source,
@@ -32,13 +43,119 @@ pub fn run(
         headless,
         storage,
     };
-    let sprite =
-        pixelee_scripting::run(input).map_err(|error| format!("{}: {error}", path.display()))?;
+    let hooks = pixelee_scripting::Hooks {
+        range,
+        edits: Some(Box::new(edits)),
+    };
+    let sprite = pixelee_scripting::run_with_hooks(input, &[], hooks)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     match (document, sprite) {
         (Some(document), Some(sprite)) => Ok(document.replace_sprite(sprite)?),
         _ => Ok(None),
     }
 }
+
+/// Runs a script's range edits with the editor's range commands, on a
+/// scratch document holding the script's sprite.
+struct StudioEdits {
+    cache: SourceCache,
+    /// The folder of the document's file, where Smart Object sources resolve.
+    folder: Option<PathBuf>,
+}
+
+impl EditHost for StudioEdits {
+    fn edit_range(
+        &mut self,
+        request: RangeRequest<'_>,
+    ) -> std::result::Result<Option<Sprite>, String> {
+        let RangeRequest {
+            sprite,
+            range,
+            layer,
+            frame,
+            edit,
+        } = request;
+        let mut document = Document::new(Project::new(sprite.clone()));
+        if let Some(layer) = layer {
+            document.set_layer(layer);
+        }
+        document.set_frame(frame);
+        let sources = Sources {
+            cache: &mut self.cache,
+            files: &NativeFiles,
+            host_folder: self.folder.as_deref(),
+        };
+        // A zero turn or a unit scale changes nothing, as a handle drag
+        // that ends where it began.
+        if matches!(edit, &RangeEdit::Rotate(d) if d == 0.0)
+            || matches!(edit, &RangeEdit::Scale(r) if r == 1.0)
+        {
+            return Ok(None);
+        }
+        let smart = |change| (TransformScope::Range(range), change);
+        let session = document.session_mut();
+        let result = match edit {
+            &RangeEdit::Move { dx, dy } => session
+                .move_range(range, layer, frame, dx, dy, None)
+                .map(drop),
+            &RangeEdit::Cut { background } => session.cut_range(range, background).map(drop),
+            &RangeEdit::Clear { background } => session.clear_range(range, background).map(drop),
+            &RangeEdit::Fill(color) => session.fill_range(range, color).map(drop),
+            &RangeEdit::Stroke(color) => session.stroke_range(range, color).map(drop),
+            &RangeEdit::Shift { dx, dy } => session.shift_range(range, dx, dy).map(drop),
+            &RangeEdit::Flip { flip, background } => session
+                .flip_range_with_sources(range, flip, background, sources)
+                .map(drop),
+            &RangeEdit::Rotate(degrees) => session
+                .rotate_range_with_sources(range, degrees, sources)
+                .map(drop),
+            &RangeEdit::Scale(ratio) => {
+                let (scope, change) = smart(SmartTransform::Scale(ratio));
+                session
+                    .transform_smart_objects(scope, change, sources)
+                    .map(drop)
+            }
+            RangeEdit::Transform(fields) => {
+                let (scope, change) = smart(SmartTransform::Fields(TransformFields {
+                    reset: fields.reset,
+                    angle: fields.angle,
+                    scale_x: fields.scale_x,
+                    scale_y: fields.scale_y,
+                    flip_h: fields.flip_h,
+                    flip_v: fields.flip_v,
+                }));
+                session
+                    .transform_smart_objects(scope, change, sources)
+                    .map(drop)
+            }
+            RangeEdit::Paint { points, color } => {
+                document.set_range(Some(range.clone()));
+                paint(&mut document, points, *color)
+            }
+        };
+        result.map_err(|error| error.to_string())?;
+        Ok((document.session().revision() > 0).then(|| document.sprite().clone()))
+    }
+}
+
+/// A pencil stroke through `points`, replayed by the document on its range.
+fn paint(
+    document: &mut Document,
+    points: &[(u16, u16)],
+    color: pixelee_core::Rgba,
+) -> pixelee_codecs::Result<()> {
+    let mut pencil = Brush::pencil();
+    let (first, rest) = points.split_first().expect("a stroke has a point");
+    document.press(&mut pencil, *first, color)?;
+    for &point in rest {
+        document.drag(&mut pencil, point, color)?;
+    }
+    document.release(&mut pencil, color)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod range_e2e;
 
 #[cfg(test)]
 mod tests {
