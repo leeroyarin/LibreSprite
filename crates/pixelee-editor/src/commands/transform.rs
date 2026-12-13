@@ -21,7 +21,7 @@ use pixelee_core::{
 pub use pixelee_core::rotate::{Flip, Turn};
 
 use crate::commands::clipboard::{ClipboardImage, clear_mask, clear_value, trim_cel};
-use crate::session::{cel_bounds, clip, union};
+use crate::session::{cel_bounds, cel_move_bounds, clip, union};
 use crate::{Edit, Modifiers, Position, Region, Session};
 
 /// A rectangle with fractional coordinates. A negative width or height
@@ -238,7 +238,7 @@ impl MovingPixels {
             None => {
                 let layer = layer.ok_or(Error::Invalid("missing layer"))?;
                 let info = sprite.layer(layer).ok_or(Error::Invalid("missing layer"))?;
-                if info.is_group() {
+                if info.is_group() || info.is_tilemap() {
                     return Err(Error::Invalid("choose an image layer"));
                 }
                 if !info.visible() {
@@ -754,7 +754,11 @@ fn range_targets(
         .ok_or(Error::Invalid("All selected layers are locked"))?;
     let shared = sprite.image(primary.frame, primary.layer);
     let mut targets = vec![(primary.frame, primary.layer)];
-    for target in range.cels_for(sprite, CelTarget::Pixels) {
+    for target in range
+        .cels_for(sprite, CelTarget::Pixels)
+        .into_iter()
+        .filter(|cel| !sprite.layer(cel.layer).is_some_and(Layer::is_tilemap))
+    {
         let image = sprite.image(target.frame, target.layer);
         let linked = target.layer == primary.layer
             && image.zip(shared).is_some_and(|(a, b)| std::ptr::eq(a, b));
@@ -1103,9 +1107,9 @@ impl Session {
                 if sprite.cel(linked, layer) == Some(&cel) {
                     continue;
                 }
-                let old = cel_bounds(sprite, linked, layer).expect("linked frames have cels");
+                let old = cel_move_bounds(sprite, linked, layer).expect("linked frames have cels");
                 sprite.set_cel(linked, layer, cel)?;
-                let new = cel_bounds(sprite, linked, layer).expect("the cel was set");
+                let new = cel_move_bounds(sprite, linked, layer).expect("the cel was set");
                 let moved = union(old, new);
                 area = Some(area.map_or(moved, |area| union(area, moved)));
                 changed = true;

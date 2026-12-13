@@ -2,12 +2,15 @@
 
 use pixelee_codecs::Project;
 use pixelee_core::{
-    CelRange, Depth, Image, Layer, LayerId, Mask, Rect, Rgba, Sprite, SpriteGrid, TileEntry,
-    Tileset,
+    CelData, CelRange, Depth, Image, InkType, Layer, LayerId, Mask, Rect, Rgba, Sprite, SpriteGrid,
+    TileEntry, Tileset,
 };
 use pixelee_editor::commands::layer::LayerCommand;
 use pixelee_editor::commands::select::SelectCommand;
-use pixelee_editor::tools::{Brush, PaintBucket, Picker, ShapeTool, tilemap};
+use pixelee_editor::commands::transform::Flip;
+use pixelee_editor::tools::{
+    Brush, Contour, FillReference, InkOptions, PaintBucket, Picker, ShapeTool, tilemap,
+};
 use pixelee_editor::{Button, Document, Session, TilePixelMode, TilemapMode};
 
 const CLEAR: Rgba = [0, 0, 0, 0];
@@ -350,4 +353,225 @@ fn draw_tiles_respects_selection_preview_fill_picker_and_move_range() {
         .unwrap();
     let after = session.sprite().cel(0, layer).map(|c| (c.x, c.y)).unwrap();
     assert_eq!(after, (before.0 + 2, before.1 + 2));
+}
+
+#[test]
+fn restore_tiles_shrinks_preview_padding_and_preserves_linked_cel() {
+    let grid = SpriteGrid::new(0, 0, 2, 2);
+    let (mut document, layer, _) = tile_document(8, 8, grid);
+    document.set_tilemap_mode(TilemapMode::Tiles);
+    document.set_foreground_tile(TileEntry::new(1, false, false, false));
+
+    let mut pencil = Brush::pencil();
+    document.press(&mut pencil, (4, 4), RED).unwrap();
+    document.release(&mut pencil, RED).unwrap();
+    let mut sprite = document.sprite().clone();
+    sprite.append_frame(100).unwrap();
+    let mut link = sprite.cel(0, layer).unwrap().clone();
+    link.data = CelData::Link(0);
+    sprite.set_cel(1, layer, link).unwrap();
+    document.replace_sprite(sprite).unwrap();
+
+    // Drag rectangle from (4, 4) -> (0, 0) -> (4, 4) on frame 0: must shrink back to 1x1 at (4, 4).
+    document.set_foreground_tile(TileEntry::new(2, false, false, false));
+    let mut rect_tool = ShapeTool::rectangle();
+    document.press(&mut rect_tool, (4, 4), RED).unwrap();
+    document.drag(&mut rect_tool, (0, 0), RED).unwrap();
+    assert_eq!(
+        document
+            .sprite()
+            .tilemap(0, layer)
+            .map(|m| (m.width(), m.height())),
+        Some((3, 3))
+    );
+    document.drag(&mut rect_tool, (4, 4), RED).unwrap();
+    document.release(&mut rect_tool, RED).unwrap();
+    let cel0 = document.sprite().cel(0, layer).unwrap();
+    let map0 = document.sprite().tilemap(0, layer).unwrap();
+    assert_eq!((cel0.x, cel0.y, map0.width(), map0.height()), (4, 4, 1, 1));
+    assert_eq!(map0.get(0, 0), Some(TileEntry::new(2, false, false, false)));
+
+    // Drag filled rectangle on linked frame 1 from (4, 4) -> (0, 0) -> (4, 4) with tile 2
+    // (same as linked frame 0): shrinks back to 1x1 at (4, 4) and restores CelData::Link(0)!
+    document.set_frame(1);
+    document.set_foreground_tile(TileEntry::new(2, false, false, false));
+    let mut filled_rect = ShapeTool::filled_rectangle();
+    document.press(&mut filled_rect, (4, 4), RED).unwrap();
+    document.drag(&mut filled_rect, (0, 0), RED).unwrap();
+    assert_eq!(
+        document
+            .sprite()
+            .tilemap(1, layer)
+            .map(|m| (m.width(), m.height())),
+        Some((3, 3))
+    );
+    document.drag(&mut filled_rect, (4, 4), RED).unwrap();
+    document.release(&mut filled_rect, RED).unwrap();
+    let cel1 = document.sprite().cel(1, layer).unwrap();
+    let map1 = document.sprite().tilemap(1, layer).unwrap();
+    assert_eq!((cel1.x, cel1.y, map1.width(), map1.height()), (4, 4, 1, 1));
+    assert!(matches!(cel1.data, CelData::Link(0)));
+}
+
+#[test]
+fn tilemap_clear_flip_rotate_and_shift_do_not_error_or_panic() {
+    let grid = SpriteGrid::new(0, 0, 2, 2);
+    let (mut document, layer, _) = tile_document(8, 8, grid);
+    document.set_tilemap_mode(TilemapMode::Tiles);
+    document.set_foreground_tile(TileEntry::new(1, false, false, false));
+    let mut pencil = Brush::pencil();
+    document.press(&mut pencil, (0, 0), RED).unwrap();
+    document.release(&mut pencil, RED).unwrap();
+
+    // Selection extending past cel bounds must not cause clear() or flip_cel() to error/panic.
+    document
+        .select(SelectCommand::Set(Mask::from_rect(rect(0, 0, 4, 4))))
+        .unwrap();
+    document.clear().unwrap();
+    document
+        .select(SelectCommand::Set(Mask::from_rect(rect(0, 0, 4, 4))))
+        .unwrap();
+    document
+        .session_mut()
+        .flip_cel(0, layer, Flip::Horizontal, [0; 4])
+        .unwrap();
+
+    // Mixed image + tilemap range transforms keep image layers working and skip tilemaps safely.
+    let (img_layer, _) = document.session_mut().add_layer().unwrap();
+    document.set_layer(img_layer);
+    document
+        .session_mut()
+        .paint(0, img_layer, &[(0, 0)], RED)
+        .unwrap();
+    let range = CelRange::of_cels([img_layer, layer], [0]);
+    document
+        .session_mut()
+        .flip_range(&range, Flip::Horizontal, [0; 4])
+        .unwrap();
+    document.session_mut().rotate_range(&range, 90.0).unwrap();
+    document.session_mut().shift_range(&range, 1, 0).unwrap();
+    document.session_mut().fill_range(&range, GREEN).unwrap();
+}
+
+#[test]
+fn move_range_and_range_stroke_replay_include_tilemap_cels() {
+    let grid = SpriteGrid::new(0, 0, 2, 2);
+    let (mut document, layer, _) = tile_document(8, 4, grid);
+    document.set_tilemap_mode(TilemapMode::Tiles);
+    document.set_foreground_tile(TileEntry::new(1, false, false, false));
+
+    let mut sprite = document.sprite().clone();
+    sprite.append_frame(100).unwrap();
+    sprite
+        .paint_tiles(0, layer, &[(0, 0)], TileEntry::new(1, false, false, false))
+        .unwrap();
+    sprite
+        .paint_tiles(1, layer, &[(0, 0)], TileEntry::new(1, false, false, false))
+        .unwrap();
+    document.replace_sprite(sprite).unwrap();
+
+    // move_range with active=None finds the tilemap cel and moves it cleanly.
+    let range = CelRange::of_cels([layer], [0, 1]);
+    document
+        .session_mut()
+        .move_range(&range, None, 0, 2, 0, None)
+        .unwrap()
+        .expect("move_range moved tilemap cels");
+    assert_eq!(document.sprite().cel(0, layer).map(|c| c.x), Some(2));
+    assert_eq!(document.sprite().cel(1, layer).map(|c| c.x), Some(2));
+
+    // Range paint stroke in Draw Tiles mode replays onto frame 1 as one undo step.
+    document.set_range(Some(range));
+    document.set_foreground_tile(TileEntry::new(2, false, false, false));
+    let mut pencil = Brush::pencil();
+    document.press(&mut pencil, (4, 0), RED).unwrap();
+    document.release(&mut pencil, RED).unwrap();
+    assert_eq!(
+        tilemap::pick_tile(document.sprite(), 0, layer, (4, 0)),
+        Some(TileEntry::new(2, false, false, false))
+    );
+    assert_eq!(
+        tilemap::pick_tile(document.sprite(), 1, layer, (4, 0)),
+        Some(TileEntry::new(2, false, false, false))
+    );
+    assert!(document.undo().is_some());
+    assert_eq!(
+        tilemap::pick_tile(document.sprite(), 1, layer, (4, 0)),
+        None
+    );
+}
+
+#[test]
+fn draw_tiles_guards_pixel_mutations_and_manual_blends_without_double_apply() {
+    let grid = SpriteGrid::new(0, 0, 2, 2);
+    let (mut document, layer, tileset_index) = tile_document(8, 4, grid);
+    document.set_tilemap_mode(TilemapMode::Tiles);
+    document.set_foreground_tile(TileEntry::new(2, false, false, false));
+    let mut pencil = Brush::pencil();
+    document.press(&mut pencil, (0, 0), RED).unwrap();
+    document.release(&mut pencil, RED).unwrap();
+    document.press(&mut pencil, (4, 0), RED).unwrap();
+    document.release(&mut pencil, RED).unwrap();
+
+    let tile2_before = document.sprite().tilesets()[tileset_index]
+        .tile(2)
+        .unwrap()
+        .image()
+        .unwrap()
+        .to_bytes();
+
+    // Blur, Jumble, and PaintBucket(AllLayers) in Draw Tiles mode must NOT mutate shared tile 2.
+    let mut blur = Brush::blur();
+    document.press(&mut blur, (0, 0), RED).unwrap();
+    document.release(&mut blur, RED).unwrap();
+    let mut bucket = PaintBucket::default();
+    bucket.set_reference(FillReference::AllLayers);
+    document.press(&mut bucket, (0, 0), RED).unwrap();
+    document.release(&mut bucket, RED).unwrap();
+    assert_eq!(
+        document.sprite().tilesets()[tileset_index]
+            .tile(2)
+            .unwrap()
+            .image()
+            .unwrap()
+            .to_bytes(),
+        tile2_before
+    );
+
+    // Contour in Draw Tiles mode paints tile 1.
+    document.set_foreground_tile(TileEntry::new(1, false, false, false));
+    let mut contour = Contour::default();
+    document.press(&mut contour, (2, 0), RED).unwrap();
+    document.drag(&mut contour, (2, 2), RED).unwrap();
+    document.release(&mut contour, RED).unwrap();
+    assert_eq!(
+        tilemap::pick_tile(document.sprite(), 0, layer, (2, 0)),
+        Some(TileEntry::new(1, false, false, false))
+    );
+
+    // Manual Draw Pixels with 50% opacity blends from gesture.before without double-applying
+    // when dragging across two instances of tile 2 in one gesture.
+    document.set_tilemap_mode(TilemapMode::Pixels);
+    document.set_tile_pixel_mode(TilePixelMode::Manual);
+    let mut alpha_pencil = Brush::pencil();
+    alpha_pencil.set_ink(InkOptions {
+        ink: InkType::AlphaCompositing,
+        opacity: 128,
+    });
+    document.press(&mut alpha_pencil, (0, 0), RED).unwrap();
+    let after_first = document
+        .sprite()
+        .tilemap_pixel(0, layer, 0, 0)
+        .unwrap()
+        .to_vec();
+    document.drag(&mut alpha_pencil, (4, 0), RED).unwrap();
+    document.release(&mut alpha_pencil, RED).unwrap();
+    let after_second = document
+        .sprite()
+        .tilemap_pixel(0, layer, 0, 0)
+        .unwrap()
+        .to_vec();
+    assert_eq!(after_first, after_second);
+    assert_ne!(after_first.as_slice(), &GREEN);
+    assert_ne!(after_first.as_slice(), &RED);
 }

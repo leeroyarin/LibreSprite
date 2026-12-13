@@ -327,7 +327,13 @@ impl Brush {
             Kind::Pencil | Kind::Eraser => {
                 tilemap::paint_for(context, points, ink, source, self.kind == Kind::Eraser)
             }
-            Kind::Blur | Kind::Jumble => paint(points, ink, source),
+            Kind::Blur | Kind::Jumble => {
+                if tilemap::is_draw_tiles(context) {
+                    Vec::new()
+                } else {
+                    paint(points, ink, source)
+                }
+            }
         }
     }
 
@@ -383,7 +389,13 @@ impl Brush {
                             source,
                             self.kind == Kind::Eraser,
                         ),
-                        Kind::Blur | Kind::Jumble => paint(points, ink_for(image), source),
+                        Kind::Blur | Kind::Jumble => {
+                            if tilemap::is_draw_tiles(context) {
+                                Vec::new()
+                            } else {
+                                paint(points, ink_for(image), source)
+                            }
+                        }
                     });
                     runs.clear();
                 }

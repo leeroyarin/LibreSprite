@@ -319,3 +319,73 @@ fn paint_tile_pixels_manual_edits_shared_tile_and_respects_flips() {
     );
     assert_eq!(sprite.tilesets()[tileset_index].tiles().len(), count_before);
 }
+
+#[test]
+fn convert_to_tilemap_rejects_locked_group_and_reference_and_normalizes_empty_flips() {
+    let mut sprite = Sprite::empty(8, 8, Depth::Rgba).unwrap();
+    sprite.append_frame(100).unwrap();
+
+    let mut locked_group = Layer::group("locked_group");
+    locked_group.set_flag(LayerFlag::Editable, false);
+    let ids = sprite
+        .insert_layer_tree_after(vec![(locked_group, 0), (Layer::image("child"), 1)], None)
+        .unwrap();
+    let child = ids[1];
+    assert!(sprite.convert_to_tilemap(child).is_err());
+
+    let mut reference = Layer::image("ref");
+    reference.set_flag(LayerFlag::Reference, true);
+    let ref_id = sprite.add_layer(reference, 0).unwrap();
+    assert!(sprite.convert_to_tilemap(ref_id).is_err());
+
+    let grid = SpriteGrid::new(0, 0, 2, 2);
+    let (mut tm_sprite, tm_layer, _) = tilemap_sprite(grid, Depth::Rgba);
+    assert!(
+        !tm_sprite
+            .paint_tiles(0, tm_layer, &[(0, 0)], TileEntry::new(0, true, true, false))
+            .unwrap()
+    );
+    assert!(tm_sprite.cel(0, tm_layer).is_none());
+}
+
+#[test]
+fn cel_range_includes_tilemap_cels_and_deduplicates_links() {
+    let grid = SpriteGrid::new(0, 0, 2, 2);
+    let (mut sprite, layer, tileset_index) = tilemap_sprite(grid, Depth::Rgba);
+    sprite.append_frame(100).unwrap();
+    sprite.append_frame(100).unwrap();
+    let tile_img = Image::blank(2, 2, Depth::Rgba, 255).unwrap();
+    sprite
+        .edit_tileset(tileset_index, |ts| ts.push_tile(tile_img))
+        .unwrap()
+        .unwrap();
+    sprite
+        .paint_tiles(0, layer, &[(0, 0)], TileEntry::new(1, false, false, false))
+        .unwrap();
+    let mut link = sprite.cel(0, layer).unwrap().clone();
+    link.data = CelData::Link(0);
+    sprite.set_cel(1, layer, link).unwrap();
+    sprite
+        .paint_tiles(2, layer, &[(2, 0)], TileEntry::new(1, false, false, false))
+        .unwrap();
+
+    let range = pixelee_core::CelRange::of_cels([layer], [0, 1, 2]);
+    assert_eq!(
+        range.cels_for(&sprite, pixelee_core::CelTarget::Move),
+        [
+            pixelee_core::CelRef { layer, frame: 0 },
+            pixelee_core::CelRef { layer, frame: 2 },
+        ]
+    );
+    assert_eq!(
+        range.cels_for(&sprite, pixelee_core::CelTarget::Pixels),
+        [
+            pixelee_core::CelRef { layer, frame: 0 },
+            pixelee_core::CelRef { layer, frame: 2 },
+        ]
+    );
+    assert_eq!(
+        range.primary(&sprite, None, 0, pixelee_core::CelTarget::Move),
+        Some(pixelee_core::CelRef { layer, frame: 0 })
+    );
+}

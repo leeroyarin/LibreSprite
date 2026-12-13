@@ -1249,10 +1249,17 @@ impl Document {
                     ink,
                     source,
                 } => {
+                    let (frame, layer) = cel(self)?;
+                    if self.tilemap_mode == TilemapMode::Tiles
+                        && self.sprite().layer(layer).is_some_and(Layer::is_tilemap)
+                    {
+                        return Err(pixelee_codecs::Error::Invalid(
+                            "switch to Draw Pixels to edit tile pixels",
+                        ));
+                    }
                     if let Some(mask) = self.mask() {
                         points.retain(|&(x, y)| mask.contains(x.into(), y.into()));
                     }
-                    let (frame, layer) = cel(self)?;
                     let edit = self
                         .session
                         .paint_ink(frame, layer, &points, &ink, source)?;
@@ -1260,6 +1267,13 @@ impl Document {
                 }
                 Command::Restore(points) => {
                     let (frame, layer) = cel(self)?;
+                    if self.tilemap_mode == TilemapMode::Tiles
+                        && self.sprite().layer(layer).is_some_and(Layer::is_tilemap)
+                    {
+                        return Err(pixelee_codecs::Error::Invalid(
+                            "switch to Draw Pixels to edit tile pixels",
+                        ));
+                    }
                     let edit = self.session.restore(frame, layer, &points)?;
                     feedback.edits.extend(edit);
                 }

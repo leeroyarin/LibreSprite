@@ -211,7 +211,10 @@ impl Tool for PaintBucket {
 
     fn press(&mut self, context: &ToolContext, at: Position) -> Vec<Command> {
         let mask = context.sprite.selection().active();
-        if tilemap::is_draw_tiles(context) && self.reference == FillReference::ActiveLayer {
+        if tilemap::is_draw_tiles(context) {
+            if self.reference != FillReference::ActiveLayer {
+                return Vec::new();
+            }
             let mut points = Vec::new();
             for seed in symmetric(context, at, (1, 1)) {
                 points.extend(tilemap::flood_tiles(context, seed, self.contiguous, mask));

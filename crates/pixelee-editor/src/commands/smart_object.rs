@@ -538,7 +538,11 @@ impl Session {
         mut sources: Sources,
     ) -> Result<Option<Edit>> {
         let sprite = self.sprite();
-        let cels = range.cels_for(sprite, CelTarget::Pixels);
+        let cels: Vec<_> = range
+            .cels_for(sprite, CelTarget::Pixels)
+            .into_iter()
+            .filter(|cel| !sprite.layer(cel.layer).is_some_and(Layer::is_tilemap))
+            .collect();
         let targets = match sprite.selection().active() {
             Some(_) => Vec::new(),
             None => range_targets(sprite, range),

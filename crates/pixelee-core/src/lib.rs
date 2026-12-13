@@ -671,6 +671,12 @@ impl Sprite {
         }
     }
 
+    /// Returns the frame holding the underlying pixel image or tilemap data for `(frame, layer)`.
+    pub fn cel_source_frame(&self, frame: u16, layer: LayerId) -> Option<u16> {
+        self.image_frame(frame, layer)
+            .or_else(|| self.tilemap_frame(frame, layer))
+    }
+
     pub fn tilemap(&self, frame: u16, layer: LayerId) -> Option<&Tilemap> {
         match &self.cel(self.tilemap_frame(frame, layer)?, layer)?.data {
             CelData::Tilemap(map) => Some(map),
@@ -1090,6 +1096,11 @@ impl Sprite {
         if usize::from(frame) >= self.frames.len() {
             return Err(Error::Invalid("missing frame"));
         }
+        let entry = if entry.is_empty() {
+            TileEntry::EMPTY
+        } else {
+            entry
+        };
         let ts_index = self.paint_tilemap_layer(layer)?;
         let tileset = &self.tilesets[ts_index];
         if !entry.is_empty()

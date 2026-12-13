@@ -408,11 +408,8 @@ impl Sprite {
         }
         let at = self.layer_position(layer)?;
         let info = &self.layers[at];
-        if info.is_group()
-            || info.is_tilemap()
-            || info.is_smart_object()
-            || info.background()
-            || !info.editable()
+        let editable = self.layer_states()[at].editable;
+        if info.is_group() || info.is_tilemap() || protected(info) || info.background() || !editable
         {
             return Err(Error::Invalid(
                 "tilemap conversion needs an editable image layer",

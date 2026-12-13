@@ -303,12 +303,15 @@ impl Session {
         {
             return Ok(None);
         }
-        let had_cel = gesture.before.cel(frame, layer).is_some();
+        let before_cel = gesture.before.cel(frame, layer).cloned();
+        let before_map = gesture.before.tilemap(frame, layer).cloned();
         let mut updates: Vec<(TileEntry, Vec<(u16, u16)>)> = Vec::new();
+        let mut changed_points: Vec<(u16, u16)> = Vec::new();
         for &point in points {
             let before = tile_entry_at(&gesture.before, frame, layer, point);
             let current = tile_entry_at(&self.history.sprite, frame, layer, point);
             if before != current {
+                changed_points.push(point);
                 if let Some((_, group)) = updates.iter_mut().find(|(entry, _)| *entry == before) {
                     group.push(point);
                 } else {
@@ -320,18 +323,86 @@ impl Session {
             return Ok(None);
         }
         self.apply(|sprite| {
+            let region = tile_paint_region(sprite, frame, layer, &changed_points);
             let mut changed = false;
             for (entry, pts) in &updates {
                 changed |= sprite.paint_tiles(frame, layer, pts, *entry)?;
             }
-            if !had_cel
+            if before_cel.is_none()
                 && sprite
                     .tilemap(frame, layer)
                     .is_some_and(|map| map.tiles().iter().all(|tile| tile.is_empty()))
             {
                 changed |= sprite.clear_timeline_cel((frame, layer), None)?;
+            } else if let Some(mut cel) = sprite.cel(frame, layer).cloned()
+                && let pixelee_core::CelData::Tilemap(mut map) = cel.data.clone()
+                && let Some(tileset) = sprite
+                    .layer(layer)
+                    .and_then(|info| sprite.layer_tileset(info))
+            {
+                let tw = i32::from(tileset.tile_width());
+                let th = i32::from(tileset.tile_height());
+                let mut min_x = u16::MAX;
+                let mut min_y = u16::MAX;
+                let mut max_x = 0u16;
+                let mut max_y = 0u16;
+                let mut any = false;
+                for y in 0..map.height() {
+                    for x in 0..map.width() {
+                        if !map.get(x, y).is_some_and(TileEntry::is_empty) {
+                            min_x = min_x.min(x);
+                            min_y = min_y.min(y);
+                            max_x = max_x.max(x);
+                            max_y = max_y.max(y);
+                            any = true;
+                        }
+                    }
+                }
+                if let (Some(bcel), Some(bmap)) = (&before_cel, &before_map)
+                    && (i32::from(bcel.x) - i32::from(cel.x)).rem_euclid(tw) == 0
+                    && (i32::from(bcel.y) - i32::from(cel.y)).rem_euclid(th) == 0
+                {
+                    let bx0 = (i32::from(bcel.x) - i32::from(cel.x)) / tw;
+                    let by0 = (i32::from(bcel.y) - i32::from(cel.y)) / th;
+                    let bx1 = bx0 + i32::from(bmap.width()) - 1;
+                    let by1 = by0 + i32::from(bmap.height()) - 1;
+                    if bx0 >= 0
+                        && by0 >= 0
+                        && bx1 < i32::from(map.width())
+                        && by1 < i32::from(map.height())
+                    {
+                        min_x = min_x.min(bx0 as u16);
+                        min_y = min_y.min(by0 as u16);
+                        max_x = max_x.max(bx1 as u16);
+                        max_y = max_y.max(by1 as u16);
+                        any = true;
+                    }
+                }
+                if any {
+                    let new_w = max_x - min_x + 1;
+                    let new_h = max_y - min_y + 1;
+                    if (min_x, min_y, new_w, new_h) != (0, 0, map.width(), map.height()) {
+                        map.crop(min_x, min_y, new_w, new_h)?;
+                        cel.x = i16::try_from(i32::from(cel.x) + i32::from(min_x) * tw).map_err(
+                            |_| Error::Invalid("tilemap cel position exceeds ASE range"),
+                        )?;
+                        cel.y = i16::try_from(i32::from(cel.y) + i32::from(min_y) * th).map_err(
+                            |_| Error::Invalid("tilemap cel position exceeds ASE range"),
+                        )?;
+                        cel.data = pixelee_core::CelData::Tilemap(map.clone());
+                        sprite.set_cel(frame, layer, cel.clone())?;
+                        changed = true;
+                    }
+                }
+                if let (Some(bcel), Some(bmap)) = (&before_cel, &before_map)
+                    && (cel.x, cel.y) == (bcel.x, bcel.y)
+                    && &map == bmap
+                {
+                    sprite.set_cel(frame, layer, bcel.clone())?;
+                    changed = true;
+                }
             }
-            Ok(changed.then(|| tile_paint_region(sprite, frame, layer, points)))
+            Ok(changed.then_some(region))
         })
     }
 
@@ -605,14 +676,20 @@ fn native_pixel(sprite: &Sprite, frame: u16, layer: LayerId, (x, y): (u16, u16))
 
 pub(crate) fn cel_bounds(sprite: &Sprite, frame: u16, layer: LayerId) -> Option<Rect> {
     let cel = sprite.cel(frame, layer)?;
-    if let Some(image) = sprite.image(frame, layer) {
-        return Some(Rect {
-            x: cel.x.into(),
-            y: cel.y.into(),
-            w: image.width(),
-            h: image.height(),
-        });
+    let image = sprite.image(frame, layer)?;
+    Some(Rect {
+        x: cel.x.into(),
+        y: cel.y.into(),
+        w: image.width(),
+        h: image.height(),
+    })
+}
+
+pub(crate) fn cel_move_bounds(sprite: &Sprite, frame: u16, layer: LayerId) -> Option<Rect> {
+    if let Some(bounds) = cel_bounds(sprite, frame, layer) {
+        return Some(bounds);
     }
+    let cel = sprite.cel(frame, layer)?;
     let tilemap = sprite.tilemap(frame, layer)?;
     let tileset = sprite.layer_tileset(sprite.layer(layer)?)?;
     Some(Rect {

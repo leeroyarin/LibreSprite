@@ -611,6 +611,30 @@ impl Tilemap {
         self.tiles = tiles;
         Ok(())
     }
+
+    pub fn crop(&mut self, left: u16, top: u16, new_width: u16, new_height: u16) -> Result<()> {
+        if new_width == 0 || new_height == 0 {
+            return Err(Error::Invalid("tilemap crop dimensions must be positive"));
+        }
+        let right = left.checked_add(new_width).ok_or(Error::ImageTooLarge)?;
+        let bottom = top.checked_add(new_height).ok_or(Error::ImageTooLarge)?;
+        if right > self.width || bottom > self.height {
+            return Err(Error::Invalid("tilemap crop exceeds dimensions"));
+        }
+        if left == 0 && top == 0 && new_width == self.width && new_height == self.height {
+            return Ok(());
+        }
+        let mut tiles =
+            Vec::with_capacity(usize::from(new_width).saturating_mul(usize::from(new_height)));
+        for y in top..bottom {
+            let row = usize::from(y) * usize::from(self.width) + usize::from(left);
+            tiles.extend_from_slice(&self.tiles[row..row + usize::from(new_width)]);
+        }
+        self.width = new_width;
+        self.height = new_height;
+        self.tiles = tiles;
+        Ok(())
+    }
 }
 
 /// Maps a cell-local displayed coordinate `(dx, dy)` to the underlying tile

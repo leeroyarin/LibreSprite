@@ -49,6 +49,9 @@ pub(crate) fn paint_tiles(points: Vec<Point>, entry: TileEntry) -> Vec<Command> 
 
 /// Picks the tile entry under canvas `at` on a tilemap layer.
 pub fn pick_tile(sprite: &Sprite, frame: u16, layer: LayerId, at: Point) -> Option<TileEntry> {
+    if at.0 >= sprite.width || at.1 >= sprite.height {
+        return None;
+    }
     let layer_info = sprite.layer(layer)?;
     if !layer_info.is_tilemap() {
         return None;

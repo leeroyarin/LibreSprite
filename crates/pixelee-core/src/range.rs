@@ -345,7 +345,7 @@ impl CelRange {
                     continue;
                 }
                 if links == LinkedCels::Once {
-                    let Some(source) = sprite.image_frame(frame, layer) else {
+                    let Some(source) = sprite.cel_source_frame(frame, layer) else {
                         continue;
                     };
                     if !sources.insert((layer, source)) {

@@ -40,20 +40,30 @@ pub(crate) fn replays(tool: &dyn Tool) -> bool {
         )
 }
 
-/// Frames of `cel`'s layer whose image is the one `cel` shows, `cel`'s
-/// own frame included; none when the slot is empty.
+/// Frames of `cel`'s layer whose image or tilemap is the one `cel` shows,
+/// `cel`'s own frame included; none when the slot is empty.
 fn links(sprite: &Sprite, cel: CelRef) -> Vec<u16> {
-    let Some(image) = sprite.image(cel.frame, cel.layer) else {
-        return Vec::new();
-    };
-    (0..sprite.frames().len())
-        .filter_map(|frame| u16::try_from(frame).ok())
-        .filter(|&frame| {
-            sprite
-                .image(frame, cel.layer)
-                .is_some_and(|other| std::ptr::eq::<Image>(other, image))
-        })
-        .collect()
+    if let Some(image) = sprite.image(cel.frame, cel.layer) {
+        return (0..sprite.frames().len())
+            .filter_map(|frame| u16::try_from(frame).ok())
+            .filter(|&frame| {
+                sprite
+                    .image(frame, cel.layer)
+                    .is_some_and(|other| std::ptr::eq::<Image>(other, image))
+            })
+            .collect();
+    }
+    if let Some(tilemap) = sprite.tilemap(cel.frame, cel.layer) {
+        return (0..sprite.frames().len())
+            .filter_map(|frame| u16::try_from(frame).ok())
+            .filter(|&frame| {
+                sprite
+                    .tilemap(frame, cel.layer)
+                    .is_some_and(|other| std::ptr::eq(other, tilemap))
+            })
+            .collect();
+    }
+    Vec::new()
 }
 
 impl Replay {

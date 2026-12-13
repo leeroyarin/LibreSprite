@@ -19,7 +19,7 @@ use crate::commands::transform::{
     area_region, background_value, flip_mask, flip_pixels, intersect, linked_cel_frames,
     linked_frames, position, turned_cels, turned_mask,
 };
-use crate::session::{cel_bounds, clip, paint_region, union};
+use crate::session::{cel_bounds, cel_move_bounds, clip, paint_region, union};
 use crate::{Edit, Region, Session};
 
 pub(crate) const LOCKED: &str = "All selected layers are locked";
@@ -193,9 +193,9 @@ impl Session {
                 if sprite.cel(frame, layer) == Some(&cel) {
                     continue;
                 }
-                let old = cel_bounds(sprite, frame, layer).expect("move targets have cels");
+                let old = cel_move_bounds(sprite, frame, layer).expect("move targets have cels");
                 sprite.set_cel(frame, layer, cel)?;
-                let new = cel_bounds(sprite, frame, layer).expect("the cel was set");
+                let new = cel_move_bounds(sprite, frame, layer).expect("the cel was set");
                 let moved = clip(union(old, new), sprite)
                     .map_or(Region::Metadata, |area| Region::Frame { frame, area });
                 region = Some(merge(region, moved));
@@ -299,14 +299,18 @@ impl Session {
         let Some(mask) = sprite.selection().active().cloned() else {
             return self.cut_range(range, background);
         };
-        let targets = range.cels_for(sprite, CelTarget::Pixels);
+        let targets: Vec<_> = range
+            .cels_for(sprite, CelTarget::Pixels)
+            .into_iter()
+            .filter(|cel| !sprite.layer(cel.layer).is_some_and(Layer::is_tilemap))
+            .collect();
         let picked = range.layers_in(sprite, GroupExpansion::WithoutSelectedDescendants);
-        // Only Smart Objects picked: nothing to clear, and the selection stays.
+        // Only Smart Objects or tilemaps picked: nothing to clear, and the selection stays.
         if !picked.is_empty()
             && picked.iter().all(|&id| {
                 sprite
                     .layer(id)
-                    .is_some_and(|layer| layer.is_smart_object())
+                    .is_some_and(|layer| layer.is_smart_object() || layer.is_tilemap())
             })
         {
             return Ok(RangeCut {
@@ -371,7 +375,11 @@ impl Session {
         let bounds = mask.bounds().expect("a shown mask has pixels");
         let fill = clear_value(sprite)[0];
         let mut shifts = Vec::new();
-        for CelRef { layer, frame } in range.cels_for(sprite, CelTarget::Pixels) {
+        for CelRef { layer, frame } in range
+            .cels_for(sprite, CelTarget::Pixels)
+            .into_iter()
+            .filter(|cel| !sprite.layer(cel.layer).is_some_and(Layer::is_tilemap))
+        {
             let cel = cel_bounds(sprite, frame, layer).expect("range targets have cels");
             let mut local = mask.clone();
             local.offset(-cel.x, -cel.y);
@@ -416,7 +424,11 @@ impl Session {
     pub fn rotate_range(&mut self, range: &CelRange, degrees: f64) -> Result<Option<Edit>> {
         let turn = turn_for(degrees)?;
         let sprite = self.sprite();
-        let targets = range.cels_for(sprite, CelTarget::Pixels);
+        let targets: Vec<_> = range
+            .cels_for(sprite, CelTarget::Pixels)
+            .into_iter()
+            .filter(|cel| !sprite.layer(cel.layer).is_some_and(Layer::is_tilemap))
+            .collect();
         if targets.is_empty() {
             return Err(Error::Invalid(LOCKED));
         }
@@ -432,7 +444,11 @@ impl Session {
         let Some(mask) = sprite.selection().active() else {
             return Ok(None);
         };
-        let targets = range.cels_for(sprite, CelTarget::Pixels);
+        let targets: Vec<_> = range
+            .cels_for(sprite, CelTarget::Pixels)
+            .into_iter()
+            .filter(|cel| !sprite.layer(cel.layer).is_some_and(Layer::is_tilemap))
+            .collect();
         if targets.is_empty() {
             return Err(Error::Invalid(LOCKED));
         }
@@ -468,7 +484,11 @@ pub(crate) struct FlipPlan {
 impl FlipPlan {
     pub(crate) fn new(sprite: &Sprite, range: &CelRange, background: Rgba) -> Result<Self> {
         let mut cels = Vec::new();
-        for CelRef { layer, frame } in range.cels_for(sprite, CelTarget::Pixels) {
+        for CelRef { layer, frame } in range
+            .cels_for(sprite, CelTarget::Pixels)
+            .into_iter()
+            .filter(|cel| !sprite.layer(cel.layer).is_some_and(Layer::is_tilemap))
+        {
             let fill = background_value(sprite, frame, layer, background)?;
             let linked = linked_frames(sprite, frame, layer).len() > 1;
             cels.push((layer, frame, fill, linked));
