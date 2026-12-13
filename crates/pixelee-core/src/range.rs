@@ -74,6 +74,53 @@ pub struct CelRef {
     pub frame: u16,
 }
 
+/// A Timeline item that a click or drag picks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RangePick {
+    Cel(CelRef),
+    Layer(LayerId),
+    Frame(u16),
+}
+
+impl RangePick {
+    pub fn kind(self) -> RangeKind {
+        match self {
+            Self::Cel(_) => RangeKind::Cels,
+            Self::Layer(_) => RangeKind::Layers,
+            Self::Frame(_) => RangeKind::Frames,
+        }
+    }
+
+    fn layer(self) -> Option<LayerId> {
+        match self {
+            Self::Cel(cel) => Some(cel.layer),
+            Self::Layer(layer) => Some(layer),
+            Self::Frame(_) => None,
+        }
+    }
+
+    fn frame(self) -> Option<u16> {
+        match self {
+            Self::Cel(cel) => Some(cel.frame),
+            Self::Frame(frame) => Some(frame),
+            Self::Layer(_) => None,
+        }
+    }
+}
+
+/// How a pick changes the range.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PickMode {
+    /// A plain click: the range becomes the picked item.
+    Replace,
+    /// Ctrl: the picked item joins or leaves the range.
+    Toggle,
+    /// Shift, or a drag: the range becomes the span from the anchor to the picked item.
+    Extend,
+    /// Ctrl+Shift: the span from the anchor joins the range.
+    ExtendAdd,
+}
+
 /// A layer with its visibility and edit lock resolved through its ancestors.
 #[derive(Clone, Copy, Debug)]
 pub struct LayerState<'a> {
@@ -116,6 +163,95 @@ impl CelRange {
             kind: RangeKind::Frames,
             layers: BTreeSet::new(),
             frames: frames.into_iter().collect(),
+        }
+    }
+
+    /// The range holding only `pick`.
+    pub fn of_pick(pick: RangePick) -> Self {
+        match pick {
+            RangePick::Cel(cel) => Self::of_cels([cel.layer], [cel.frame]),
+            RangePick::Layer(layer) => Self::of_layers([layer]),
+            RangePick::Frame(frame) => Self::of_frames([frame]),
+        }
+    }
+
+    /// The range after a Timeline click on `pick`, or `None` when it ends up empty. `anchor` is
+    /// where spans start: a Shift span covers the layers between the two items in Timeline order
+    /// and the frames between them. A pick of another kind than `current` starts a new range.
+    pub fn picked(
+        current: Option<&Self>,
+        sprite: &Sprite,
+        anchor: RangePick,
+        pick: RangePick,
+        mode: PickMode,
+    ) -> Option<Self> {
+        let current = current.filter(|range| range.kind == pick.kind() && !range.is_empty());
+        let range = match (mode, current) {
+            (PickMode::Replace, _) | (PickMode::Toggle, None) => Self::of_pick(pick),
+            (PickMode::Toggle, Some(range)) => range.toggled(pick),
+            (PickMode::Extend, _) | (PickMode::ExtendAdd, None) => Self::span(sprite, anchor, pick),
+            (PickMode::ExtendAdd, Some(range)) => {
+                let span = Self::span(sprite, anchor, pick);
+                let mut range = range.clone();
+                range.layers.extend(span.layers);
+                range.frames.extend(span.frames);
+                range
+            }
+        };
+        (!range.is_empty()).then_some(range)
+    }
+
+    fn toggled(&self, pick: RangePick) -> Self {
+        let mut range = self.clone();
+        match pick {
+            RangePick::Frame(frame) => {
+                if !range.frames.remove(&frame) {
+                    range.frames.insert(frame);
+                }
+            }
+            RangePick::Layer(layer) => {
+                if !range.layers.remove(&layer) {
+                    range.layers.insert(layer);
+                }
+            }
+            RangePick::Cel(cel) => {
+                if range.layers.contains(&cel.layer) && range.frames.contains(&cel.frame) {
+                    if range.frames.len() > 1 {
+                        range.frames.remove(&cel.frame);
+                    } else {
+                        range.layers.remove(&cel.layer);
+                    }
+                } else {
+                    range.layers.insert(cel.layer);
+                    range.frames.insert(cel.frame);
+                }
+            }
+        }
+        range
+    }
+
+    /// The items from `anchor` to `pick`, of `pick`'s kind. A coordinate the anchor lacks, or a
+    /// layer that no longer exists, is taken from `pick`.
+    fn span(sprite: &Sprite, anchor: RangePick, pick: RangePick) -> Self {
+        let layers = pick.layer().map(|to| {
+            let index = |id| sprite.layers().iter().position(|layer| layer.id() == id);
+            let from = anchor.layer().and_then(index);
+            match (from, index(to)) {
+                (Some(from), Some(to)) => sprite.layers()[from.min(to)..=from.max(to)]
+                    .iter()
+                    .map(Layer::id)
+                    .collect(),
+                _ => BTreeSet::from([to]),
+            }
+        });
+        let frames = pick.frame().map(|to| {
+            let from = anchor.frame().unwrap_or(to);
+            (from.min(to)..=from.max(to)).collect()
+        });
+        Self {
+            kind: pick.kind(),
+            layers: layers.unwrap_or_default(),
+            frames: frames.unwrap_or_default(),
         }
     }
 

@@ -34,7 +34,10 @@ pub use model::{
     BlendMode, Cel, CelData, CelExtra, Frame, Layer, LayerFlag, LayerFlags, LayerId, PaletteEntry,
     Tag, TagDirection, UnknownChunk,
 };
-pub use range::{CelRange, CelRef, CelTarget, GroupExpansion, LayerState, LinkedCels, RangeKind};
+pub use range::{
+    CelRange, CelRef, CelTarget, GroupExpansion, LayerState, LinkedCels, PickMode, RangeKind,
+    RangePick,
+};
 pub use render::{PreviewPass, PreviewScope, RenderPreviews};
 pub use slice::{Slice, SliceBounds, SliceCenter, SliceKey, SlicePivot};
 pub use smart_object::SmartObject;

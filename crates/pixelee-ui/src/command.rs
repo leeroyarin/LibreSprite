@@ -20,6 +20,7 @@ pub enum Command {
     Redo,
     Undo,
     Copy,
+    Cut,
     Paste,
     Deselect,
     Playback,
@@ -55,6 +56,7 @@ pub enum Command {
     TiledX,
     TiledY,
     TogglePreview,
+    Timeline,
     FullscreenPreview,
     DuplicateView,
     NextTab,
@@ -325,6 +327,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         shortcuts: &[Shortcut {
             modifiers: Modifiers::Primary,
             key: "C",
+        }],
+    },
+    CommandSpec {
+        command: Command::Cut,
+        legacy_id: "Cut",
+        label: "Cut",
+        group: Group::Edit,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::Primary,
+            key: "X",
         }],
     },
     CommandSpec {
@@ -625,6 +638,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         shortcuts: &[Shortcut {
             modifiers: Modifiers::None,
             key: "F7",
+        }],
+    },
+    CommandSpec {
+        command: Command::Timeline,
+        legacy_id: "Timeline",
+        label: "Timeline",
+        group: Group::View,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::None,
+            key: "Tab",
         }],
     },
     CommandSpec {

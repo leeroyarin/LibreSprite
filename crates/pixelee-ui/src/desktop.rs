@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 mod canvas;
+mod handles;
+#[cfg(test)]
+mod timeline_range;
 
 use crate::color::{self, ColorPanel};
 use crate::command::{COMMANDS, Command, Group, Modifiers as ShortcutModifiers};
@@ -21,7 +24,8 @@ use egui::{
 use pixelee_codecs::{
     Format, FormatId, Project, encode_frame_bytes, extension, format_by_id, read_extensions,
 };
-use pixelee_core::{Image, Rgba, Sprite, TiledMode};
+use pixelee_core::{CelRange, Image, LayerId, PickMode, RangePick, Rgba, Sprite, TiledMode};
+use pixelee_editor::commands::clipboard::MemoryClipboard;
 use pixelee_editor::commands::layer::LayerCommand;
 use pixelee_editor::commands::palette::{PaletteCommand, palette_remap, remap_is_for_8bit};
 use pixelee_editor::{Button as ToolButton, Feedback, Point, Tool, tools::Symmetry};
@@ -1033,6 +1037,12 @@ struct Document {
     path: Option<PathBuf>,
     last_export: Option<PathBuf>,
     editor: pixelee_editor::Document,
+    /// The Timeline range, kept while the Timeline is hidden.
+    range: Option<CelRange>,
+    /// Where Shift spans start: the last plain or Ctrl pick.
+    anchor: Option<RangePick>,
+    /// The active frame and layer the range was last checked against.
+    site: (u16, Option<LayerId>),
 }
 
 impl Document {
@@ -1044,10 +1054,14 @@ impl Document {
             y: i32::from(height) / 2,
             ..Symmetry::default()
         });
+        let site = (editor.frame(), editor.layer());
         Self {
             path,
             last_export: None,
             editor,
+            range: None,
+            anchor: None,
+            site,
         }
     }
 
@@ -1128,6 +1142,10 @@ struct Editor {
     clipboard: Option<Image>,
     video: Option<VideoSubsystem>,
     script_runner: Option<ScriptRunner>,
+    timeline_visible: bool,
+    /// The Timeline was clicked after the canvas, so Esc and Cut act on its range.
+    timeline_focus: bool,
+    handles: handles::HandleState,
 }
 
 impl Editor {
@@ -1205,6 +1223,9 @@ impl Editor {
             clipboard: None,
             video,
             script_runner,
+            timeline_visible: true,
+            timeline_focus: false,
+            handles: handles::HandleState::default(),
         };
         if let Some(profile) = &app.profile {
             for tool in &mut app.tools {
@@ -1295,6 +1316,7 @@ impl Editor {
 
     fn activate(&mut self, view_index: usize) {
         if !self.views.is_empty() {
+            self.cancel_handle_drag();
             self.finish_gesture();
         }
         self.active_view = view_index;
@@ -1825,7 +1847,13 @@ impl Editor {
     }
 
     fn undo(&mut self, redo: bool) {
-        self.finish_gesture();
+        if self.cancel_handle_drag() {
+            return;
+        }
+        // Undo and Redo during a Move drag cancel it, and the drag ends at the release.
+        if !self.doc().editor.moving_cels() {
+            self.finish_gesture();
+        }
         let edit = {
             let doc = self.doc_mut();
             if redo {
@@ -1869,6 +1897,110 @@ impl Editor {
             }
             Err(error) => self.status = error.to_string(),
         }
+    }
+
+    /// Ctrl+X: with Timeline focus and a range, clears the range's cels without copying them,
+    /// as the Timeline's Cut does; otherwise cuts the selected pixels of the active cel.
+    fn cut(&mut self) {
+        self.finish_gesture();
+        let background = self.colors.background();
+        if self.timeline_focus
+            && let Some(range) = self.doc().editor.range().cloned()
+        {
+            let editor = &mut self.doc_mut().editor;
+            editor.finish();
+            match editor.session_mut().cut_range(&range, background) {
+                Ok(cut) => {
+                    if let Some(edit) = cut.edit {
+                        self.record_active_doc_edit(edit);
+                    }
+                    if cut.locked_layers {
+                        self.status = "Locked layers were not cut.".into();
+                    }
+                }
+                Err(error) => self.status = error.to_string(),
+            }
+            return;
+        }
+        let copied = self.doc().editor.copy();
+        let editor = &mut self.doc_mut().editor;
+        editor.set_background_color(background);
+        match editor.cut_to(&mut MemoryClipboard::default()) {
+            Ok(Some(edit)) => {
+                self.record_active_doc_edit(edit);
+                if let Ok(image) = copied {
+                    if let Some(video) = &self.video
+                        && let Ok(items) = encode_clipboard_image(&image)
+                    {
+                        let _ = pixelee_platform::set_clipboard_mime_data(video, items);
+                    }
+                    self.clipboard = Some(image);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    /// Esc: cancels a canvas gesture, else clears the range when the Timeline has focus, else
+    /// hides the selection.
+    fn escape(&mut self) {
+        if self.cancel_handle_drag() {
+            return;
+        }
+        if self.canvas_button.is_some() {
+            if let Some(edit) = self.doc_mut().editor.cancel() {
+                self.record_active_doc_edit(edit);
+            }
+            return;
+        }
+        if self.timeline_focus && self.doc().range.is_some() {
+            let doc = self.doc_mut();
+            doc.range = None;
+            doc.anchor = None;
+            self.sync_range();
+            return;
+        }
+        self.doc_mut().editor.set_selection(None);
+    }
+
+    /// Clears the range when the active frame or layer changed outside the Timeline, except
+    /// during playback, and hands the editor the range that multi-cel edits use.
+    fn sync_range(&mut self) {
+        if self.views.is_empty() {
+            return;
+        }
+        let playing = self.playback.is_some();
+        let visible = self.timeline_visible;
+        let doc = self.doc_mut();
+        let site = (doc.editor.frame(), doc.editor.layer());
+        if site != doc.site {
+            if !playing {
+                doc.range = None;
+                doc.anchor = None;
+            }
+            doc.site = site;
+        }
+        let routed = CelRange::routed(doc.range.as_ref(), visible).cloned();
+        if doc.editor.range() != routed.as_ref() {
+            doc.editor.set_range(routed);
+        }
+    }
+
+    /// Commands that still run during a Move or handle drag: the ones that cancel it, and view
+    /// changes.
+    fn runs_during_drag(command: Command) -> bool {
+        matches!(
+            command,
+            Command::Undo
+                | Command::Redo
+                | Command::Deselect
+                | Command::ZoomIn
+                | Command::ZoomOut
+                | Command::Zoom100
+                | Command::ZoomFit
+                | Command::ScrollCenter
+        )
     }
 
     fn paste(&mut self) {
@@ -1937,12 +2069,16 @@ impl Editor {
             Command::TiledX => view.tiled == TiledAxis::X,
             Command::TiledY => view.tiled == TiledAxis::Y,
             Command::TogglePreview => self.preview.open,
+            Command::Timeline => self.timeline_visible,
             Command::FullscreenPreview => self.fullscreen_preview.active,
             _ => false,
         }
     }
 
     fn dispatch(&mut self, command: Command, window: Option<&Window>) {
+        if self.dragging() && !Self::runs_during_drag(command) {
+            return;
+        }
         match command {
             Command::New => self.new_sprite = Some(self.new_sprite_defaults()),
             Command::Preferences => {
@@ -1990,8 +2126,13 @@ impl Editor {
             Command::Undo => self.undo(false),
             Command::Redo => self.undo(true),
             Command::Copy => self.copy_selection(),
+            Command::Cut => self.cut(),
             Command::Paste => self.paste(),
-            Command::Deselect => self.doc_mut().editor.set_selection(None),
+            Command::Deselect => self.escape(),
+            Command::Timeline => {
+                self.timeline_visible = !self.timeline_visible;
+                self.sync_range();
+            }
             Command::Playback => self.toggle_play(),
             Command::AddLayer => self.add_layer(),
             Command::NextLayer => self.goto_layer(true),
@@ -2259,6 +2400,7 @@ impl Editor {
             }
         }
         if !self.home_open
+            && !self.dragging()
             && let Some(tool) = self.tools.iter().position(|tool| {
                 let name = tool.key().to_ascii_uppercase().to_string();
                 let defaults = Key::from_name(&name).map(|key| (Modifiers::NONE, key));
@@ -2642,7 +2784,11 @@ impl Editor {
             }
         });
         let doc_id = self.views[self.active_view].doc_id;
-        if let Some(action) = timeline::grid(ui, doc_id, &self.doc().editor) {
+        if ui.input(|input| input.pointer.any_pressed()) && ui.ui_contains_pointer() {
+            self.timeline_focus = true;
+        }
+        let doc = self.doc();
+        if let Some(action) = timeline::grid(ui, doc_id, &doc.editor, doc.range.as_ref()) {
             self.apply_timeline_action(action);
         }
     }
@@ -2659,16 +2805,16 @@ impl Editor {
     }
 
     fn apply_timeline_action(&mut self, action: timeline::Action) {
+        self.timeline_focus = true;
+        // Frame, layer and range changes wait for a Move or handle drag to end.
+        if self.dragging() {
+            return;
+        }
         self.finish_gesture();
         self.playback = None;
         self.preview_playback = None;
         match action {
-            timeline::Action::SelectFrame(frame) => self.doc_mut().editor.set_frame(frame),
-            timeline::Action::SelectCel(at) => {
-                let editor = &mut self.doc_mut().editor;
-                editor.set_frame(at.frame);
-                editor.set_layer(at.layer);
-            }
+            timeline::Action::Pick(pick, mode) => self.pick_range(pick, mode),
             timeline::Action::Edit(command) => match self.doc_mut().editor.edit_frame(command) {
                 Ok(Some(edit)) => self.record_active_doc_edit(edit),
                 Ok(None) => {}
@@ -2679,6 +2825,35 @@ impl Editor {
                 self.open_tag_dialog(draft);
             }
         }
+    }
+
+    /// A Timeline click or drag: changes the range and makes the picked item active.
+    fn pick_range(&mut self, pick: RangePick, mode: PickMode) {
+        self.sync_range();
+        let doc = self.doc_mut();
+        let editor = &mut doc.editor;
+        let active = match editor.layer() {
+            Some(layer) => RangePick::Cel(pixelee_core::CelRef {
+                layer,
+                frame: editor.frame(),
+            }),
+            None => RangePick::Frame(editor.frame()),
+        };
+        let anchor = doc.anchor.unwrap_or(active);
+        doc.range = CelRange::picked(doc.range.as_ref(), editor.sprite(), anchor, pick, mode);
+        if matches!(mode, PickMode::Replace | PickMode::Toggle) {
+            doc.anchor = Some(pick);
+        }
+        match pick {
+            RangePick::Cel(cel) => {
+                editor.set_frame(cel.frame);
+                editor.set_layer(cel.layer);
+            }
+            RangePick::Frame(frame) => editor.set_frame(frame),
+            RangePick::Layer(layer) => editor.set_layer(layer),
+        }
+        doc.site = (editor.frame(), editor.layer());
+        self.sync_range();
     }
 
     fn tag_editor(&mut self, ctx: &egui::Context) {
@@ -2792,6 +2967,9 @@ impl Editor {
         let available_size = ui.available_size().max(Vec2::splat(32.0));
         let (viewport_rect, viewport_resp) =
             ui.allocate_exact_size(available_size, Sense::click_and_drag());
+        if viewport_resp.is_pointer_button_down_on() {
+            self.timeline_focus = false;
+        }
         let painter = ui.painter_at(viewport_rect);
         painter.rect_filled(viewport_rect, 4.0, CANVAS);
 
@@ -2856,11 +3034,22 @@ impl Editor {
                 }),
             );
 
+        let handle_viewport = crate::canvas_handles::Viewport {
+            size: [viewport_rect.width(), viewport_rect.height()],
+            zoom: view_state.zoom,
+            scroll: view_state.scroll,
+            tiled: view_state.tiled,
+            gui_scale: 1.0,
+        };
+        let handle_drag = !panning
+            && !self.colors.editor_open()
+            && self.update_handle_drag(ui.ctx(), &viewport_resp, viewport_rect, &handle_viewport);
+
         let size = Vec2::new(f32::from(sprite_w), f32::from(sprite_h)) * view_state.zoom;
         let center = viewport_rect.center() + Vec2::from(view_state.scroll);
         let rect = Rect::from_center_size(center, size);
         let canvas = &self.view().canvas_cache;
-        let texture = canvas.texture();
+        let texture = self.handles.preview().or_else(|| canvas.texture());
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         let (tx_range, ty_range) = visible_tile_ranges(
             size.x,
@@ -3044,6 +3233,7 @@ impl Editor {
         let editing_color = self.colors.editor_open();
         if !panning
             && !editing_color
+            && !handle_drag
             && let Some(pixel) = pixel
         {
             if self.canvas_button.is_none() {
@@ -3084,6 +3274,7 @@ impl Editor {
             );
         }
 
+        self.draw_handles(&painter, viewport_rect, &handle_viewport);
         draw_scroll_indicators(&painter, viewport_rect, rect);
 
         let rev = self.doc().editor.session().revision();
@@ -3609,10 +3800,13 @@ impl Editor {
             .default_size(235.0)
             .resizable(true)
             .show(ui, |ui| self.inspector(ui));
-        egui::Panel::bottom("timeline")
-            .default_size(142.0)
-            .resizable(true)
-            .show(ui, |ui| self.timeline(ui));
+        self.sync_range();
+        if self.timeline_visible {
+            egui::Panel::bottom("timeline")
+                .default_size(142.0)
+                .resizable(true)
+                .show(ui, |ui| self.timeline(ui));
+        }
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
         if self.pending_close_document().is_none()
             && !self.should_close

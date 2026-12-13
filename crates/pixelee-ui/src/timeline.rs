@@ -3,10 +3,13 @@
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align2, Color32, ComboBox, Context, DragValue, FontId, Pos2, Rect, Sense, StrokeKind, Ui, Vec2,
+    Align2, Color32, ComboBox, Context, DragValue, FontId, Modifiers, Pos2, Rect, Sense,
+    StrokeKind, Ui, Vec2,
 };
 use pixelee_codecs::Result;
-use pixelee_core::{CelData, Sprite, Tag, TagDirection, UserData};
+use pixelee_core::{
+    CelData, CelRange, CelRef, PickMode, RangeKind, RangePick, Sprite, Tag, TagDirection, UserData,
+};
 use pixelee_editor::{
     Document,
     commands::frame::{CelAddress, FrameCommand},
@@ -18,8 +21,8 @@ const LABEL_WIDTH: f32 = 130.0;
 const ONION_LIMIT: u8 = 5;
 
 pub(crate) enum Action {
-    SelectFrame(u16),
-    SelectCel(CelAddress),
+    /// A click on a frame header, layer name or cel, or a drag over cels.
+    Pick(RangePick, PickMode),
     Edit(FrameCommand),
     Tag(usize),
 }
@@ -31,9 +34,46 @@ struct FrameDrag {
     source: u16,
 }
 
-pub(crate) fn grid(ui: &mut Ui, document: usize, doc: &Document) -> Option<Action> {
+/// How a click's modifiers change the range: Ctrl toggles, Shift extends.
+pub(crate) fn pick_mode(modifiers: Modifiers) -> PickMode {
+    match (modifiers.command, modifiers.shift) {
+        (false, false) => PickMode::Replace,
+        (true, false) => PickMode::Toggle,
+        (false, true) => PickMode::Extend,
+        (true, true) => PickMode::ExtendAdd,
+    }
+}
+
+/// Whether the range shows `frame` and `layer` as selected; `None` stands for the header.
+fn in_range(
+    range: Option<&CelRange>,
+    layer: Option<pixelee_core::LayerId>,
+    frame: Option<u16>,
+) -> bool {
+    let Some(range) = range else {
+        return false;
+    };
+    let layer_in = |layer| range.selected_layers().contains(&layer);
+    let frame_in = |frame| range.selected_frames().contains(&frame);
+    match (range.kind(), layer, frame) {
+        (RangeKind::Cels, Some(layer), Some(frame)) => layer_in(layer) && frame_in(frame),
+        (RangeKind::Cels, Some(layer), None) => layer_in(layer),
+        (RangeKind::Cels | RangeKind::Frames, None, Some(frame)) => frame_in(frame),
+        (RangeKind::Layers, Some(layer), _) => layer_in(layer),
+        (RangeKind::Frames, Some(_), Some(frame)) => frame_in(frame),
+        _ => false,
+    }
+}
+
+pub(crate) fn grid(
+    ui: &mut Ui,
+    document: usize,
+    doc: &Document,
+    range: Option<&CelRange>,
+) -> Option<Action> {
     let mut action = None;
     let sprite = doc.sprite();
+    let modifiers = ui.input(|input| input.modifiers);
     let tag_count = sprite.tags().len();
     let layer_count = sprite.layers().len();
     let frame_count = sprite.frames().len();
@@ -88,11 +128,12 @@ pub(crate) fn grid(ui: &mut Ui, document: usize, doc: &Document) -> Option<Actio
                             }));
                         }
                     } else if response.clicked() {
-                        action = Some(Action::SelectFrame(frame));
+                        action = Some(Action::Pick(RangePick::Frame(frame), pick_mode(modifiers)));
                     }
                     paint_cell(
                         ui,
                         cell,
+                        in_range(range, None, Some(frame)),
                         frame == doc.frame(),
                         response.hovered(),
                         &(frame + 1).to_string(),
@@ -131,6 +172,24 @@ pub(crate) fn grid(ui: &mut Ui, document: usize, doc: &Document) -> Option<Actio
                     Pos2::new(rect.left(), y),
                     Vec2::new(LABEL_WIDTH, ROW_HEIGHT),
                 );
+                let label_response = ui.interact(
+                    layer_label,
+                    ui.scope_id().with(("layer", layer.id())),
+                    Sense::click(),
+                );
+                if in_range(range, Some(layer.id()), None) || doc.layer() == Some(layer.id()) {
+                    ui.painter().rect_filled(
+                        layer_label.shrink(1.0),
+                        2.0,
+                        ui.visuals().selection.bg_fill.gamma_multiply(0.5),
+                    );
+                }
+                if label_response.clicked() {
+                    action = Some(Action::Pick(
+                        RangePick::Layer(layer.id()),
+                        pick_mode(modifiers),
+                    ));
+                }
                 ui.painter()
                     .with_clip_rect(clip.intersect(layer_label))
                     .text(
@@ -153,7 +212,7 @@ pub(crate) fn grid(ui: &mut Ui, document: usize, doc: &Document) -> Option<Actio
                     let response = ui.interact(
                         cell,
                         ui.scope_id().with(("cel", layer.id(), frame)),
-                        Sense::click(),
+                        Sense::click_and_drag(),
                     );
                     let (label, detail) = match cel.map(|cel| &cel.data) {
                         Some(CelData::Link(previous)) => {
@@ -167,12 +226,33 @@ pub(crate) fn grid(ui: &mut Ui, document: usize, doc: &Document) -> Option<Actio
                     paint_cell(
                         ui,
                         cell,
+                        in_range(range, Some(at.layer), Some(at.frame)),
                         doc.frame() == at.frame && doc.layer() == Some(at.layer),
                         response.hovered(),
                         label,
                     );
-                    if response.clicked() {
-                        action = Some(Action::SelectCel(at));
+                    let pick = RangePick::Cel(CelRef {
+                        layer: at.layer,
+                        frame: at.frame,
+                    });
+                    if response.clicked() || response.drag_started() {
+                        action = Some(Action::Pick(pick, pick_mode(modifiers)));
+                    } else if response.dragged()
+                        && let Some(pointer) = response.interact_pointer_pos()
+                    {
+                        // The drag selects the rectangle from the pressed cel to the one under
+                        // the pointer.
+                        let frame = ((pointer.x - rect.left() - LABEL_WIDTH) / CELL_WIDTH)
+                            .floor()
+                            .clamp(0.0, (frame_count - 1) as f32)
+                            as u16;
+                        let row = (((pointer.y - rect.top()) / ROW_HEIGHT).floor() as usize)
+                            .clamp(1 + tag_count, tag_count + layer_count);
+                        let layer = sprite.layers()[layer_count - (row - tag_count)].id();
+                        action = Some(Action::Pick(
+                            RangePick::Cel(CelRef { layer, frame }),
+                            PickMode::Extend,
+                        ));
                     }
                     response.on_hover_text(detail).context_menu(|ui| {
                         if let Some(active) = doc.layer() {
@@ -203,10 +283,12 @@ pub(crate) fn grid(ui: &mut Ui, document: usize, doc: &Document) -> Option<Actio
     action
 }
 
-fn paint_cell(ui: &Ui, rect: Rect, selected: bool, hovered: bool, label: &str) {
+fn paint_cell(ui: &Ui, rect: Rect, in_range: bool, selected: bool, hovered: bool, label: &str) {
     let visuals = ui.visuals();
     let fill = if selected {
         visuals.selection.bg_fill
+    } else if in_range {
+        visuals.selection.bg_fill.gamma_multiply(0.55)
     } else if hovered {
         visuals.widgets.hovered.bg_fill
     } else {
@@ -704,7 +786,7 @@ mod tests {
                 },
                 |ui| {
                     origin.set(ui.cursor().min);
-                    action = grid(ui, document.get(), &doc);
+                    action = grid(ui, document.get(), &doc, None);
                 },
             );
             output.textures_delta.clear();
@@ -728,7 +810,9 @@ mod tests {
         };
         let cel = left + Vec2::new(CELL_WIDTH, 2.0 * ROW_HEIGHT);
         run(vec![Event::PointerMoved(cel), mouse(cel, true)]);
-        let Some(Action::SelectCel(at)) = run(vec![mouse(cel, false)]) else {
+        let Some(Action::Pick(RangePick::Cel(at), PickMode::Replace)) =
+            run(vec![mouse(cel, false)])
+        else {
             panic!("clicking a cel should select its slot");
         };
         assert_eq!(at.frame, 1);
@@ -738,5 +822,130 @@ mod tests {
         run(vec![Event::PointerMoved(right)]);
         document.set(2);
         assert!(run(vec![mouse(right, false)]).is_none());
+    }
+
+    #[test]
+    fn cel_grid_picks_ranges_with_modifiers_and_drags() {
+        use egui::{Event, PointerButton, RawInput};
+        use pixelee_editor::commands::layer::LayerCommand;
+        use std::cell::Cell;
+
+        let mut doc = document(TagDirection::Forward);
+        let bottom = doc.layer().unwrap();
+        doc.edit_layer(LayerCommand::New {
+            name: Some("Top".into()),
+            group: false,
+            after: Some(bottom),
+        })
+        .unwrap();
+        let top = doc.sprite().layers()[1].id();
+        let context = Context::default();
+        let origin = Cell::new(Pos2::ZERO);
+        let run = |mut events: Vec<Event>, modifiers: Modifiers| {
+            events.insert(0, Event::ModifiersChanged(modifiers));
+            let mut action = None;
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 240.0))),
+                    events,
+                    ..RawInput::default()
+                },
+                |ui| {
+                    origin.set(ui.cursor().min);
+                    action = grid(ui, 1, &doc, None);
+                },
+            );
+            output.textures_delta.clear();
+            action
+        };
+        let mouse = |pos, pressed, modifiers| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers,
+        };
+        let click = |pos: Pos2, modifiers: Modifiers| {
+            run(
+                vec![Event::PointerMoved(pos), mouse(pos, true, modifiers)],
+                modifiers,
+            );
+            run(vec![mouse(pos, false, modifiers)], modifiers)
+        };
+        run(Vec::new(), Modifiers::NONE);
+        let header = |frame: f32| {
+            origin.get() + Vec2::new(LABEL_WIDTH + CELL_WIDTH * (frame + 0.5), ROW_HEIGHT / 2.0)
+        };
+        let slot = |row: f32, frame: f32| header(frame) + Vec2::new(0.0, ROW_HEIGHT * row);
+        for (modifiers, mode) in [
+            (Modifiers::NONE, PickMode::Replace),
+            (Modifiers::COMMAND, PickMode::Toggle),
+            (Modifiers::SHIFT, PickMode::Extend),
+            (Modifiers::COMMAND | Modifiers::SHIFT, PickMode::ExtendAdd),
+        ] {
+            let Some(Action::Pick(RangePick::Frame(1), picked)) = click(header(1.0), modifiers)
+            else {
+                panic!("a frame header click picks its frame");
+            };
+            assert_eq!(picked, mode);
+            let label = origin.get() + Vec2::new(LABEL_WIDTH / 2.0, ROW_HEIGHT * 2.5);
+            let Some(Action::Pick(RangePick::Layer(layer), picked)) = click(label, modifiers)
+            else {
+                panic!("a layer name click picks its layer");
+            };
+            assert_eq!((layer, picked), (top, mode));
+            let Some(Action::Pick(RangePick::Cel(cel), picked)) = click(slot(3.0, 2.0), modifiers)
+            else {
+                panic!("a cel click picks its cel");
+            };
+            assert_eq!((cel.layer, cel.frame, picked), (bottom, 2, mode));
+        }
+
+        // A drag picks the pressed cel, then spans to the cel under the pointer.
+        let start = slot(3.0, 0.0);
+        run(
+            vec![
+                Event::PointerMoved(start),
+                mouse(start, true, Modifiers::NONE),
+            ],
+            Modifiers::NONE,
+        );
+        let mut picks = Vec::new();
+        for target in [slot(3.0, 0.6), slot(2.2, 2.0), slot(9.0, 9.0)] {
+            if let Some(Action::Pick(pick, mode)) =
+                run(vec![Event::PointerMoved(target)], Modifiers::NONE)
+            {
+                picks.push((pick, mode));
+            }
+        }
+        run(
+            vec![mouse(slot(9.0, 9.0), false, Modifiers::NONE)],
+            Modifiers::NONE,
+        );
+        let cel = |layer, frame| RangePick::Cel(CelRef { layer, frame });
+        assert_eq!(
+            picks,
+            vec![
+                (cel(bottom, 0), PickMode::Replace),
+                (cel(top, 2), PickMode::Extend),
+                (cel(bottom, 4), PickMode::Extend),
+            ]
+        );
+
+        // Range membership shown in the grid.
+        let cels = CelRange::of_cels([top], [1, 3]);
+        assert!(in_range(Some(&cels), Some(top), Some(3)));
+        assert!(!in_range(Some(&cels), Some(top), Some(2)));
+        assert!(!in_range(Some(&cels), Some(bottom), Some(1)));
+        assert!(in_range(Some(&cels), None, Some(1)));
+        assert!(in_range(Some(&cels), Some(top), None));
+        let frames = CelRange::of_frames([2]);
+        assert!(in_range(Some(&frames), Some(bottom), Some(2)));
+        assert!(in_range(Some(&frames), None, Some(2)));
+        assert!(!in_range(Some(&frames), Some(bottom), None));
+        let layers = CelRange::of_layers([bottom]);
+        assert!(in_range(Some(&layers), Some(bottom), Some(0)));
+        assert!(in_range(Some(&layers), Some(bottom), None));
+        assert!(!in_range(Some(&layers), None, Some(0)));
+        assert!(!in_range(None, Some(bottom), Some(0)));
     }
 }
