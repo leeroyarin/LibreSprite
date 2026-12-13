@@ -7,9 +7,10 @@ use std::convert::Infallible;
 
 use pixelee_codecs::{Error, Result};
 use pixelee_core::rotate::{Flip, Turn, shift_image_with_mask};
+use pixelee_core::smart_object::FrameTransform;
 use pixelee_core::{
-    Cel, CelRange, CelRef, CelTarget, GroupExpansion, Ink, InkPaint, LayerFlag, LayerId, Mask,
-    Rect, Rgba, Selection, Sprite, TiledMode,
+    Cel, CelRange, CelRef, CelTarget, GroupExpansion, Ink, InkPaint, Layer, LayerFlag, LayerId,
+    LinkedCels, Mask, Rect, Rgba, Selection, SmartObject, Sprite, TiledMode,
 };
 
 use crate::commands::clipboard::{clear_mask, clear_value};
@@ -96,6 +97,11 @@ impl Session {
     /// together with every frame that shows them, and a shown selection
     /// moves too. With `snap`, the primary cel lands on the closest grid
     /// vertex and the other targets keep their offset from it.
+    ///
+    /// A Smart Object moves through its transform, with its baked cels
+    /// shifted to match, so no source is needed: when the range selects
+    /// every frame its layer transform and every override move, otherwise
+    /// each selected frame with a cel gets an override, linked or not.
     pub fn move_range(
         &mut self,
         range: &CelRange,
@@ -120,7 +126,10 @@ impl Session {
             dy += snapped.1 - origin.1;
         }
         let mut moves = Vec::new();
-        for target in range.cels_for(start, CelTarget::Move) {
+        let plain = range.cels_where(start, GroupExpansion::All, LinkedCels::Once, |state| {
+            CelTarget::Move.accepts(state) && !state.layer.is_smart_object()
+        });
+        for target in plain {
             for linked in linked_frames(start, target.frame, target.layer) {
                 let mut cel = start
                     .cel(linked, target.layer)
@@ -131,6 +140,19 @@ impl Session {
                 moves.push((target.layer, linked, cel));
             }
         }
+        let every_frame = range.frames_in(start).len() == start.frames().len();
+        let mut objects = Vec::new();
+        for (layer, frames) in smart_object_targets(start, range) {
+            let mut object = start
+                .layer(layer)
+                .and_then(Layer::smart_object_data)
+                .expect("a Smart Object target has its data")
+                .clone();
+            if (dx, dy) != (0, 0) {
+                shift_smart_object(&mut object, &frames, every_frame, (dx, dy))?;
+            }
+            objects.push((layer, object));
+        }
         let mask = start.selection().active().map(|mask| {
             let mut mask = mask.clone();
             mask.offset(dx, dy);
@@ -138,6 +160,30 @@ impl Session {
         });
         self.apply(|sprite| {
             let mut region = None;
+            for (layer, object) in objects {
+                let frames = 0..sprite.frames().len() as u16;
+                let before: Vec<_> = frames
+                    .clone()
+                    .map(|frame| cel_bounds(sprite, frame, layer))
+                    .collect();
+                if !sprite.translate_smart_object_timeline(layer, |current| {
+                    *current = object;
+                    Ok(())
+                })? {
+                    continue;
+                }
+                region = Some(merge(region, Region::Metadata));
+                for (frame, old) in frames.zip(before) {
+                    let new = cel_bounds(sprite, frame, layer);
+                    if old == new {
+                        continue;
+                    }
+                    let area = old.into_iter().chain(new).reduce(union);
+                    if let Some(area) = area.and_then(|area| clip(area, sprite)) {
+                        region = Some(merge(region, Region::Frame { frame, area }));
+                    }
+                }
+            }
             for (layer, frame, cel) in moves {
                 if sprite.cel(frame, layer) == Some(&cel) {
                     continue;
@@ -509,6 +555,62 @@ fn mask_points(sprite: &Sprite, mask: &Mask, edge: bool) -> Vec<(u16, u16)> {
 
 /// The grid vertex closest to `point`, like LibreSprite's `snap_to_grid`
 /// with `PreferSnapTo::ClosestGridVertex`.
+/// The Smart Objects a range Move changes, each with its selected frames
+/// that have a cel: every selected group adds all its descendants, and
+/// linked cels count once per frame.
+fn smart_object_targets(sprite: &Sprite, range: &CelRange) -> Vec<(LayerId, Vec<u16>)> {
+    let cels = range.cels_where(
+        sprite,
+        GroupExpansion::All,
+        LinkedCels::EachFrame,
+        |state| CelTarget::Move.accepts(state) && state.layer.is_smart_object(),
+    );
+    let mut targets: Vec<(LayerId, Vec<u16>)> = Vec::new();
+    for CelRef { layer, frame } in cels {
+        match targets.last_mut() {
+            Some((last, frames)) if *last == layer => frames.push(frame),
+            _ => targets.push((layer, vec![frame])),
+        }
+    }
+    targets
+}
+
+/// Moves `object` by a whole-pixel offset: its layer transform and every
+/// override when `every_frame`, otherwise an override for each of `frames`.
+fn shift_smart_object(
+    object: &mut SmartObject,
+    frames: &[u16],
+    every_frame: bool,
+    (dx, dy): (i32, i32),
+) -> pixelee_core::Result<()> {
+    let shifted = |mut frame: FrameTransform| {
+        frame.position = (
+            frame.position.0 + f64::from(dx),
+            frame.position.1 + f64::from(dy),
+        );
+        frame
+    };
+    if !every_frame {
+        for &frame in frames {
+            let moved = shifted(object.frame_transform(frame).frame);
+            object.set_frame_override(frame, Some(moved))?;
+        }
+        return Ok(());
+    }
+    let mut transform = object.transform();
+    transform.frame = shifted(transform.frame);
+    object.set_transform(transform)?;
+    let overrides: Vec<(u16, FrameTransform)> = object
+        .frame_overrides()
+        .iter()
+        .map(|(&frame, &transform)| (frame, transform))
+        .collect();
+    for (frame, transform) in overrides {
+        object.set_frame_override(frame, Some(shifted(transform)))?;
+    }
+    Ok(())
+}
+
 fn snap_to_grid(grid: Rect, (x, y): (i32, i32)) -> (i32, i32) {
     let axis = |value: i32, origin: i32, size: u16| {
         let size = i32::from(size);
