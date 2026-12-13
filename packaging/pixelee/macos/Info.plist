@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>io.github.leeroyarin.pixeleestudio</string>
+    <key>CFBundleName</key><string>Pixelee Studio</string>
+    <key>CFBundleDisplayName</key><string>Pixelee Studio</string>
+    <key>CFBundleExecutable</key><string>pixelee-studio</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>@VERSION@</string>
+    <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Aseprite sprite</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>io.github.leeroyarin.pixeleestudio.sprite</string></array>
+        </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>io.github.leeroyarin.pixeleestudio.sprite</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.image</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>ase</string><string>aseprite</string></array>
+                <key>public.mime-type</key><string>image/x-aseprite</string>
+            </dict>
+        </dict>
+    </array>
+</dict>
+</plist>
