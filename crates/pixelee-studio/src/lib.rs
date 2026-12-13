@@ -12,6 +12,8 @@ mod batch;
 mod extensions;
 #[cfg(feature = "scripting")]
 mod scripting;
+#[cfg(feature = "desktop")]
+mod uitest;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -50,7 +52,8 @@ fn launch(files: Vec<PathBuf>) -> Result<()> {
     });
     #[cfg(not(feature = "scripting"))]
     let runner = None;
-    pixelee_ui::run_with_sheets(files, runner, Some(run_sheet))
+    let hook = uitest::from_env()?.map(|server| Box::new(server) as Box<dyn pixelee_ui::FrameHook>);
+    pixelee_ui::run_with_hook(files, runner, Some(run_sheet), hook)
 }
 
 #[cfg(feature = "desktop")]

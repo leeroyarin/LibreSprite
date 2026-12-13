@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 mod canvas;
+mod frame_host;
 mod handles;
 #[cfg(test)]
 mod timeline_range;
@@ -84,6 +85,16 @@ pub fn run_with_sheets(
     script_runner: Option<ScriptRunner>,
     sheet_runner: Option<SheetRunner>,
 ) -> Result<()> {
+    run_with_hook(paths, script_runner, sheet_runner, None)
+}
+
+/// [`run_with_sheets`] with a hook that runs at the start of every frame.
+pub fn run_with_hook(
+    paths: Vec<PathBuf>,
+    script_runner: Option<ScriptRunner>,
+    sheet_runner: Option<SheetRunner>,
+    frame_hook: Option<Box<dyn crate::FrameHook>>,
+) -> Result<()> {
     let _ = sdl3::hint::set("SDL_APP_ID", APP_ID);
     let _ = sdl3::hint::set("SDL_APP_NAME", NAME);
 
@@ -111,6 +122,7 @@ pub fn run_with_sheets(
 
     let mut editor = Editor::new(paths, Some(video.clone()), script_runner);
     editor.sheet_runner = sheet_runner;
+    editor.set_frame_hook(frame_hook);
     apply_theme(&egui_ctx, editor.preferences.theme, editor.profile.as_ref());
     let imported_font = editor
         .profile
@@ -1146,6 +1158,7 @@ struct Editor {
     /// The Timeline was clicked after the canvas, so Esc and Cut act on its range.
     timeline_focus: bool,
     handles: handles::HandleState,
+    frame_hook: Option<Box<dyn crate::FrameHook>>,
 }
 
 impl Editor {
@@ -1226,6 +1239,7 @@ impl Editor {
             timeline_visible: true,
             timeline_focus: false,
             handles: handles::HandleState::default(),
+            frame_hook: None,
         };
         if let Some(profile) = &app.profile {
             for tool in &mut app.tools {
@@ -3754,6 +3768,7 @@ impl Editor {
 
     fn ui(&mut self, ui: &mut egui::Ui, window: Option<&Window>) {
         let ctx = ui.ctx().clone();
+        self.run_frame_hook(&ctx);
         if std::mem::take(&mut self.close_requested) {
             self.request_close_documents(true);
         }

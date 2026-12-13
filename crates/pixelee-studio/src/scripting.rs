@@ -24,6 +24,21 @@ pub fn run(
     File::open(path)?
         .take(1024 * 1024 + 1)
         .read_to_end(&mut source)?;
+    let name = path.display().to_string();
+    run_source(&source, &name, filename, document, headless, storage, None)
+}
+
+/// Runs script `source`, named `name` in errors, on `document` as one undo
+/// step. `console` receives each console line instead of standard output.
+pub fn run_source(
+    source: &[u8],
+    name: &str,
+    filename: Option<&Path>,
+    document: Option<&mut Document>,
+    headless: bool,
+    storage: BTreeMap<String, String>,
+    console: Option<pixelee_scripting::Console>,
+) -> Result<Option<Edit>> {
     let edits = StudioEdits {
         cache: SourceCache::new(),
         folder: filename.and_then(Path::parent).map(Path::to_path_buf),
@@ -31,7 +46,7 @@ pub fn run(
     let range = document.as_deref().and_then(Document::range).cloned();
     let filename = filename.map_or_else(Default::default, Path::to_string_lossy);
     let input = pixelee_scripting::Input {
-        source: &source,
+        source,
         sprite: document.as_deref().map(Document::sprite),
         filename: &filename,
         layer: document
@@ -46,9 +61,10 @@ pub fn run(
     let hooks = pixelee_scripting::Hooks {
         range,
         edits: Some(Box::new(edits)),
+        console,
     };
     let sprite = pixelee_scripting::run_with_hooks(input, &[], hooks)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+        .map_err(|error| format!("{name}: {error}"))?;
     match (document, sprite) {
         (Some(document), Some(sprite)) => Ok(document.replace_sprite(sprite)?),
         _ => Ok(None),

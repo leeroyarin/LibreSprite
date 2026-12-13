@@ -106,6 +106,7 @@ fn run(
     let hooks = Hooks {
         range,
         edits: host.map(|host| Box::new(host.clone()) as Box<dyn EditHost>),
+        ..Hooks::default()
     };
     run_with_hooks(input(source, Some(sprite), layer), &[], hooks)
         .map_err(|error| error.to_string())
@@ -165,7 +166,7 @@ fn cel_range_script_reads_and_sets_each_range_kind() {
     // Without a sprite there is no range to set.
     let hooks = Hooks {
         range: Some(CelRange::of_frames([0])),
-        edits: None,
+        ..Hooks::default()
     };
     let source = "if (app.range.type !== 'empty') throw new Error(app.range.type); app.range.selectFrames([0]);";
     let error = run_with_hooks(input(source, None, None), &[], hooks).unwrap_err();

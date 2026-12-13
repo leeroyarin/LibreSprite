@@ -16,6 +16,8 @@ mod dialogs;
 #[cfg(feature = "desktop")]
 mod files;
 #[cfg(feature = "desktop")]
+pub mod frame_hook;
+#[cfg(feature = "desktop")]
 mod layers;
 #[cfg(feature = "desktop")]
 mod prefs;
@@ -30,9 +32,11 @@ mod toolbox;
 pub mod view;
 
 #[cfg(feature = "desktop")]
-pub use desktop::{ScriptRunner, SheetOperation, SheetRunner, run, run_with_sheets};
+pub use desktop::{ScriptRunner, SheetOperation, SheetRunner, run, run_with_hook, run_with_sheets};
 #[cfg(feature = "desktop")]
 pub use dialogs::output::{SheetLayout, SheetSettings};
+#[cfg(feature = "desktop")]
+pub use frame_hook::{FrameHook, UiHost};
 
 pub const NAME: &str = "Pixelee Studio";
 pub const APP_ID: &str = "io.github.leeroyarin.pixeleestudio";

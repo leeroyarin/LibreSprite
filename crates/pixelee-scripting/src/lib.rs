@@ -24,6 +24,9 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 pub use range::{EditHost, RangeEdit, RangeRequest, SmartFields};
 
+/// Receives a script's console lines.
+pub type Console = Box<dyn FnMut(&str)>;
+
 /// Host services a script run can use besides its document.
 #[derive(Default)]
 pub struct Hooks {
@@ -31,6 +34,8 @@ pub struct Hooks {
     pub range: Option<CelRange>,
     /// Runs `app.range` edits; without it they throw.
     pub edits: Option<Box<dyn EditHost>>,
+    /// Receives each `console` line; without it lines go to standard output.
+    pub console: Option<Console>,
 }
 
 const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
@@ -49,6 +54,7 @@ pub(crate) struct Host {
     pub(crate) critical_depth: usize,
     pub(crate) range: Option<CelRange>,
     pub(crate) edits: Option<Box<dyn EditHost>>,
+    pub(crate) console: Option<Console>,
 }
 
 pub struct Input<'a> {
@@ -92,7 +98,11 @@ pub fn run_with_hooks(
     events: &[&[EventArg<'_>]],
     hooks: Hooks,
 ) -> Result<Option<Sprite>, Error> {
-    let Hooks { range, edits } = hooks;
+    let Hooks {
+        range,
+        edits,
+        console,
+    } = hooks;
     if input.source.len() > MAX_SCRIPT_BYTES {
         return Err(Error("script exceeds the size limit".into()));
     }
@@ -132,6 +142,7 @@ pub fn run_with_hooks(
         critical_depth: 0,
         range: range.filter(|range| input.sprite.is_some() && !range.is_empty()),
         edits,
+        console,
     };
     context.insert_data(RefCell::new(host_state));
     install_api(&mut context).map_err(js_error)?;
@@ -368,7 +379,10 @@ fn log(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue
         })
         .collect::<JsResult<Vec<_>>>()?
         .join(" ");
-    println!("{text}");
+    match host(context)?.borrow_mut().console.as_mut() {
+        Some(console) => console(&text),
+        None => println!("{text}"),
+    }
     Ok(JsValue::undefined())
 }
 
