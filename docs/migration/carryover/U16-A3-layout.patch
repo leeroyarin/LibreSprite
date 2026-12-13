@@ -1,0 +1,1051 @@
+diff --git a/crates/pixelee-ui/src/command.rs b/crates/pixelee-ui/src/command.rs
+--- a/crates/pixelee-ui/src/command.rs
++++ b/crates/pixelee-ui/src/command.rs
+@@ -58,6 +58,16 @@
+     TogglePreview,
+     Timeline,
+     FullscreenPreview,
++    AdvancedMode,
++    AlternateTimeline,
++    AlternateToolbar,
++    AlternateTouchbar,
++    ToggleTouchbar,
++    ToggleFullscreen,
++    ShowBrushPreview,
++    ShowExtras,
++    ShowLayerEdges,
++    ShowSelectionEdges,
+     DuplicateView,
+     NextTab,
+     PrevTab,
+@@ -652,6 +662,92 @@
+         }],
+     },
+     CommandSpec {
++        command: Command::AdvancedMode,
++        legacy_id: "AdvancedMode",
++        label: "Advanced mode",
++        group: Group::View,
++        toolbar: false,
++        shortcuts: &[Shortcut {
++            modifiers: Modifiers::None,
++            key: "F11",
++        }],
++    },
++    CommandSpec {
++        command: Command::AlternateTimeline,
++        legacy_id: "AlternateTimeline",
++        label: "Move timeline",
++        group: Group::View,
++        toolbar: false,
++        shortcuts: &[],
++    },
++    CommandSpec {
++        command: Command::AlternateToolbar,
++        legacy_id: "AlternateToolbar",
++        label: "Move toolbox",
++        group: Group::View,
++        toolbar: false,
++        shortcuts: &[],
++    },
++    CommandSpec {
++        command: Command::AlternateTouchbar,
++        legacy_id: "AlternateTouchbar",
++        label: "Move touchbar",
++        group: Group::View,
++        toolbar: false,
++        shortcuts: &[],
++    },
++    CommandSpec {
++        command: Command::ToggleTouchbar,
++        legacy_id: "ToggleTouchbar",
++        label: "Touchbar",
++        group: Group::View,
++        toolbar: false,
++        shortcuts: &[],
++    },
++    CommandSpec {
++        command: Command::ToggleFullscreen,
++        legacy_id: "ToggleFullscreen",
++        label: "Fullscreen window",
++        group: Group::View,
++        toolbar: false,
++        shortcuts: &[],
++    },
++    CommandSpec {
++        command: Command::ShowBrushPreview,
++        legacy_id: "ShowBrushPreview",
++        label: "Brush preview",
++        group: Group::View,
++        toolbar: false,
++        shortcuts: &[],
++    },
++    CommandSpec {
++        command: Command::ShowExtras,
++        legacy_id: "ShowExtras",
++        label: "Extras",
++        group: Group::View,
++        toolbar: false,
++        shortcuts: &[Shortcut {
++            modifiers: Modifiers::Primary,
++            key: "H",
++        }],
++    },
++    CommandSpec {
++        command: Command::ShowLayerEdges,
++        legacy_id: "ShowLayerEdges",
++        label: "Layer edges",
++        group: Group::View,
++        toolbar: false,
++        shortcuts: &[],
++    },
++    CommandSpec {
++        command: Command::ShowSelectionEdges,
++        legacy_id: "ShowSelectionEdges",
++        label: "Selection edges",
++        group: Group::View,
++        toolbar: false,
++        shortcuts: &[],
++    },
++    CommandSpec {
+         command: Command::FullscreenPreview,
+         legacy_id: "FullscreenPreview",
+         label: "Fullscreen preview",
+diff --git a/crates/pixelee-ui/src/desktop.rs b/crates/pixelee-ui/src/desktop.rs
+--- a/crates/pixelee-ui/src/desktop.rs
++++ b/crates/pixelee-ui/src/desktop.rs
+@@ -3,11 +3,12 @@
+ mod canvas;
+ mod frame_host;
+ mod handles;
++mod layout;
+ #[cfg(test)]
+ mod timeline_range;
+ 
+ use crate::color::{self, ColorPanel};
+-use crate::command::{COMMANDS, Command, Group, Modifiers as ShortcutModifiers};
++use crate::command::{COMMANDS, Command, CommandSpec, Group, Modifiers as ShortcutModifiers};
+ use crate::dialogs::output::{Output, OutputDialog, SheetSettings};
+ use crate::files::{RecentFiles, open_associated, same_path};
+ use crate::layers;
+@@ -221,6 +222,7 @@
+             .native_pixels_per_point = Some(pixels_per_point);
+         raw_input.time = Some(start.elapsed().as_secs_f64());
+ 
++        editor.window_fullscreen = window.fullscreen_state() != sdl3::video::FullscreenType::Off;
+         let full_output = egui_ctx.run_ui(raw_input.take(), |ui| {
+             editor.ui(ui, Some(&window));
+         });
+@@ -257,6 +259,13 @@
+             &mut textures_delta,
+         );
+         window.gl_swap_window();
++
++        if let Some(fullscreen) = editor.pending_fullscreen.take() {
++            if let Err(error) = window.set_fullscreen(fullscreen) {
++                editor.append_status(&format!("Could not switch fullscreen. {error}"));
++            }
++            pending_redraw = true;
++        }
+ 
+         if editor.should_close {
+             break;
+@@ -1048,6 +1057,7 @@
+ struct Document {
+     path: Option<PathBuf>,
+     last_export: Option<PathBuf>,
++    overlays: layout::Overlays,
+     editor: pixelee_editor::Document,
+     /// The Timeline range, kept while the Timeline is hidden.
+     range: Option<CelRange>,
+@@ -1070,6 +1080,7 @@
+         Self {
+             path,
+             last_export: None,
++            overlays: layout::Overlays::default(),
+             editor,
+             range: None,
+             anchor: None,
+@@ -1155,6 +1166,10 @@
+     video: Option<VideoSubsystem>,
+     script_runner: Option<ScriptRunner>,
+     timeline_visible: bool,
++    layout_mode: layout::Mode,
++    layout: layout::Preferences,
++    window_fullscreen: bool,
++    pending_fullscreen: Option<bool>,
+     /// The Timeline was clicked after the canvas, so Esc and Cut act on its range.
+     timeline_focus: bool,
+     handles: handles::HandleState,
+@@ -1192,6 +1207,13 @@
+             .as_ref()
+             .map(|profile| profile.bindings.clone())
+             .unwrap_or_default();
++        let (layout, layout_error) = match profile.as_ref() {
++            Some(profile) => match layout::Preferences::load(&profile.path) {
++                Ok(layout) => (layout, None),
++                Err(error) => (layout::Preferences::default(), Some(error)),
++            },
++            None => (layout::Preferences::default(), None),
++        };
+         let mut onion = OnionSkin::with_enabled(preferences.onion);
+         if let Some(profile) = &profile {
+             profile.legacy.apply_onion(&mut onion);
+@@ -1237,10 +1259,17 @@
+             video,
+             script_runner,
+             timeline_visible: true,
++            layout_mode: layout::Mode::default(),
++            layout,
++            window_fullscreen: false,
++            pending_fullscreen: None,
+             timeline_focus: false,
+             handles: handles::HandleState::default(),
+             frame_hook: None,
+         };
++        if let Some(error) = layout_error {
++            app.append_status(&format!("Could not load workspace layout. {error}"));
++        }
+         if let Some(profile) = &app.profile {
+             for tool in &mut app.tools {
+                 profile.legacy.apply_tool(tool.as_mut());
+@@ -1353,6 +1382,7 @@
+     }
+ 
+     fn push_document(&mut self, mut doc: Document) {
++        doc.overlays = self.layout.overlays();
+         doc.editor
+             .set_range_transforms(self.preferences.range_transforms);
+         let doc_id = self.next_doc_id;
+@@ -2040,6 +2070,12 @@
+     }
+ 
+     fn command_available(&self, command: Command) -> bool {
++        if command == Command::ToggleFullscreen {
++            return self.video.is_some();
++        }
++        if command == Command::AdvancedMode {
++            return true;
++        }
+         if self.home_open {
+             return matches!(
+                 command,
+@@ -2071,8 +2107,16 @@
+     }
+ 
+     fn command_checked(&self, command: Command) -> bool {
++        if let Some(checked) = self.layout.enabled(command) {
++            return checked;
++        }
++        if let Some(checked) = self.doc().overlays.enabled(command) {
++            return checked;
++        }
+         let view = &self.view().view;
+         match command {
++            Command::AdvancedMode => !self.layout_mode.shows_chrome(),
++            Command::ToggleFullscreen => self.pending_fullscreen.unwrap_or(self.window_fullscreen),
+             Command::Home => self.home_open,
+             Command::LayerVisibility => self.current_layer().is_some_and(|layer| layer.visible()),
+             Command::ShowGrid => view.show_grid,
+@@ -2086,6 +2130,14 @@
+             Command::Timeline => self.timeline_visible,
+             Command::FullscreenPreview => self.fullscreen_preview.active,
+             _ => false,
++        }
++    }
++
++    fn save_layout(&mut self) {
++        if let Some(profile) = &self.profile
++            && let Err(error) = self.layout.save(&profile.path)
++        {
++            self.append_status(&format!("Could not save workspace layout. {error}"));
+         }
+     }
+ 
+@@ -2238,6 +2290,34 @@
+                     self.preview.playing = false;
+                     self.preview_playback = None;
+                 }
++            }
++            Command::AdvancedMode => {
++                self.layout_mode = self.layout_mode.next();
++                if !self.layout_mode.shows_context() {
++                    self.timeline_focus = false;
++                }
++            }
++            Command::ToggleFullscreen => {
++                if window.is_some() {
++                    self.pending_fullscreen = Some(!self.command_checked(command));
++                }
++            }
++            Command::AlternateTimeline
++            | Command::AlternateToolbar
++            | Command::AlternateTouchbar
++            | Command::ToggleTouchbar
++            | Command::ShowExtras => {
++                self.layout.toggle(command);
++                self.save_layout();
++            }
++            Command::ShowBrushPreview | Command::ShowLayerEdges | Command::ShowSelectionEdges => {
++                let overlays = {
++                    let doc = self.doc_mut();
++                    doc.overlays.toggle(command);
++                    doc.overlays
++                };
++                self.layout.remember_overlay(command, overlays);
++                self.save_layout();
+             }
+             Command::FullscreenPreview => {
+                 if self.fullscreen_preview.active {
+@@ -2443,6 +2523,24 @@
+         }
+     }
+ 
++    fn menu_command(&mut self, ui: &mut egui::Ui, spec: &CommandSpec, window: Option<&Window>) {
++        let label = if self.command_checked(spec.command) {
++            format!("✓ {}", spec.label)
++        } else {
++            spec.label.to_owned()
++        };
++        if ui
++            .add_enabled(
++                self.command_available(spec.command),
++                egui::Button::new(label),
++            )
++            .clicked()
++        {
++            self.dispatch(spec.command, window);
++            ui.close();
++        }
++    }
++
+     fn toolbar(&mut self, ui: &mut egui::Ui, window: Option<&Window>) {
+         ui.horizontal(|ui| {
+             ui.label(
+@@ -2454,23 +2552,21 @@
+             ui.separator();
+             for group in Group::ALL {
+                 ui.menu_button(group.label(), |ui| {
+-                    for spec in COMMANDS.iter().filter(|spec| spec.group == group) {
+-                        let checked = self.command_checked(spec.command);
+-                        let label = if checked {
+-                            format!("✓ {}", spec.label)
+-                        } else {
+-                            spec.label.to_owned()
+-                        };
+-                        if ui
+-                            .add_enabled(
+-                                self.command_available(spec.command),
+-                                egui::Button::new(label),
+-                            )
+-                            .clicked()
+-                        {
+-                            self.dispatch(spec.command, window);
+-                            ui.close();
+-                        }
++                    if group == Group::View {
++                        ui.menu_button("Layout and overlays", |ui| {
++                            for spec in COMMANDS
++                                .iter()
++                                .filter(|spec| layout::is_command(spec.command))
++                            {
++                                self.menu_command(ui, spec, window);
++                            }
++                        });
++                    }
++                    for spec in COMMANDS
++                        .iter()
++                        .filter(|spec| spec.group == group && !layout::is_command(spec.command))
++                    {
++                        self.menu_command(ui, spec, window);
+                     }
+                     if group == Group::File && !self.recent.paths().is_empty() {
+                         ui.menu_button("Recent Files", |ui| {
+@@ -2554,13 +2650,35 @@
+             });
+     }
+ 
+-    fn inspector(&mut self, ui: &mut egui::Ui) {
++    fn touchbar(&mut self, ui: &mut egui::Ui, window: Option<&Window>) {
++        for (command, icon) in layout::TOUCH_COMMANDS {
++            let spec = COMMANDS
++                .iter()
++                .find(|spec| spec.command == command)
++                .unwrap();
++            if ui
++                .add_enabled(self.command_available(command), egui::Button::new(icon))
++                .on_hover_text(spec.label)
++                .clicked()
++            {
++                self.dispatch(command, window);
++            }
++        }
++    }
++
++    fn toolbox(&mut self, ui: &mut egui::Ui) {
+         ui.heading("Tools");
+         if let Some(selected) = toolbox::select(ui, &self.tools, self.tool) {
+             self.finish_gesture();
+             self.tool = selected;
+         }
+-        ui.add_space(13.0);
++    }
++
++    fn inspector(&mut self, ui: &mut egui::Ui) {
++        if self.layout.enabled(Command::AlternateToolbar) != Some(true) {
++            self.toolbox(ui);
++            ui.add_space(13.0);
++        }
+         let doc_id = self.views[self.active_view].doc_id;
+         let doc_idx = self.doc_index(doc_id);
+         let was_open = self.colors.editor_open();
+@@ -2753,7 +2871,7 @@
+     }
+ 
+     fn timeline(&mut self, ui: &mut egui::Ui) {
+-        ui.horizontal(|ui| {
++        ui.horizontal_wrapped(|ui| {
+             ui.heading("Timeline");
+             let label = if self.playback.is_some() {
+                 "Pause"
+@@ -2904,14 +3022,7 @@
+         }
+     }
+ 
+-    fn canvas(&mut self, ui: &mut egui::Ui) {
+-        if self.home_open {
+-            self.home_view(ui);
+-            return;
+-        }
+-        self.refresh_canvas(ui.ctx());
+-        let viewport_size = ui.available_size();
+-        self.last_viewport_size = viewport_size;
++    fn canvas_controls(&mut self, ui: &mut egui::Ui) {
+         ui.horizontal_wrapped(|ui| {
+             let sprite = self.doc().editor.sprite();
+             ui.label(
+@@ -2973,6 +3084,19 @@
+                 ui.label(&self.status);
+             }
+         });
++    }
++
++    fn canvas(&mut self, ui: &mut egui::Ui) {
++        if self.home_open {
++            self.home_view(ui);
++            return;
++        }
++        self.refresh_canvas(ui.ctx());
++        let viewport_size = ui.available_size();
++        self.last_viewport_size = viewport_size;
++        if self.layout_mode.shows_context() {
++            self.canvas_controls(ui);
++        }
+ 
+         let (sprite_w, sprite_h) = {
+             let sprite = self.doc().editor.sprite();
+@@ -3108,7 +3232,8 @@
+         );
+ 
+         let visible_rect = rect.intersect(viewport_rect);
+-        if visible_rect.is_positive() {
++        let extras = self.layout.enabled(Command::ShowExtras) == Some(true);
++        if extras && visible_rect.is_positive() {
+             let vis_min_x = ((visible_rect.min.x - rect.min.x) / view_state.zoom)
+                 .floor()
+                 .clamp(0.0, f32::from(sprite_w)) as i32;
+@@ -3268,23 +3393,37 @@
+         if !pressed || panning || editing_color {
+             self.finish_gesture();
+         }
+-        if let Some(bounds) = self.doc().editor.selection() {
++        if extras
++            && self.doc().overlays.enabled(Command::ShowSelectionEdges) == Some(true)
++            && let Some(bounds) = self.doc().editor.selection()
++        {
+             let selection = Rect::from_min_size(
+                 rect.min + Vec2::new(bounds.x as f32, bounds.y as f32) * view_state.zoom,
+                 Vec2::new(f32::from(bounds.w), f32::from(bounds.h)) * view_state.zoom,
+             );
+             painter.rect_stroke(selection, 0.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+         }
+-        if let Some((_, highlight)) = pointer_info
++        let standby = !pressed && !panning && !editing_color && !handle_drag;
++        if standby
++            && extras
++            && self.doc().overlays.enabled(Command::ShowLayerEdges) == Some(true)
++            && let Some(edge) = layout::layer_edge(&self.doc().editor, rect, view_state.zoom)
++        {
++            painter.rect_stroke(edge, 0.0, Stroke::new(1.0, MUTED), StrokeKind::Inside);
++        }
++        if standby
++            && self.doc().overlays.enabled(Command::ShowBrushPreview) == Some(true)
++            && let Some((_, highlight)) = pointer_info
+             && view_state.zoom >= PIXEL_GRID_MIN_ZOOM
+         {
+-            let start =
+-                rect.min + Vec2::new(highlight.0 as f32, highlight.1 as f32) * view_state.zoom;
+-            painter.rect_stroke(
+-                Rect::from_min_size(start, Vec2::splat(view_state.zoom)),
+-                0.0,
+-                Stroke::new(1.0, ACCENT),
+-                StrokeKind::Inside,
++            let brush = self.tools[self.tool].settings().brush;
++            layout::brush_preview(
++                &painter,
++                rect,
++                highlight,
++                view_state.zoom,
++                brush.as_deref(),
++                ACCENT,
+             );
+         }
+ 
+@@ -3800,8 +3939,19 @@
+                 self.open_paths(files.iter().map(|file| file.path().to_path_buf()));
+             }
+         }
+-        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, window));
+-        if !self.home_open && !self.fullscreen_preview.active {
++        let chrome = self.layout_mode.shows_chrome() || self.home_open;
++        if chrome {
++            egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, window));
++        } else {
++            egui::Panel::top("layout_recovery").show(ui, |ui| {
++                if crate::dialogs::icon_button(ui, "↔", "Advanced mode", "Cycle workspace layout")
++                    .clicked()
++                {
++                    self.dispatch(Command::AdvancedMode, window);
++                }
++            });
++        }
++        if self.layout_mode.shows_context() && !self.home_open && !self.fullscreen_preview.active {
+             egui::Panel::top("tool_context").show(ui, |ui| {
+                 let doc = self.doc_index(self.views[self.active_view].doc_id);
+                 toolbox::context(
+@@ -3811,15 +3961,30 @@
+                 );
+             });
+         }
+-        egui::Panel::right("inspector")
+-            .default_size(235.0)
+-            .resizable(true)
+-            .show(ui, |ui| self.inspector(ui));
++        if chrome && !self.home_open && self.layout.enabled(Command::ToggleTouchbar) == Some(true) {
++            self.layout
++                .touchbar_panel()
++                .default_size(38.0)
++                .show(ui, |ui| {
++                    self.touchbar(ui, window);
++                });
++        }
++        if chrome {
++            egui::Panel::right("inspector")
++                .default_size(235.0)
++                .resizable(true)
++                .show(ui, |ui| self.inspector(ui));
++            if self.layout.enabled(Command::AlternateToolbar) == Some(true) && !self.home_open {
++                egui::Panel::left("toolbox_left")
++                    .default_size(130.0)
++                    .resizable(true)
++                    .show(ui, |ui| self.toolbox(ui));
++            }
++        }
+         self.sync_range();
+-        if self.timeline_visible {
+-            egui::Panel::bottom("timeline")
+-                .default_size(142.0)
+-                .resizable(true)
++        if self.timeline_visible && self.layout_mode.shows_context() {
++            self.layout
++                .timeline_panel()
+                 .show(ui, |ui| self.timeline(ui));
+         }
+         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
+@@ -3882,7 +4047,9 @@
+         self.tag_editor(&ctx);
+         self.layer_properties(&ctx);
+         self.palette_editor(&ctx);
+-        self.preview_window(&ctx);
++        if self.layout_mode.shows_chrome() {
++            self.preview_window(&ctx);
++        }
+         self.fullscreen_preview_overlay(&ctx);
+     }
+ }
+@@ -3989,6 +4156,119 @@
+ 
+     fn test_editor(paths: Vec<PathBuf>) -> Editor {
+         Editor::with_profile(paths, None, None, None, String::new())
++    }
++
++    #[test]
++    fn layout_commands_keep_overlay_defaults_and_document_state_separate() {
++        let dir = tempfile::tempdir().unwrap();
++        let profile_path = dir.path().join("profile");
++        let legacy_path = dir.path().join("legacy");
++        let create_editor = || {
++            let profile =
++                crate::profile::Profile::load_at(profile_path.clone(), &legacy_path).unwrap();
++            Editor::with_profile(Vec::new(), None, None, Some(profile), String::new())
++        };
++        let mut editor = create_editor();
++        let original = editor.active_view;
++        editor.push_document(Document::new(
++            Project::new(Sprite::blank(4, 4, Depth::Rgba).unwrap()),
++            None,
++        ));
++        let second = editor.active_view;
++        let revision = editor.doc().editor.session().revision();
++        for command in [
++            Command::ShowBrushPreview,
++            Command::ShowLayerEdges,
++            Command::ShowSelectionEdges,
++        ] {
++            let checked = editor.command_checked(command);
++            editor.dispatch(command, None);
++            assert_eq!(editor.command_checked(command), !checked);
++            editor.activate(original);
++            assert_eq!(editor.command_checked(command), checked);
++            editor.activate(second);
++            assert_eq!(editor.command_checked(command), !checked);
++        }
++        editor.dispatch(Command::AlternateTimeline, None);
++        editor.dispatch(Command::AlternateToolbar, None);
++        editor.dispatch(Command::ToggleTouchbar, None);
++        editor.dispatch(Command::AlternateTouchbar, None);
++        editor.dispatch(Command::ShowExtras, None);
++        assert_eq!(editor.doc().editor.session().revision(), revision);
++
++        for mode in [
++            layout::Mode::ContextAndTimeline,
++            layout::Mode::Canvas,
++            layout::Mode::Normal,
++        ] {
++            editor.dispatch(Command::AdvancedMode, None);
++            assert_eq!(editor.layout_mode, mode);
++            let ctx = egui::Context::default();
++            ctx.run_ui(egui::RawInput::default(), |ui| editor.ui(ui, None))
++                .textures_delta
++                .clear();
++        }
++        assert!(!editor.command_available(Command::ToggleFullscreen));
++        editor.dispatch(Command::ToggleFullscreen, None);
++        assert_eq!(editor.pending_fullscreen, None);
++        drop(editor);
++
++        let reopened = create_editor();
++        for command in [
++            Command::AlternateTimeline,
++            Command::AlternateToolbar,
++            Command::AlternateTouchbar,
++            Command::ToggleTouchbar,
++            Command::ShowLayerEdges,
++        ] {
++            assert!(reopened.command_checked(command), "{command:?}");
++        }
++        for command in [
++            Command::ShowExtras,
++            Command::ShowBrushPreview,
++            Command::ShowSelectionEdges,
++        ] {
++            assert!(!reopened.command_checked(command), "{command:?}");
++        }
++        assert_eq!(reopened.layout_mode, layout::Mode::Normal);
++    }
++
++    #[test]
++    fn extras_gate_drawn_selection_without_clearing_the_mask() {
++        let mut editor = test_editor(Vec::new());
++        editor
++            .doc_mut()
++            .editor
++            .set_selection(Some(pixelee_core::Rect {
++                x: 2,
++                y: 3,
++                w: 4,
++                h: 5,
++            }));
++        let frame = |editor: &mut Editor| {
++            let ctx = egui::Context::default();
++            let mut output = ctx.run_ui(
++                egui::RawInput {
++                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
++                    ..Default::default()
++                },
++                |ui| editor.canvas(ui),
++            );
++            output.textures_delta.clear();
++            output.shapes.into_iter().any(|shape| match shape.shape {
++                egui::Shape::Rect(rect) => rect.stroke == Stroke::new(1.5, ACCENT),
++                _ => false,
++            })
++        };
++        assert!(frame(&mut editor));
++        editor.dispatch(Command::ShowExtras, None);
++        assert!(!frame(&mut editor));
++        assert!(editor.command_checked(Command::ShowSelectionEdges));
++        editor.dispatch(Command::ShowExtras, None);
++        assert!(frame(&mut editor));
++        editor.dispatch(Command::ShowSelectionEdges, None);
++        assert!(!frame(&mut editor));
++        assert!(editor.doc().editor.selection().is_some());
+     }
+ 
+     fn write_sprite_file(path: &Path) {
+@@ -4472,10 +4752,10 @@
+         }
+         for s in &out.shapes {
+             if save_rect.is_none() {
+-                save_rect = find_text(&s.shape, "Save");
++                save_rect = find_text(&s.shape, "Save").or_else(|| find_text(&s.shape, "💾"));
+             }
+             if undo_rect.is_none() {
+-                undo_rect = find_text(&s.shape, "Undo");
++                undo_rect = find_text(&s.shape, "Undo").or_else(|| find_text(&s.shape, "↩"));
+             }
+         }
+         assert!(
+diff --git a/crates/pixelee-ui/src/desktop/layout.rs b/crates/pixelee-ui/src/desktop/layout.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pixelee-ui/src/desktop/layout.rs
+@@ -0,0 +1,338 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++use crate::{Result, command::Command};
++use egui::{Color32, Painter, Rect, Stroke, StrokeKind, Vec2};
++use pixelee_core::{Brush, BrushType, Sprite};
++use pixelee_editor::Document;
++use serde_json::{Value, json};
++use std::io::{self, Write};
++use std::path::Path;
++
++#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
++pub(super) enum Mode {
++    #[default]
++    Normal,
++    ContextAndTimeline,
++    Canvas,
++}
++
++impl Mode {
++    pub(super) fn next(self) -> Self {
++        match self {
++            Self::Normal => Self::ContextAndTimeline,
++            Self::ContextAndTimeline => Self::Canvas,
++            Self::Canvas => Self::Normal,
++        }
++    }
++
++    pub(super) fn shows_chrome(self) -> bool {
++        self == Self::Normal
++    }
++
++    pub(super) fn shows_context(self) -> bool {
++        self != Self::Canvas
++    }
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(super) struct Overlays {
++    brush: bool,
++    layer: bool,
++    selection: bool,
++}
++
++impl Default for Overlays {
++    fn default() -> Self {
++        Self {
++            brush: true,
++            layer: false,
++            selection: true,
++        }
++    }
++}
++
++impl Overlays {
++    pub(super) fn enabled(self, command: Command) -> Option<bool> {
++        match command {
++            Command::ShowBrushPreview => Some(self.brush),
++            Command::ShowLayerEdges => Some(self.layer),
++            Command::ShowSelectionEdges => Some(self.selection),
++            _ => None,
++        }
++    }
++
++    pub(super) fn toggle(&mut self, command: Command) {
++        match command {
++            Command::ShowBrushPreview => self.brush = !self.brush,
++            Command::ShowLayerEdges => self.layer = !self.layer,
++            Command::ShowSelectionEdges => self.selection = !self.selection,
++            _ => {}
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(super) struct Preferences {
++    timeline_right: bool,
++    toolbar_left: bool,
++    touchbar_right: bool,
++    touchbar_visible: bool,
++    extras: bool,
++    overlays: Overlays,
++}
++
++impl Default for Preferences {
++    fn default() -> Self {
++        Self {
++            timeline_right: false,
++            toolbar_left: false,
++            touchbar_right: false,
++            touchbar_visible: false,
++            extras: true,
++            overlays: Overlays::default(),
++        }
++    }
++}
++
++impl Preferences {
++    const FILE: &str = "workspace-layout.json";
++
++    pub(super) fn load(directory: &Path) -> Result<Self> {
++        let value: Value = match std::fs::read(directory.join(Self::FILE)) {
++            Ok(data) => serde_json::from_slice(&data)?,
++            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
++            Err(error) => return Err(error.into()),
++        };
++        let flag = |key: &str, default| value[key].as_bool().unwrap_or(default);
++        Ok(Self {
++            timeline_right: flag("timeline_right", false),
++            toolbar_left: flag("toolbar_left", false),
++            touchbar_right: flag("touchbar_right", false),
++            touchbar_visible: flag("touchbar_visible", false),
++            extras: flag("extras", true),
++            overlays: Overlays {
++                brush: flag("brush_preview", true),
++                layer: flag("layer_edges", false),
++                selection: flag("selection_edges", true),
++            },
++        })
++    }
++
++    pub(super) fn save(self, directory: &Path) -> Result<()> {
++        let data = serde_json::to_vec_pretty(&json!({
++            "timeline_right": self.timeline_right,
++            "toolbar_left": self.toolbar_left,
++            "touchbar_right": self.touchbar_right,
++            "touchbar_visible": self.touchbar_visible,
++            "extras": self.extras,
++            "brush_preview": self.overlays.brush,
++            "layer_edges": self.overlays.layer,
++            "selection_edges": self.overlays.selection,
++        }))?;
++        pixelee_codecs::atomic_write(&directory.join(Self::FILE), |file| {
++            file.write_all(&data)?;
++            Ok(())
++        })?;
++        Ok(())
++    }
++
++    pub(super) fn enabled(self, command: Command) -> Option<bool> {
++        match command {
++            Command::AlternateTimeline => Some(self.timeline_right),
++            Command::AlternateToolbar => Some(self.toolbar_left),
++            Command::AlternateTouchbar => Some(self.touchbar_right),
++            Command::ToggleTouchbar => Some(self.touchbar_visible),
++            Command::ShowExtras => Some(self.extras),
++            _ => None,
++        }
++    }
++
++    pub(super) fn toggle(&mut self, command: Command) {
++        match command {
++            Command::AlternateTimeline => self.timeline_right = !self.timeline_right,
++            Command::AlternateToolbar => self.toolbar_left = !self.toolbar_left,
++            Command::AlternateTouchbar => self.touchbar_right = !self.touchbar_right,
++            Command::ToggleTouchbar => self.touchbar_visible = !self.touchbar_visible,
++            Command::ShowExtras => self.extras = !self.extras,
++            _ => {}
++        }
++    }
++
++    pub(super) fn overlays(self) -> Overlays {
++        self.overlays
++    }
++
++    pub(super) fn remember_overlay(&mut self, command: Command, overlays: Overlays) {
++        match command {
++            Command::ShowBrushPreview => self.overlays.brush = overlays.brush,
++            Command::ShowLayerEdges => self.overlays.layer = overlays.layer,
++            Command::ShowSelectionEdges => self.overlays.selection = overlays.selection,
++            _ => {}
++        }
++    }
++
++    pub(super) fn timeline_panel(self) -> egui::Panel {
++        if self.timeline_right {
++            egui::Panel::right("timeline_vertical").default_size(320.0)
++        } else {
++            egui::Panel::bottom("timeline").default_size(142.0)
++        }
++        .resizable(true)
++    }
++
++    pub(super) fn touchbar_panel(self) -> egui::Panel {
++        if self.touchbar_right {
++            egui::Panel::right("touchbar_right")
++        } else {
++            egui::Panel::left("touchbar_left")
++        }
++        .resizable(false)
++    }
++}
++
++// The source Touch Bar is an on-screen strip of shortcuts.
++pub(super) const TOUCH_COMMANDS: [(Command, &str); 8] = [
++    (Command::Undo, "↶"),
++    (Command::Redo, "↷"),
++    (Command::AddLayer, "⊞"),
++    (Command::PreviousLayer, "↑"),
++    (Command::NextLayer, "↓"),
++    (Command::AddFrame, "+"),
++    (Command::Playback, "▶"),
++    (Command::Timeline, "▤"),
++];
++
++fn cel_size(sprite: &Sprite, frame: u16, layer: pixelee_core::LayerId) -> Option<Vec2> {
++    if let Some(image) = sprite.image(frame, layer) {
++        return Some(Vec2::new(
++            f32::from(image.width()),
++            f32::from(image.height()),
++        ));
++    }
++    let map = sprite.tilemap(frame, layer)?;
++    let index = sprite.layer(layer)?.tileset()? as usize;
++    let tileset = sprite.tileset(index)?;
++    Some(Vec2::new(
++        f32::from(map.width()) * f32::from(tileset.tile_width()),
++        f32::from(map.height()) * f32::from(tileset.tile_height()),
++    ))
++}
++
++pub(super) fn layer_edge(document: &Document, canvas: Rect, zoom: f32) -> Option<Rect> {
++    let layer = document.layer()?;
++    let sprite = document.sprite();
++    let frame = document.frame();
++    let cel = sprite.cel(frame, layer)?;
++    Some(Rect::from_min_size(
++        canvas.min + Vec2::new(f32::from(cel.x), f32::from(cel.y)) * zoom,
++        cel_size(sprite, frame, layer)? * zoom,
++    ))
++}
++
++pub(super) fn brush_preview(
++    painter: &Painter,
++    canvas: Rect,
++    pixel: (i32, i32),
++    zoom: f32,
++    brush: Option<&Brush>,
++    color: Color32,
++) {
++    let bounds = brush.map_or(
++        pixelee_core::Rect {
++            x: 0,
++            y: 0,
++            w: 1,
++            h: 1,
++        },
++        Brush::bounds,
++    );
++    let rect = Rect::from_min_size(
++        canvas.min + Vec2::new((pixel.0 + bounds.x) as f32, (pixel.1 + bounds.y) as f32) * zoom,
++        Vec2::new(f32::from(bounds.w), f32::from(bounds.h)) * zoom,
++    );
++    let stroke = Stroke::new(1.0, color);
++    if bounds.w > 1 && brush.is_some_and(|brush| brush.kind() == BrushType::Circle) {
++        painter.add(egui::Shape::ellipse_stroke(
++            rect.center(),
++            rect.size() / 2.0,
++            stroke,
++        ));
++    } else {
++        painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
++    }
++}
++
++pub(super) fn is_command(command: Command) -> bool {
++    matches!(
++        command,
++        Command::AdvancedMode
++            | Command::AlternateTimeline
++            | Command::AlternateToolbar
++            | Command::AlternateTouchbar
++            | Command::ToggleTouchbar
++            | Command::ToggleFullscreen
++            | Command::ShowBrushPreview
++            | Command::ShowExtras
++            | Command::ShowLayerEdges
++            | Command::ShowSelectionEdges
++    )
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn source_advanced_mode_cycles_normal_context_and_canvas() {
++        let normal = Mode::default();
++        let context = normal.next();
++        let canvas = context.next();
++        assert!(normal.shows_chrome() && normal.shows_context());
++        assert!(!context.shows_chrome() && context.shows_context());
++        assert!(!canvas.shows_chrome() && !canvas.shows_context());
++        assert_eq!(canvas.next(), normal);
++    }
++
++    #[test]
++    fn layout_and_overlay_defaults_survive_profile_restart() {
++        let dir = tempfile::tempdir().unwrap();
++        let mut prefs = Preferences::load(dir.path()).unwrap();
++        assert_eq!(prefs, Preferences::default());
++        for command in [
++            Command::AlternateTimeline,
++            Command::AlternateToolbar,
++            Command::AlternateTouchbar,
++            Command::ToggleTouchbar,
++            Command::ShowExtras,
++        ] {
++            let before = prefs;
++            prefs.toggle(command);
++            assert_ne!(before.enabled(command), prefs.enabled(command));
++            prefs.toggle(command);
++            assert_eq!(before, prefs);
++            prefs.toggle(command);
++        }
++        let untouched = prefs.overlays();
++        let mut document = untouched;
++        for command in [
++            Command::ShowBrushPreview,
++            Command::ShowLayerEdges,
++            Command::ShowSelectionEdges,
++        ] {
++            document.toggle(command);
++            prefs.remember_overlay(command, document);
++            assert_ne!(untouched.enabled(command), document.enabled(command));
++        }
++        prefs.save(dir.path()).unwrap();
++        assert_eq!(Preferences::load(dir.path()).unwrap(), prefs);
++        std::fs::write(
++            dir.path().join(Preferences::FILE),
++            r#"{"toolbar_left":true}"#,
++        )
++        .unwrap();
++        let old = Preferences::load(dir.path()).unwrap();
++        assert_eq!(old.enabled(Command::AlternateToolbar), Some(true));
++        assert_eq!(old.enabled(Command::ShowExtras), Some(true));
++        assert_eq!(old.overlays(), Overlays::default());
++    }
++}

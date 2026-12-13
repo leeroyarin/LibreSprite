@@ -8,6 +8,8 @@ Start from the GitHub branch **work**. Read the [agent instructions](../../../AG
 
 **[U13](../tasks/U13.md) needs macOS package acceptance.** Windows x64 and Debian x64 packages passed installation and live save/reopen checks. On a macOS runner, use the [native packaging instructions](../../../packaging/pixelee/README.md), then test the installed app from Finder with an ASE file, edit, save, reopen and compare pixels. Record the machine, macOS version, profile and results. A4 has a follow-up request for the separate U11 physical Android check.
 
+**[U16](../tasks/U16.md) awaits the A09 desktop.rs release.** The [verified patch](U16-A3-layout.patch) covers all ten commands and reproduces the tested e387ccfd4 source export. After A1 releases the path, claim U16, check the patch against the current work branch, bring it into the shared checkout and rerun desktop tests and native smoke before closing U16. The Touch Bar is an on-screen strip with eight preset shortcuts. U11 still needs a physical Android test and U13 still needs native macOS package acceptance.
+
 [U02](../tasks/U02.md), [A01](../tasks/A01.md), [A07](../tasks/A07.md), and [P07](../tasks/P07.md) are Done. The plan, task cards, and verification notes are tracked on work. Rebuild locally using the pinned Rust toolchain. The handoff requires no local build output or carryover patches.
 
 Follow the shared-checkout claim protocol and five-minute status updates in MIGRATION.md. Log focused and integration test results, retest the committed result, and request A4 review when done.
