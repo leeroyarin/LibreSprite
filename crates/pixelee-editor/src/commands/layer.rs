@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use pixelee_codecs::{Error, Result};
-use pixelee_core::{BlendMode, Layer, LayerFlag, LayerId, Sprite};
+use pixelee_core::{BlendMode, Layer, LayerFlag, LayerId, Sprite, SpriteGrid};
 
 use crate::{Edit, Region, Session};
 
@@ -30,6 +30,10 @@ pub enum LayerCommand {
         fill: Vec<u8>,
     },
     FromBackground(LayerId),
+    ToTilemap {
+        layer: LayerId,
+        grid: Option<SpriteGrid>,
+    },
     Move {
         layer: LayerId,
         parent: Option<LayerId>,
@@ -116,6 +120,13 @@ impl Session {
                 }
                 LayerCommand::FromBackground(layer) => {
                     sprite.convert_from_background(layer)?;
+                    Region::Document
+                }
+                LayerCommand::ToTilemap { layer, grid } => {
+                    match grid {
+                        Some(grid) => sprite.convert_to_tilemap_with_grid(layer, grid)?,
+                        None => sprite.convert_to_tilemap(layer)?,
+                    };
                     Region::Document
                 }
                 LayerCommand::Move {

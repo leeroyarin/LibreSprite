@@ -574,6 +574,68 @@ impl Tilemap {
         self.tiles[index] = entry;
         Ok(())
     }
+
+    pub fn grow(
+        &mut self,
+        add_left: u16,
+        add_top: u16,
+        new_width: u16,
+        new_height: u16,
+    ) -> Result<()> {
+        let min_w = self
+            .width
+            .checked_add(add_left)
+            .ok_or(Error::ImageTooLarge)?;
+        let min_h = self
+            .height
+            .checked_add(add_top)
+            .ok_or(Error::ImageTooLarge)?;
+        if new_width < min_w || new_height < min_h {
+            return Err(Error::Invalid("tilemap grow dimensions are too small"));
+        }
+        let len = usize::from(new_width)
+            .checked_mul(usize::from(new_height))
+            .ok_or(Error::ImageTooLarge)?;
+        if len == self.tiles.len() && add_left == 0 && add_top == 0 {
+            return Ok(());
+        }
+        let mut tiles = vec![TileEntry::EMPTY; len];
+        for y in 0..self.height {
+            let src_row = usize::from(y) * usize::from(self.width);
+            let dst_row = usize::from(y + add_top) * usize::from(new_width) + usize::from(add_left);
+            tiles[dst_row..dst_row + usize::from(self.width)]
+                .copy_from_slice(&self.tiles[src_row..src_row + usize::from(self.width)]);
+        }
+        self.width = new_width;
+        self.height = new_height;
+        self.tiles = tiles;
+        Ok(())
+    }
+}
+
+/// Maps a cell-local displayed coordinate `(dx, dy)` to the underlying tile
+/// image pixel `(sx, sy)` according to the entry's flip flags.
+pub(crate) fn orient_tile_coords(
+    width: u16,
+    height: u16,
+    entry: TileEntry,
+    dx: u16,
+    dy: u16,
+) -> Option<(u16, u16)> {
+    let mut sx = if entry.flip_x() {
+        width.checked_sub(1)?.checked_sub(dx)?
+    } else {
+        dx
+    };
+    let mut sy = if entry.flip_y() {
+        height.checked_sub(1)?.checked_sub(dy)?
+    } else {
+        dy
+    };
+    if entry.flip_d() {
+        std::mem::swap(&mut sx, &mut sy);
+    }
+    (sx < width && sy < height).then_some((sx, sy))
 }
 
 #[cfg(test)]

@@ -19,5 +19,6 @@ pub use document::{Document, Feedback};
 pub use geometry::{Point, Position, line, rect_between};
 pub use session::{Edit, Region, Session};
 pub use tool::{
-    Button, Command, InkSource, Modifiers, Tool, ToolContext, ToolGroup, ToolInk, ToolSettings,
+    Button, Command, InkSource, Modifiers, TilePixelMode, TilemapMode, Tool, ToolContext,
+    ToolGroup, ToolInk, ToolSettings,
 };

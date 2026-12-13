@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use super::brush::{paint, stamp};
+use super::brush::stamp;
 use super::ink::{InkOptions, ink_options};
+use super::tilemap;
 use crate::{
     Command, InkSource, Modifiers, Point, Position, Tool, ToolContext, ToolGroup, ToolInk,
     ToolSettings,
@@ -57,9 +58,19 @@ impl Preview {
         let mut commands = Vec::new();
         let painted = std::mem::replace(&mut self.painted, points.clone());
         if !painted.is_empty() {
-            commands.push(Command::Restore(painted));
+            commands.push(if tilemap::is_draw_tiles(context) {
+                Command::RestoreTiles(painted)
+            } else {
+                Command::Restore(painted)
+            });
         }
-        commands.extend(paint(points, ink.paint(context), InkSource::Start));
+        commands.extend(tilemap::paint_for(
+            context,
+            points,
+            ink.paint(context),
+            InkSource::Start,
+            false,
+        ));
         commands
     }
 
@@ -189,10 +200,12 @@ impl Tool for Spray {
         self.remainder = 0.0;
         self.last = Some(point);
         self.spray(point, &mut centers);
-        paint(
+        tilemap::paint_for(
+            context,
             stamp(context, &self.shape, &centers),
             self.ink.paint(context),
             InkSource::Current,
+            false,
         )
     }
 
@@ -203,10 +216,12 @@ impl Tool for Spray {
             self.spray(previous, &mut centers);
         }
         self.spray(point, &mut centers);
-        paint(
+        tilemap::paint_for(
+            context,
             stamp(context, &self.shape, &centers),
             self.ink.paint(context),
             InkSource::Current,
+            false,
         )
     }
 
@@ -305,10 +320,12 @@ impl Tool for Contour {
         self.stroke = Freehand::new(self.algorithm, self.shape.size());
         self.samples = vec![(x, y)];
         let centers = self.stroke.press(x, y);
-        paint(
+        tilemap::paint_for(
+            context,
             stamp(context, &self.shape, &centers),
             self.ink.paint(context),
             InkSource::Start,
+            false,
         )
     }
 
@@ -316,20 +333,24 @@ impl Tool for Contour {
         let (x, y) = point;
         self.samples.push((x, y));
         let centers = self.stroke.movement(x, y);
-        paint(
+        tilemap::paint_for(
+            context,
             stamp(context, &self.shape, &centers),
             self.ink.paint(context),
             InkSource::Start,
+            false,
         )
     }
 
     fn release(&mut self, context: &ToolContext, _point: Position) -> Vec<Command> {
         let centers = self.fill();
         self.samples.clear();
-        paint(
+        tilemap::paint_for(
+            context,
             stamp(context, &self.shape, &centers),
             self.ink.paint(context),
             InkSource::Start,
+            false,
         )
     }
 }

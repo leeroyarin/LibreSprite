@@ -11,6 +11,7 @@ pub(crate) mod replay;
 mod select;
 mod shapes;
 mod symmetry;
+pub mod tilemap;
 
 pub use brush::Brush;
 pub use fill::{FillReference, PaintBucket};

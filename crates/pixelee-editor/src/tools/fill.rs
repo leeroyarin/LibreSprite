@@ -2,9 +2,10 @@
 
 use super::brush::{Area, paint, symmetric};
 use super::ink::{InkOptions, ink_options};
+use super::tilemap;
 use crate::{Command, InkSource, Position, Tool, ToolContext, ToolGroup, ToolInk, ToolSettings};
 use pixelee_core::floodfill::{flood_fill, pixels_match};
-use pixelee_core::{Depth, Image, Mask, Sprite};
+use pixelee_core::{Depth, Image, LayerId, Mask, Sprite};
 
 /// Which pixels the paint bucket compares.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -70,6 +71,12 @@ enum Source<'a> {
         image: Option<(&'a Image, i32, i32)>,
         transparent: Vec<u8>,
     },
+    Tilemap {
+        sprite: &'a Sprite,
+        frame: u16,
+        layer: LayerId,
+        transparent: Vec<u8>,
+    },
     Frame(Image),
     Rendered(&'a Image),
 }
@@ -81,7 +88,7 @@ fn from(image: &Image, x: i32, y: i32) -> Option<&[u8]> {
 impl Source<'_> {
     fn depth(&self, sprite: &Sprite) -> Depth {
         match self {
-            Source::Layer { .. } => sprite.depth,
+            Source::Layer { .. } | Source::Tilemap { .. } => sprite.depth,
             Source::Frame(_) | Source::Rendered(_) => Depth::Rgba,
         }
     }
@@ -90,6 +97,14 @@ impl Source<'_> {
         match self {
             Source::Layer { image, transparent } => image
                 .and_then(|(image, left, top)| from(image, x - left, y - top))
+                .unwrap_or(transparent),
+            Source::Tilemap {
+                sprite,
+                frame,
+                layer,
+                transparent,
+            } => sprite
+                .tilemap_pixel(*frame, *layer, x, y)
                 .unwrap_or(transparent),
             Source::Frame(image) => from(image, x, y).unwrap_or(&[0; 4]),
             Source::Rendered(image) => from(image, x, y).unwrap_or(&[0; 4]),
@@ -106,15 +121,26 @@ fn source<'a>(context: &ToolContext<'a>, reference: FillReference) -> Option<Sou
         }),
         FillReference::ActiveLayer => {
             let layer = context.layer?;
-            let image = sprite.image(context.frame, layer).and_then(|image| {
-                let cel = sprite.cel(context.frame, layer)?;
-                Some((image, i32::from(cel.x), i32::from(cel.y)))
-            });
             let transparent = match sprite.depth {
                 Depth::Rgba => vec![0; 4],
                 Depth::Grayscale => vec![0; 2],
                 Depth::Indexed => vec![sprite.transparent],
             };
+            if sprite
+                .layer(layer)
+                .is_some_and(pixelee_core::Layer::is_tilemap)
+            {
+                return Some(Source::Tilemap {
+                    sprite,
+                    frame: context.frame,
+                    layer,
+                    transparent,
+                });
+            }
+            let image = sprite.image(context.frame, layer).and_then(|image| {
+                let cel = sprite.cel(context.frame, layer)?;
+                Some((image, i32::from(cel.x), i32::from(cel.y)))
+            });
             Some(Source::Layer { image, transparent })
         }
     }
@@ -184,6 +210,14 @@ impl Tool for PaintBucket {
     }
 
     fn press(&mut self, context: &ToolContext, at: Position) -> Vec<Command> {
+        let mask = context.sprite.selection().active();
+        if tilemap::is_draw_tiles(context) && self.reference == FillReference::ActiveLayer {
+            let mut points = Vec::new();
+            for seed in symmetric(context, at, (1, 1)) {
+                points.extend(tilemap::flood_tiles(context, seed, self.contiguous, mask));
+            }
+            return tilemap::paint_tiles(points, tilemap::tile_entry(context, false));
+        }
         let Some(mut area) = Area::new(
             context.sprite,
             0,
@@ -194,7 +228,6 @@ impl Tool for PaintBucket {
             return Vec::new();
         };
         // Like LibreSprite, the fill does not cross the selection edge.
-        let mask = context.sprite.selection().active();
         let settings = (self.tolerance, self.contiguous, self.reference);
         // Each symmetry copy of the pressed point fills from the same pixels.
         for seed in symmetric(context, at, (1, 1)) {

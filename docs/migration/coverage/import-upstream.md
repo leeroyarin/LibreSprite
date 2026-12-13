@@ -120,9 +120,9 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 | Tileset chunk | Tilesets round-trip with their flags, base index, tile size and tiles; tile 0 is the empty tile. | `tileset_round_trips` | P18 | Covered |
 | Tilemap cels | Cel type 3 round-trips tile ids with X, Y and diagonal flip bits, using the masks in the file. | `tilemap_cel_round_trips_with_flips` | P18 | Covered |
 | Base index | Base index 1 and 0 change only how tiles are numbered for the user. | `tileset_base_index_numbering` | P18 | Covered |
-| Convert | Converting an image layer to a tilemap uses the current grid and reuses identical tiles. | `convert_layer_to_tilemap_uses_grid` | P19 | Ignored (awaiting P19) |
-| Draw Tiles | Drawing tiles writes tile ids, with the foreground and background tile, and each flip. | `draw_tiles_mode_writes_ids` | P19 | Ignored (awaiting P19) |
-| Manual mode | Draw Pixels in manual mode edits the tile shared by every use, without creating tiles. | `draw_pixels_manual_edits_shared_tile` | P19 | Ignored (awaiting P19) |
+| Convert | Converting an image layer to a tilemap uses the current grid and reuses identical tiles. | `convert_layer_to_tilemap_uses_grid` | P19 | Covered (`pixelee-core/tests/tileset_edit.rs`, `pixelee-editor/tests/tilemap.rs`) |
+| Draw Tiles | Drawing tiles writes tile ids, with the foreground and background tile, and each flip. | `draw_tiles_mode_writes_ids` | P19 | Covered (`pixelee-core/tests/tileset_edit.rs`, `pixelee-editor/tests/tilemap.rs`) |
+| Manual mode | Draw Pixels in manual mode edits the tile shared by every use, without creating tiles. | `draw_pixels_manual_edits_shared_tile` | P19 | Covered (`pixelee-core/tests/tileset_edit.rs`, `pixelee-editor/tests/tilemap.rs`) |
 | Auto and Stack | Auto creates or reuses tiles and removes unused ones; Stack adds new tiles. Timing of removal, flipped matching and ordering are observed first. | `draw_pixels_auto_and_stack_modes` | P20 | Observe first (5) |
 | Tileset panel | Choosing, copying and pasting tiles between tilemap layers; Export Tileset writes the tiles as an image. | `tileset_panel_copy_paste_and_export` | P21 | Ignored (awaiting P21) |
 

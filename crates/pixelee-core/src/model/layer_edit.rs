@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+use std::collections::HashMap;
+
 use crate::smart_object::{
     BACKGROUND_REFUSED, FLATTEN_REFUSED, MERGE_REFUSED, protected_layer as protected,
 };
 use crate::{
-    BlendMode, Cel, CelData, Depth, Error, Image, Layer, LayerFlag, LayerId, Rect, Result, Sprite,
-    blend,
+    BlendMode, Cel, CelData, Depth, Error, Image, Layer, LayerFlag, LayerId, MAX_IMAGE_DIMENSION,
+    Rect, Result, Sprite, SpriteGrid, TileEntry, Tilemap, Tileset, blend,
 };
 
 impl Sprite {
@@ -381,6 +383,159 @@ impl Sprite {
         })
     }
 
+    /// Converts an editable image layer to a tilemap layer using [`Sprite::grid`],
+    /// deduplicating identical non-empty tiles across all frames.
+    pub fn convert_to_tilemap(&mut self, layer: LayerId) -> Result<usize> {
+        self.convert_to_tilemap_with_grid(layer, self.grid)
+    }
+
+    /// Converts an editable image layer to a tilemap layer using `grid`,
+    /// deduplicating identical non-empty tiles across all frames.
+    pub fn convert_to_tilemap_with_grid(
+        &mut self,
+        layer: LayerId,
+        grid: SpriteGrid,
+    ) -> Result<usize> {
+        if grid.is_empty() {
+            return Err(Error::Invalid(
+                "tilemap conversion requires a positive grid size",
+            ));
+        }
+        let tw = grid.width();
+        let th = grid.height();
+        if tw > MAX_IMAGE_DIMENSION || th > MAX_IMAGE_DIMENSION {
+            return Err(Error::ImageTooLarge);
+        }
+        let at = self.layer_position(layer)?;
+        let info = &self.layers[at];
+        if info.is_group()
+            || info.is_tilemap()
+            || info.is_smart_object()
+            || info.background()
+            || !info.editable()
+        {
+            return Err(Error::Invalid(
+                "tilemap conversion needs an editable image layer",
+            ));
+        }
+
+        let tileset_id =
+            u32::try_from(self.tilesets.len()).map_err(|_| Error::Invalid("too many tilesets"))?;
+        let mut tileset = Tileset::new(tileset_id, info.name(), tw, th, self.depth)?;
+        let mut seen: HashMap<Vec<u8>, u32> = HashMap::new();
+        let channels = self.depth.channels();
+        let fill = if self.depth == Depth::Indexed {
+            self.transparent
+        } else {
+            0
+        };
+        let gx = grid.x();
+        let gy = grid.y();
+        let tw_i32 = i32::from(tw);
+        let th_i32 = i32::from(th);
+
+        let mut converted: Vec<Option<Cel>> = vec![None; self.frames.len()];
+        let mut origin_shifts: Vec<Option<(i32, i32)>> = vec![None; self.frames.len()];
+
+        for (frame_idx, frame) in self.frames.iter().enumerate() {
+            let Some(cel) = frame.cels.get(&layer) else {
+                continue;
+            };
+            if let CelData::Link(_) = cel.data {
+                continue;
+            }
+            let Some(image) = self.image(frame_idx as u16, layer) else {
+                return Err(Error::Invalid("missing image data on cel"));
+            };
+            let cx = i32::from(cel.x);
+            let cy = i32::from(cel.y);
+            let min_tx = (cx - gx).div_euclid(tw_i32);
+            let min_ty = (cy - gy).div_euclid(th_i32);
+            let max_tx = (cx + i32::from(image.width()) - 1 - gx).div_euclid(tw_i32);
+            let max_ty = (cy + i32::from(image.height()) - 1 - gy).div_euclid(th_i32);
+
+            let new_x_i32 = gx + min_tx * tw_i32;
+            let new_y_i32 = gy + min_ty * th_i32;
+            let new_x = i16::try_from(new_x_i32)
+                .map_err(|_| Error::Invalid("tilemap cel position exceeds ASE range"))?;
+            let new_y = i16::try_from(new_y_i32)
+                .map_err(|_| Error::Invalid("tilemap cel position exceeds ASE range"))?;
+            let map_w = u16::try_from(max_tx - min_tx + 1).map_err(|_| Error::ImageTooLarge)?;
+            let map_h = u16::try_from(max_ty - min_ty + 1).map_err(|_| Error::ImageTooLarge)?;
+
+            let mut entries =
+                Vec::with_capacity(usize::from(map_w).saturating_mul(usize::from(map_h)));
+            for ty in 0..map_h {
+                for tx in 0..map_w {
+                    let tile_x = new_x_i32 + i32::from(tx) * tw_i32;
+                    let tile_y = new_y_i32 + i32::from(ty) * th_i32;
+                    let bytes =
+                        extract_tile_bytes(image, cx, cy, tile_x, tile_y, tw, th, channels, fill);
+                    if is_empty_tile(&bytes, self.depth, self.transparent) {
+                        entries.push(TileEntry::EMPTY);
+                    } else if let Some(&id) = seen.get(&bytes) {
+                        entries.push(TileEntry::new(id, false, false, false));
+                    } else {
+                        let tile_img = Image::from_bytes(tw, th, self.depth, bytes.clone())?;
+                        let id = tileset.push_tile(tile_img)?;
+                        seen.insert(bytes, id);
+                        entries.push(TileEntry::new(id, false, false, false));
+                    }
+                }
+            }
+
+            let tilemap = Tilemap::new(map_w, map_h, entries)?;
+            let mut next = Cel::tilemap(tilemap);
+            next.x = new_x;
+            next.y = new_y;
+            next.z = cel.z;
+            next.opacity = cel.opacity;
+            next.user_data = cel.user_data.clone();
+            origin_shifts[frame_idx] = Some((new_x_i32 - cx, new_y_i32 - cy));
+            converted[frame_idx] = Some(next);
+        }
+
+        for (frame_idx, frame) in self.frames.iter().enumerate() {
+            let Some(cel) = frame.cels.get(&layer) else {
+                continue;
+            };
+            let CelData::Link(target) = cel.data else {
+                continue;
+            };
+            let mut root = target;
+            while let Some(Cel {
+                data: CelData::Link(prev),
+                ..
+            }) = frame_at(&self.frames, root, layer)
+            {
+                if *prev >= root {
+                    return Err(Error::Invalid("missing linked cel"));
+                }
+                root = *prev;
+            }
+            let (dx, dy) = origin_shifts
+                .get(usize::from(root))
+                .and_then(|shift| *shift)
+                .ok_or(Error::Invalid("missing linked cel"))?;
+            let mut next = cel.clone();
+            next.x = i16::try_from(i32::from(cel.x) + dx)
+                .map_err(|_| Error::Invalid("tilemap cel position exceeds ASE range"))?;
+            next.y = i16::try_from(i32::from(cel.y) + dy)
+                .map_err(|_| Error::Invalid("tilemap cel position exceeds ASE range"))?;
+            converted[frame_idx] = Some(next);
+        }
+
+        let tileset_index = self.add_tileset(tileset)?;
+        self.layers[at].make_tilemap(tileset_index as u32);
+        for (frame, replacement) in self.frames.iter_mut().zip(converted) {
+            frame.cel_extras.remove(&layer);
+            if let Some(cel) = replacement {
+                frame.cels.insert(layer, cel);
+            }
+        }
+        Ok(tileset_index)
+    }
+
     fn cel_image_data(&self, frame: u16, layer: LayerId) -> Option<(&Cel, &Image)> {
         Some((self.cel(frame, layer)?, self.image(frame, layer)?))
     }
@@ -462,4 +617,44 @@ fn native_from_rgba(image: Image, depth: Depth) -> Result<Image> {
         .flat_map(|px| [px[0], px[3]])
         .collect();
     Image::from_bytes(image.width(), image.height(), depth, bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_tile_bytes(
+    image: &Image,
+    cel_x: i32,
+    cel_y: i32,
+    tile_x: i32,
+    tile_y: i32,
+    tw: u16,
+    th: u16,
+    channels: usize,
+    fill: u8,
+) -> Vec<u8> {
+    let mut bytes = vec![fill; usize::from(tw) * usize::from(th) * channels];
+    for ly in 0..th {
+        for lx in 0..tw {
+            let ux = tile_x + i32::from(lx) - cel_x;
+            let uy = tile_y + i32::from(ly) - cel_y;
+            if let (Ok(u), Ok(v)) = (u16::try_from(ux), u16::try_from(uy))
+                && let Some(pixel) = image.pixel(u, v)
+            {
+                let offset = (usize::from(ly) * usize::from(tw) + usize::from(lx)) * channels;
+                bytes[offset..offset + channels].copy_from_slice(pixel);
+            }
+        }
+    }
+    bytes
+}
+
+fn is_empty_tile(bytes: &[u8], depth: Depth, transparent: u8) -> bool {
+    match depth {
+        Depth::Rgba => bytes.chunks_exact(4).all(|px| px[3] == 0),
+        Depth::Grayscale => bytes.chunks_exact(2).all(|px| px[1] == 0),
+        Depth::Indexed => bytes.iter().all(|&b| b == transparent),
+    }
+}
+
+fn frame_at(frames: &[crate::Frame], frame: u16, layer: LayerId) -> Option<&Cel> {
+    frames.get(usize::from(frame))?.cel(layer)
 }

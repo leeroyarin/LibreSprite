@@ -215,6 +215,10 @@ impl Layer {
         Ok(())
     }
 
+    pub(crate) fn make_tilemap(&mut self, tileset: u32) {
+        self.tileset = Some(tileset);
+    }
+
     /// The Smart Object data of a Smart Object layer.
     pub fn smart_object_data(&self) -> Option<&SmartObject> {
         self.smart_object.as_deref()

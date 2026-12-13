@@ -10,12 +10,15 @@ use crate::commands::transform::{
 };
 use crate::tools::Symmetry;
 use crate::tools::replay::{Pointer, Replay, Step, replays};
-use crate::{Button, Command, Edit, Modifiers, Point, Position, Session, Tool, ToolContext};
+use crate::{
+    Button, Command, Edit, Modifiers, Point, Position, Session, TilePixelMode, TilemapMode, Tool,
+    ToolContext,
+};
 use pixelee_codecs::{Project, Result};
 use pixelee_core::ink::wrap;
 use pixelee_core::{
     CelRange, CelRef, CelTarget, Image, Layer, LayerId, Mask, Rect, Rgba, SelectionMode, Sprite,
-    TiledMode,
+    TileEntry, TiledMode,
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -45,6 +48,10 @@ pub struct Document {
     /// whole range or only to the current cel.
     range_transforms: bool,
     move_snap: Option<Rect>,
+    tilemap_mode: TilemapMode,
+    tile_pixel_mode: TilePixelMode,
+    fg_tile: TileEntry,
+    bg_tile: TileEntry,
     gesture: Option<Gesture>,
 }
 
@@ -92,6 +99,10 @@ impl Document {
             range: None,
             range_transforms: true,
             move_snap: None,
+            tilemap_mode: TilemapMode::default(),
+            tile_pixel_mode: TilePixelMode::default(),
+            fg_tile: TileEntry::new(1, false, false, false),
+            bg_tile: TileEntry::EMPTY,
             gesture: None,
         }
     }
@@ -601,6 +612,38 @@ impl Document {
     /// The grid a range move snaps to on release; see `move_snap`.
     pub fn set_move_snap(&mut self, grid: Option<Rect>) {
         self.move_snap = grid;
+    }
+
+    pub fn tilemap_mode(&self) -> TilemapMode {
+        self.tilemap_mode
+    }
+
+    pub fn set_tilemap_mode(&mut self, mode: TilemapMode) {
+        self.tilemap_mode = mode;
+    }
+
+    pub fn tile_pixel_mode(&self) -> TilePixelMode {
+        self.tile_pixel_mode
+    }
+
+    pub fn set_tile_pixel_mode(&mut self, mode: TilePixelMode) {
+        self.tile_pixel_mode = mode;
+    }
+
+    pub fn foreground_tile(&self) -> TileEntry {
+        self.fg_tile
+    }
+
+    pub fn set_foreground_tile(&mut self, tile: TileEntry) {
+        self.fg_tile = tile;
+    }
+
+    pub fn background_tile(&self) -> TileEntry {
+        self.bg_tile
+    }
+
+    pub fn set_background_tile(&mut self, tile: TileEntry) {
+        self.bg_tile = tile;
     }
 
     pub fn in_tool_gesture(&self) -> bool {
@@ -1179,6 +1222,9 @@ impl Document {
             tiled: self.tiled,
             continues: false,
             range: self.range.as_ref(),
+            tilemap_mode: self.tilemap_mode,
+            fg_tile: self.fg_tile,
+            bg_tile: self.bg_tile,
         }
     }
 
@@ -1215,6 +1261,19 @@ impl Document {
                 Command::Restore(points) => {
                     let (frame, layer) = cel(self)?;
                     let edit = self.session.restore(frame, layer, &points)?;
+                    feedback.edits.extend(edit);
+                }
+                Command::PaintTiles { mut points, entry } => {
+                    if let Some(mask) = self.mask() {
+                        points.retain(|&(x, y)| mask.contains(x.into(), y.into()));
+                    }
+                    let (frame, layer) = cel(self)?;
+                    let edit = self.session.paint_tiles(frame, layer, &points, entry)?;
+                    feedback.edits.extend(edit);
+                }
+                Command::RestoreTiles(points) => {
+                    let (frame, layer) = cel(self)?;
+                    let edit = self.session.restore_tiles(frame, layer, &points)?;
                     feedback.edits.extend(edit);
                 }
                 Command::Select(mask) => {

@@ -3,8 +3,27 @@
 use crate::tools::{InkOptions, Symmetry};
 use crate::{Point, Position};
 use pixelee_core::{
-    Brush, CelRange, FreehandAlgorithm, Image, InkPaint, LayerId, Mask, Rgba, Sprite, TiledMode,
+    Brush, CelRange, FreehandAlgorithm, Image, InkPaint, LayerId, Mask, Rgba, Sprite, TileEntry,
+    TiledMode,
 };
+
+/// How tools edit tilemap layers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TilemapMode {
+    /// Edits pixels of tiles according to [`TilePixelMode`].
+    #[default]
+    Pixels,
+    /// Writes tile entries (ID and flip flags) onto the tilemap grid.
+    Tiles,
+}
+
+/// How pixel tools edit a tilemap layer when [`TilemapMode::Pixels`] is active.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TilePixelMode {
+    /// Edits existing tiles directly in place without creating or deduplicating tiles.
+    #[default]
+    Manual,
+}
 
 /// The toolbox section a tool belongs to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,6 +77,12 @@ pub struct ToolContext<'a> {
     /// The routed Timeline range, which multi-cel tools work on instead of
     /// the current cel.
     pub range: Option<&'a CelRange>,
+    /// How tools edit tilemap layers (`Pixels` vs `Tiles`).
+    pub tilemap_mode: TilemapMode,
+    /// The tile entry written by primary Draw Tiles strokes.
+    pub fg_tile: TileEntry,
+    /// The tile entry written by secondary Draw Tiles strokes.
+    pub bg_tile: TileEntry,
 }
 
 /// The pointer button of a gesture. The secondary button swaps the
@@ -121,6 +146,15 @@ pub enum Command {
     /// Puts canvas points of the current cel back to how they were when the
     /// gesture began, so a tool can redraw its preview.
     Restore(Vec<Point>),
+    /// Writes `entry` to the tilemap cells covered by `points` on the current
+    /// tilemap cel. Points outside the selection are skipped.
+    PaintTiles {
+        points: Vec<Point>,
+        entry: TileEntry,
+    },
+    /// Puts tilemap cells covered by `points` back to how they were when the
+    /// gesture began, so shape tools can redraw previews in Draw Tiles mode.
+    RestoreTiles(Vec<Point>),
     /// Shows `mask` as the selection.
     Select(Mask),
     /// Reports a color for the frontend to make current.

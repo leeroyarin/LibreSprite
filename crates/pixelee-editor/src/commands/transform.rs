@@ -775,6 +775,20 @@ fn local(corners: &[(f64, f64); 4], bounds: Rect) -> [(i32, i32); 4] {
     })
 }
 
+/// The frames whose cel on `layer` shows the same pixels or tilemap as `frame`.
+pub(crate) fn linked_cel_frames(sprite: &Sprite, frame: u16, layer: LayerId) -> Vec<u16> {
+    if let Some(tilemap) = sprite.tilemap(frame, layer) {
+        return (0..sprite.frames().len() as u16)
+            .filter(|&other| {
+                sprite
+                    .tilemap(other, layer)
+                    .is_some_and(|other| std::ptr::eq(other, tilemap))
+            })
+            .collect();
+    }
+    linked_frames(sprite, frame, layer)
+}
+
 /// The frames whose cel on `layer` shows the same pixels as `frame`.
 pub(crate) fn linked_frames(sprite: &Sprite, frame: u16, layer: LayerId) -> Vec<u16> {
     let Some(image) = sprite.image(frame, layer) else {
@@ -1067,7 +1081,7 @@ impl Session {
             return Err(Error::Invalid(message));
         }
         let mut moves = Vec::new();
-        for linked in linked_frames(start, frame, layer) {
+        for linked in linked_cel_frames(start, frame, layer) {
             let mut cel = start
                 .cel(linked, layer)
                 .expect("linked frames have cels")

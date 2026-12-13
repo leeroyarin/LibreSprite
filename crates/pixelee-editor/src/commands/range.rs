@@ -3,6 +3,7 @@
 //! Edits over a timeline cel range, each one undo step, as in the aseprite2
 //! multi-cel commands. Callers route through [`CelRange::routed`] first.
 
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 
 use pixelee_codecs::{Error, Result};
@@ -15,8 +16,8 @@ use pixelee_core::{
 
 use crate::commands::clipboard::{clear_mask, clear_value};
 use crate::commands::transform::{
-    area_region, background_value, flip_mask, flip_pixels, intersect, linked_frames, position,
-    turned_cels, turned_mask,
+    area_region, background_value, flip_mask, flip_pixels, intersect, linked_cel_frames,
+    linked_frames, position, turned_cels, turned_mask,
 };
 use crate::session::{cel_bounds, clip, paint_region, union};
 use crate::{Edit, Region, Session};
@@ -126,11 +127,15 @@ impl Session {
             dy += snapped.1 - origin.1;
         }
         let mut moves = Vec::new();
-        let plain = range.cels_where(start, GroupExpansion::All, LinkedCels::Once, |state| {
+        let plain = range.cels_where(start, GroupExpansion::All, LinkedCels::EachFrame, |state| {
             CelTarget::Move.accepts(state) && !state.layer.is_smart_object()
         });
+        let mut seen = BTreeSet::new();
         for target in plain {
-            for linked in linked_frames(start, target.frame, target.layer) {
+            for linked in linked_cel_frames(start, target.frame, target.layer) {
+                if !seen.insert((target.layer, linked)) {
+                    continue;
+                }
                 let mut cel = start
                     .cel(linked, target.layer)
                     .expect("linked frames have cels")

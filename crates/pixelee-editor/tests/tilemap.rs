@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+use pixelee_codecs::Project;
+use pixelee_core::{
+    CelRange, Depth, Image, Layer, LayerId, Mask, Rect, Rgba, Sprite, SpriteGrid, TileEntry,
+    Tileset,
+};
+use pixelee_editor::commands::layer::LayerCommand;
+use pixelee_editor::commands::select::SelectCommand;
+use pixelee_editor::tools::{Brush, PaintBucket, Picker, ShapeTool, tilemap};
+use pixelee_editor::{Button, Document, Session, TilePixelMode, TilemapMode};
+
+const CLEAR: Rgba = [0, 0, 0, 0];
+const RED: Rgba = [255, 0, 0, 255];
+const GREEN: Rgba = [0, 255, 0, 255];
+const BLUE: Rgba = [0, 0, 255, 255];
+const WHITE: Rgba = [255, 255, 255, 255];
+
+fn rect(x: i32, y: i32, w: u16, h: u16) -> Rect {
+    Rect { x, y, w, h }
+}
+
+fn tile_document(width: u16, height: u16, grid: SpriteGrid) -> (Document, LayerId, usize) {
+    let mut sprite = Sprite::empty(width, height, Depth::Rgba).unwrap();
+    sprite.set_grid(grid);
+    sprite.append_frame(100).unwrap();
+    let tileset = Tileset::new(0, "tiles", grid.width(), grid.height(), Depth::Rgba).unwrap();
+    let tileset_index = sprite.add_tileset(tileset).unwrap();
+    let layer = sprite
+        .add_layer(Layer::tilemap("map", tileset_index as u32), 0)
+        .unwrap();
+
+    // Tile 1: [RED, GREEN / BLUE, WHITE]
+    let mut tile1 = Image::blank(grid.width(), grid.height(), Depth::Rgba, 0).unwrap();
+    tile1.set_pixel(0, 0, &RED);
+    if grid.width() > 1 {
+        tile1.set_pixel(1, 0, &GREEN);
+    }
+    if grid.height() > 1 {
+        tile1.set_pixel(0, 1, &BLUE);
+    }
+    if grid.width() > 1 && grid.height() > 1 {
+        tile1.set_pixel(1, 1, &WHITE);
+    }
+    sprite
+        .edit_tileset(tileset_index, |ts| ts.push_tile(tile1))
+        .unwrap()
+        .unwrap();
+
+    // Tile 2: solid GREEN
+    let mut tile2 = Image::blank(grid.width(), grid.height(), Depth::Rgba, 0).unwrap();
+    for y in 0..grid.height() {
+        for x in 0..grid.width() {
+            tile2.set_pixel(x, y, &GREEN);
+        }
+    }
+    sprite
+        .edit_tileset(tileset_index, |ts| ts.push_tile(tile2))
+        .unwrap()
+        .unwrap();
+
+    let mut document = Document::new(Project::new(sprite));
+    document.set_layer(layer);
+    (document, layer, tileset_index)
+}
+
+#[test]
+fn convert_layer_to_tilemap_uses_grid() {
+    let mut sprite = Sprite::empty(8, 4, Depth::Rgba).unwrap();
+    sprite.append_frame(100).unwrap();
+    sprite.set_grid(SpriteGrid::new(0, 0, 2, 2));
+    let layer = sprite.add_image_layer().unwrap();
+    // Place identical 2x2 patterns at (0, 0) and (4, 2) and a different one at (2, 0).
+    sprite
+        .paint_native(
+            0,
+            layer,
+            &[
+                ((0, 0), RED),
+                ((1, 0), GREEN),
+                ((0, 1), BLUE),
+                ((1, 1), WHITE),
+                ((4, 2), RED),
+                ((5, 2), GREEN),
+                ((4, 3), BLUE),
+                ((5, 3), WHITE),
+                ((2, 0), WHITE),
+                ((3, 0), RED),
+            ],
+        )
+        .unwrap();
+
+    let expected = sprite.render(0, None, false).unwrap();
+    let mut document = Document::new(Project::new(sprite));
+    document.set_layer(layer);
+
+    document
+        .edit_layer(LayerCommand::ToTilemap { layer, grid: None })
+        .unwrap()
+        .expect("converting image layer marks an edit");
+    assert!(document.session().dirty());
+    assert!(document.sprite().layer(layer).unwrap().is_tilemap());
+
+    let tileset = document
+        .sprite()
+        .layer_tileset(document.sprite().layer(layer).unwrap())
+        .unwrap();
+    assert_eq!((tileset.tile_width(), tileset.tile_height()), (2, 2));
+    // Empty tile + 2 distinct patterns = 3 tiles total.
+    assert_eq!(tileset.tiles().len(), 3);
+
+    let map = document.sprite().tilemap(0, layer).unwrap();
+    assert_eq!(map.get(0, 0), map.get(2, 1));
+    assert_ne!(map.get(0, 0), Some(TileEntry::EMPTY));
+    assert_ne!(map.get(0, 0), map.get(1, 0));
+    assert_eq!(map.get(0, 1), Some(TileEntry::EMPTY));
+    assert_eq!(
+        document.sprite().render(0, None, false).unwrap().to_bytes(),
+        expected.to_bytes()
+    );
+
+    assert!(document.undo().is_some());
+    assert!(!document.sprite().layer(layer).unwrap().is_tilemap());
+    assert!(document.redo().is_some());
+    assert!(document.sprite().layer(layer).unwrap().is_tilemap());
+}
+
+#[test]
+fn draw_tiles_mode_writes_ids() {
+    let grid = SpriteGrid::new(0, 0, 2, 2);
+    let (mut document, layer, _) = tile_document(8, 6, grid);
+    document.set_tilemap_mode(TilemapMode::Tiles);
+
+    let mut pencil = Brush::pencil();
+    for (col, (fx, fy, fd)) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let fg = TileEntry::new(1, fx, fy, fd);
+        document.set_foreground_tile(fg);
+        let x = (col as u16) * 2;
+        document.press(&mut pencil, (x, 0), RED).unwrap();
+        document.release(&mut pencil, RED).unwrap();
+
+        let cel = document.sprite().cel(0, layer).unwrap();
+        let map = document.sprite().tilemap(0, layer).unwrap();
+        let gx = ((i32::from(x) - i32::from(cel.x)) / 2) as u16;
+        let gy = ((0 - i32::from(cel.y)) / 2) as u16;
+        assert_eq!(map.get(gx, gy), Some(fg));
+    }
+
+    // Secondary button writes background tile (including flip_d).
+    let bg = TileEntry::new(2, true, false, true);
+    document.set_background_tile(bg);
+    document.set_button(Button::Secondary);
+    document.press(&mut pencil, (2, 2), RED).unwrap();
+    document.release(&mut pencil, RED).unwrap();
+    document.set_button(Button::Primary);
+
+    // Remaining flip_d combinations via primary foreground tile.
+    for (col, (fx, fy, fd)) in [
+        (false, false, true),
+        (true, false, true),
+        (false, true, true),
+        (true, true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let fg = TileEntry::new(1, fx, fy, fd);
+        document.set_foreground_tile(fg);
+        let x = (col as u16) * 2;
+        document.press(&mut pencil, (x, 4), RED).unwrap();
+        document.release(&mut pencil, RED).unwrap();
+    }
+
+    let cel = document.sprite().cel(0, layer).unwrap();
+    let map = document.sprite().tilemap(0, layer).unwrap();
+    let entry_at = |px: i32, py: i32| {
+        let gx = ((px - i32::from(cel.x)) / 2) as u16;
+        let gy = ((py - i32::from(cel.y)) / 2) as u16;
+        map.get(gx, gy)
+    };
+    assert_eq!(entry_at(2, 2), Some(bg));
+    assert_eq!(entry_at(0, 4), Some(TileEntry::new(1, false, false, true)));
+    assert_eq!(entry_at(2, 4), Some(TileEntry::new(1, true, false, true)));
+    assert_eq!(entry_at(4, 4), Some(TileEntry::new(1, false, true, true)));
+    assert_eq!(entry_at(6, 4), Some(TileEntry::new(1, true, true, true)));
+
+    // Eraser clears tile entry back to TileEntry::EMPTY and undo restores it.
+    let mut eraser = Brush::eraser();
+    document.press(&mut eraser, (2, 2), RED).unwrap();
+    document.release(&mut eraser, RED).unwrap();
+    let cel = document.sprite().cel(0, layer).unwrap();
+    let map = document.sprite().tilemap(0, layer).unwrap();
+    let gx = ((2 - i32::from(cel.x)) / 2) as u16;
+    let gy = ((2 - i32::from(cel.y)) / 2) as u16;
+    assert_eq!(map.get(gx, gy), Some(TileEntry::EMPTY));
+
+    assert!(document.undo().is_some());
+    let cel = document.sprite().cel(0, layer).unwrap();
+    let map = document.sprite().tilemap(0, layer).unwrap();
+    let gx = ((2 - i32::from(cel.x)) / 2) as u16;
+    let gy = ((2 - i32::from(cel.y)) / 2) as u16;
+    assert_eq!(map.get(gx, gy), Some(bg));
+}
+
+#[test]
+fn draw_pixels_manual_edits_shared_tile() {
+    let grid = SpriteGrid::new(0, 0, 2, 2);
+    let (mut document, layer, tileset_index) = tile_document(8, 4, grid);
+
+    // Place two instances of tile 1 at (0, 0) and (4, 0) with Draw Tiles first.
+    document.set_tilemap_mode(TilemapMode::Tiles);
+    document.set_foreground_tile(TileEntry::new(1, false, false, false));
+    let mut pencil = Brush::pencil();
+    document.press(&mut pencil, (0, 0), RED).unwrap();
+    document.release(&mut pencil, RED).unwrap();
+    document.press(&mut pencil, (4, 0), RED).unwrap();
+    document.release(&mut pencil, RED).unwrap();
+
+    // Switch to Draw Pixels (Manual): editing (1, 1) edits tile 1 in-place without creating tiles.
+    document.set_tilemap_mode(TilemapMode::Pixels);
+    document.set_tile_pixel_mode(TilePixelMode::Manual);
+    let tile_count_before = document.sprite().tilesets()[tileset_index].tiles().len();
+
+    document.press(&mut pencil, (1, 1), GREEN).unwrap();
+    document.release(&mut pencil, GREEN).unwrap();
+
+    assert_eq!(
+        document.sprite().tilesets()[tileset_index].tiles().len(),
+        tile_count_before
+    );
+    assert_eq!(
+        document.sprite().tilemap_pixel(0, layer, 1, 1),
+        Some(GREEN.as_slice())
+    );
+    // Shared second use of tile 1 at (4, 0) reflects the edit at (5, 1) immediately.
+    assert_eq!(
+        document.sprite().tilemap_pixel(0, layer, 5, 1),
+        Some(GREEN.as_slice())
+    );
+
+    // Undo restores the original shared tile pixel (WHITE) on both instances.
+    assert!(document.undo().is_some());
+    assert_eq!(
+        document.sprite().tilemap_pixel(0, layer, 1, 1),
+        Some(WHITE.as_slice())
+    );
+    assert_eq!(
+        document.sprite().tilemap_pixel(0, layer, 5, 1),
+        Some(WHITE.as_slice())
+    );
+}
+
+#[test]
+fn draw_tiles_respects_selection_preview_fill_picker_and_move_range() {
+    let grid = SpriteGrid::new(0, 0, 2, 2);
+    let (mut document, layer, _) = tile_document(8, 8, grid);
+    document.set_tilemap_mode(TilemapMode::Tiles);
+    document.set_foreground_tile(TileEntry::new(1, false, false, false));
+
+    // Selection clips tile writes to cells overlapping rect(2, 2, 4, 2) -> tiles (1,1) and (2,1).
+    document
+        .select(SelectCommand::Set(Mask::from_rect(rect(2, 2, 4, 2))))
+        .unwrap();
+    let mut line = ShapeTool::line();
+    document.press(&mut line, (0, 2), RED).unwrap();
+    document.drag(&mut line, (6, 2), RED).unwrap();
+    document.release(&mut line, RED).unwrap();
+
+    let tile_at = |doc: &Document, px: i32, py: i32| {
+        let cel = doc.sprite().cel(0, layer).unwrap();
+        let map = doc.sprite().tilemap(0, layer).unwrap();
+        let gx = usize::try_from((px - i32::from(cel.x)) / 2).ok();
+        let gy = usize::try_from((py - i32::from(cel.y)) / 2).ok();
+        match (gx, gy) {
+            (Some(gx), Some(gy)) => map.get(gx as u16, gy as u16).unwrap_or(TileEntry::EMPTY),
+            _ => TileEntry::EMPTY,
+        }
+    };
+    assert_eq!(tile_at(&document, 0, 2), TileEntry::EMPTY);
+    assert_eq!(
+        tile_at(&document, 2, 2),
+        TileEntry::new(1, false, false, false)
+    );
+    assert_eq!(
+        tile_at(&document, 4, 2),
+        TileEntry::new(1, false, false, false)
+    );
+    assert_eq!(tile_at(&document, 6, 2), TileEntry::EMPTY);
+
+    // Clear selection, preview rectangle drag restores intermediate tile cells cleanly.
+    document.select(SelectCommand::Deselect).unwrap();
+    let mut rect_tool = ShapeTool::rectangle();
+    document.set_foreground_tile(TileEntry::new(2, false, false, false));
+    document.press(&mut rect_tool, (0, 0), RED).unwrap();
+    document.drag(&mut rect_tool, (4, 4), RED).unwrap();
+    document.drag(&mut rect_tool, (2, 0), RED).unwrap();
+    document.release(&mut rect_tool, RED).unwrap();
+    assert_eq!(
+        document
+            .sprite()
+            .tilemap_pixel(0, layer, 4, 4)
+            .unwrap_or(&CLEAR),
+        &CLEAR
+    );
+
+    // Flood fill in Draw Tiles replaces contiguous EMPTY cells in the bottom half with tile 1,
+    // stopped by the existing tile 1/2 entries.
+    document.set_foreground_tile(TileEntry::new(1, true, false, false));
+    let mut bucket = PaintBucket::default();
+    document.press(&mut bucket, (0, 6), RED).unwrap();
+    document.release(&mut bucket, RED).unwrap();
+    assert_eq!(
+        tile_at(&document, 0, 6),
+        TileEntry::new(1, true, false, false)
+    );
+    // pick_tile helper matches tile at clicked canvas coordinate.
+    assert_eq!(
+        tilemap::pick_tile(document.sprite(), 0, layer, (0, 6)),
+        Some(TileEntry::new(1, true, false, false))
+    );
+    // Still works via Picker color sampling on tilemap too.
+    let mut picker = Picker;
+    let picked = document.press(&mut picker, (0, 0), RED).unwrap();
+    assert_eq!(picked.picked, Some(GREEN));
+
+    // Manual pixel PaintBucket uses Source::Tilemap pixels to flood-fill inside tile 2 (solid GREEN).
+    document.set_tilemap_mode(TilemapMode::Pixels);
+    document.set_tile_pixel_mode(TilePixelMode::Manual);
+    document.press(&mut bucket, (0, 0), BLUE).unwrap();
+    document.release(&mut bucket, BLUE).unwrap();
+    assert_eq!(
+        document.sprite().tilemap_pixel(0, layer, 1, 1),
+        Some(BLUE.as_slice())
+    );
+
+    // Moving a cel range containing a tilemap layer shifts its cel position cleanly.
+    let mut session = Session::new(Project::new(document.sprite().clone()));
+    let range = CelRange::of_cels([layer], [0]);
+    let before = session.sprite().cel(0, layer).map(|c| (c.x, c.y)).unwrap();
+    session
+        .move_range(&range, Some(layer), 0, 2, 2, None)
+        .unwrap();
+    let after = session.sprite().cel(0, layer).map(|c| (c.x, c.y)).unwrap();
+    assert_eq!(after, (before.0 + 2, before.1 + 2));
+}

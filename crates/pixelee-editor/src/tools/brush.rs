@@ -2,6 +2,7 @@
 
 use super::ink::{InkOptions, Replace, eraser};
 use super::symmetry::Symmetry;
+use super::tilemap;
 use crate::{
     Command, InkSource, Point, Position, Tool, ToolContext, ToolGroup, ToolInk, ToolSettings,
 };
@@ -321,7 +322,13 @@ impl Brush {
         if self.image.is_some() {
             return self.paint_image(context, centers, ink, source);
         }
-        paint(stamp(context, &self.shape, centers), ink, source)
+        let points = stamp(context, &self.shape, centers);
+        match self.kind {
+            Kind::Pencil | Kind::Eraser => {
+                tilemap::paint_for(context, points, ink, source, self.kind == Kind::Eraser)
+            }
+            Kind::Blur | Kind::Jumble => paint(points, ink, source),
+        }
     }
 
     /// Stamps the custom brush like LibreSprite's `BrushPointShape`, which
@@ -368,14 +375,32 @@ impl Brush {
                 // Each paint brush stamp has its own origin; later stamps win.
                 if pattern == BrushPattern::PaintBrush {
                     let points = covered(context.sprite, &runs);
-                    commands.extend(paint(points, ink_for(image), source));
+                    commands.extend(match self.kind {
+                        Kind::Pencil | Kind::Eraser => tilemap::paint_for(
+                            context,
+                            points,
+                            ink_for(image),
+                            source,
+                            self.kind == Kind::Eraser,
+                        ),
+                        Kind::Blur | Kind::Jumble => paint(points, ink_for(image), source),
+                    });
                     runs.clear();
                 }
             }
         }
         if !runs.is_empty() {
             let points = covered(context.sprite, &runs);
-            commands.extend(paint(points, ink_for(image), source));
+            commands.extend(match self.kind {
+                Kind::Pencil | Kind::Eraser => tilemap::paint_for(
+                    context,
+                    points,
+                    ink_for(image),
+                    source,
+                    self.kind == Kind::Eraser,
+                ),
+                Kind::Blur | Kind::Jumble => paint(points, ink_for(image), source),
+            });
         }
         commands
     }

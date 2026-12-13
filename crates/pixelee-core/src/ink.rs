@@ -245,6 +245,7 @@ struct Target<'a> {
     transparent: u8,
     tiled: TiledMode,
     cel: Option<(&'a Image, i32, i32)>,
+    tilemap: Option<(&'a Sprite, u16, LayerId)>,
     rgbmap: RgbMap<'a>,
 }
 
@@ -336,11 +337,15 @@ impl Target<'_> {
         } else {
             y.clamp(0, height - 1)
         };
-        let inside = self.cel.and_then(|(image, left, top)| {
-            let u = u16::try_from(x - left).ok()?;
-            let v = u16::try_from(y - top).ok()?;
-            image.pixel(u, v)
-        });
+        let inside = if let Some((sprite, frame, layer)) = self.tilemap {
+            sprite.tilemap_pixel(frame, layer, x, y)
+        } else {
+            self.cel.and_then(|(image, left, top)| {
+                let u = u16::try_from(x - left).ok()?;
+                let v = u16::try_from(y - top).ok()?;
+                image.pixel(u, v)
+            })
+        };
         let mut pixel = [0; 4];
         match inside {
             Some(value) => pixel[..value.len()].copy_from_slice(value),
@@ -603,7 +608,12 @@ impl InkPaint {
 
 impl Sprite {
     fn ink_target(&self, frame: u16, layer: LayerId, tiled: TiledMode) -> Target<'_> {
-        let cel = self.cel(frame, layer).zip(self.image(frame, layer));
+        let is_tilemap = self.layer(layer).is_some_and(crate::Layer::is_tilemap);
+        let cel = if is_tilemap {
+            None
+        } else {
+            self.cel(frame, layer).zip(self.image(frame, layer))
+        };
         let background = self.layer(layer).is_some_and(|layer| layer.background());
         let palette = self.palette(frame);
         let mask = (self.depth == Depth::Indexed && !background).then_some(self.transparent);
@@ -617,6 +627,7 @@ impl Sprite {
             transparent: self.transparent,
             tiled,
             cel: cel.map(|(cel, image)| (image, i32::from(cel.x), i32::from(cel.y))),
+            tilemap: is_tilemap.then_some((self, frame, layer)),
             rgbmap: RgbMap::new(palette, mask),
         }
     }
@@ -644,6 +655,7 @@ impl Sprite {
         points: &[(u16, u16)],
         ink: &InkPaint,
     ) -> Vec<((u16, u16), Pixel)> {
+        let is_tilemap = self.layer(layer).is_some_and(crate::Layer::is_tilemap);
         let mut target = self.ink_target(frame, layer, ink.tiled);
         let seed = match ink.ink {
             Ink::Jumble { seed, .. } => seed.max(1),
@@ -652,7 +664,14 @@ impl Sprite {
         let mut random = Random(seed);
         points
             .iter()
-            .filter(|&&(x, y)| x < self.width && y < self.height)
+            .filter(|&&(x, y)| {
+                x < self.width
+                    && y < self.height
+                    && (!is_tilemap
+                        || self
+                            .tilemap_pixel_target(frame, layer, i32::from(x), i32::from(y))
+                            .is_some())
+            })
             .filter_map(|&point| {
                 let at = (i32::from(point.0), i32::from(point.1));
                 Some((point, ink.pixel(&mut target, &mut random, at)?))

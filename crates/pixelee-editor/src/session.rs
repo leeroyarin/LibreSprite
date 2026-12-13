@@ -2,7 +2,9 @@
 
 use crate::InkSource;
 use pixelee_codecs::{EncodedFile, Error, Project, Result};
-use pixelee_core::{Cel, Depth, History, Image, InkPaint, LayerId, Rect, Rgba, Sprite};
+use pixelee_core::{
+    Cel, Depth, History, Image, InkPaint, Layer, LayerId, Rect, Rgba, Sprite, TileEntry,
+};
 use std::io::{Seek, Write};
 use std::path::Path;
 
@@ -205,6 +207,18 @@ impl Session {
         color: Rgba,
     ) -> Result<Option<Edit>> {
         crate::smart_object::refuse_pixels(self.sprite(), layer)?;
+        if self.sprite().layer(layer).is_some_and(Layer::is_tilemap) {
+            return self.apply(|sprite| {
+                let native = sprite.native_color(frame, color)?;
+                let mut value = [0; 4];
+                value[..native.len()].copy_from_slice(&native);
+                let pixels: Vec<_> = points.iter().map(|&point| (point, value)).collect();
+                if !sprite.paint_tile_pixels_manual(frame, layer, &pixels)? {
+                    return Ok(None);
+                }
+                Ok(Some(Region::Document))
+            });
+        }
         self.apply(|sprite| {
             let old_bounds = cel_bounds(sprite, frame, layer);
             if !sprite.paint(frame, layer, points, color)? {
@@ -234,6 +248,14 @@ impl Session {
         if pixels.is_empty() {
             return Ok(None);
         }
+        if self.sprite().layer(layer).is_some_and(Layer::is_tilemap) {
+            return self.apply(|sprite| {
+                if !sprite.paint_tile_pixels_manual(frame, layer, &pixels)? {
+                    return Ok(None);
+                }
+                Ok(Some(Region::Document))
+            });
+        }
         let points: Vec<_> = pixels.iter().map(|(point, _)| *point).collect();
         self.apply(|sprite| {
             let old_bounds = cel_bounds(sprite, frame, layer);
@@ -243,6 +265,73 @@ impl Session {
             Ok(Some(paint_region(
                 sprite, frame, layer, &points, old_bounds,
             )))
+        })
+    }
+
+    /// Writes `entry` into the tilemap cells covered by `points` on `layer`.
+    pub fn paint_tiles(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        points: &[(u16, u16)],
+        entry: TileEntry,
+    ) -> Result<Option<Edit>> {
+        self.apply(|sprite| {
+            if !sprite.paint_tiles(frame, layer, points, entry)? {
+                return Ok(None);
+            }
+            Ok(Some(tile_paint_region(sprite, frame, layer, points)))
+        })
+    }
+
+    /// Puts tilemap cells covered by `points` back to their entries when the
+    /// open gesture began, so Draw Tiles shape previews can redraw cleanly.
+    pub fn restore_tiles(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        points: &[(u16, u16)],
+    ) -> Result<Option<Edit>> {
+        let Some(gesture) = &self.gesture else {
+            return Ok(None);
+        };
+        if !self
+            .history
+            .sprite
+            .layer(layer)
+            .is_some_and(Layer::is_tilemap)
+        {
+            return Ok(None);
+        }
+        let had_cel = gesture.before.cel(frame, layer).is_some();
+        let mut updates: Vec<(TileEntry, Vec<(u16, u16)>)> = Vec::new();
+        for &point in points {
+            let before = tile_entry_at(&gesture.before, frame, layer, point);
+            let current = tile_entry_at(&self.history.sprite, frame, layer, point);
+            if before != current {
+                if let Some((_, group)) = updates.iter_mut().find(|(entry, _)| *entry == before) {
+                    group.push(point);
+                } else {
+                    updates.push((before, vec![point]));
+                }
+            }
+        }
+        if updates.is_empty() {
+            return Ok(None);
+        }
+        self.apply(|sprite| {
+            let mut changed = false;
+            for (entry, pts) in &updates {
+                changed |= sprite.paint_tiles(frame, layer, pts, *entry)?;
+            }
+            if !had_cel
+                && sprite
+                    .tilemap(frame, layer)
+                    .is_some_and(|map| map.tiles().iter().all(|tile| tile.is_empty()))
+            {
+                changed |= sprite.clear_timeline_cel((frame, layer), None)?;
+            }
+            Ok(changed.then(|| tile_paint_region(sprite, frame, layer, points)))
         })
     }
 
@@ -258,6 +347,46 @@ impl Session {
         let Some(gesture) = &self.gesture else {
             return Ok(None);
         };
+        if self
+            .history
+            .sprite
+            .layer(layer)
+            .is_some_and(Layer::is_tilemap)
+        {
+            let channels = self.history.sprite.depth.channels();
+            let changes: Vec<_> = points
+                .iter()
+                .filter_map(|&point| {
+                    let before = gesture.before.tilemap_pixel(
+                        frame,
+                        layer,
+                        point.0.into(),
+                        point.1.into(),
+                    )?;
+                    let current = self.history.sprite.tilemap_pixel(
+                        frame,
+                        layer,
+                        point.0.into(),
+                        point.1.into(),
+                    )?;
+                    if before == current {
+                        return None;
+                    }
+                    let mut pixel = [0; 4];
+                    pixel[..channels].copy_from_slice(before);
+                    Some((point, pixel))
+                })
+                .collect();
+            if changes.is_empty() {
+                return Ok(None);
+            }
+            return self.apply(|sprite| {
+                if !sprite.paint_tile_pixels_manual(frame, layer, &changes)? {
+                    return Ok(None);
+                }
+                Ok(Some(Region::Document))
+            });
+        }
         let current = &self.history.sprite;
         let changes: Vec<_> = points
             .iter()
@@ -476,13 +605,95 @@ fn native_pixel(sprite: &Sprite, frame: u16, layer: LayerId, (x, y): (u16, u16))
 
 pub(crate) fn cel_bounds(sprite: &Sprite, frame: u16, layer: LayerId) -> Option<Rect> {
     let cel = sprite.cel(frame, layer)?;
-    let image = sprite.image(frame, layer)?;
+    if let Some(image) = sprite.image(frame, layer) {
+        return Some(Rect {
+            x: cel.x.into(),
+            y: cel.y.into(),
+            w: image.width(),
+            h: image.height(),
+        });
+    }
+    let tilemap = sprite.tilemap(frame, layer)?;
+    let tileset = sprite.layer_tileset(sprite.layer(layer)?)?;
     Some(Rect {
         x: cel.x.into(),
         y: cel.y.into(),
-        w: image.width(),
-        h: image.height(),
+        w: tilemap.width().saturating_mul(tileset.tile_width()),
+        h: tilemap.height().saturating_mul(tileset.tile_height()),
     })
+}
+
+fn tile_entry_at(sprite: &Sprite, frame: u16, layer: LayerId, point: (u16, u16)) -> TileEntry {
+    let Some(layer_info) = sprite.layer(layer).filter(|layer| layer.is_tilemap()) else {
+        return TileEntry::EMPTY;
+    };
+    let Some(tileset) = sprite.layer_tileset(layer_info) else {
+        return TileEntry::EMPTY;
+    };
+    let Some((cel, tilemap)) = sprite.cel(frame, layer).zip(sprite.tilemap(frame, layer)) else {
+        return TileEntry::EMPTY;
+    };
+    let tw = i32::from(tileset.tile_width());
+    let th = i32::from(tileset.tile_height());
+    let Ok(tx) = u16::try_from((i32::from(point.0) - i32::from(cel.x)).div_euclid(tw)) else {
+        return TileEntry::EMPTY;
+    };
+    let Ok(ty) = u16::try_from((i32::from(point.1) - i32::from(cel.y)).div_euclid(th)) else {
+        return TileEntry::EMPTY;
+    };
+    tilemap.get(tx, ty).unwrap_or(TileEntry::EMPTY)
+}
+
+fn tile_paint_region(sprite: &Sprite, frame: u16, layer: LayerId, points: &[(u16, u16)]) -> Region {
+    let Some(layer_info) = sprite.layer(layer) else {
+        return Region::Document;
+    };
+    let Some(tileset) = sprite.layer_tileset(layer_info) else {
+        return Region::Document;
+    };
+    let tw = i32::from(tileset.tile_width());
+    let th = i32::from(tileset.tile_height());
+    let (ox, oy) = sprite.cel(frame, layer).map_or_else(
+        || {
+            if sprite.grid().is_empty() {
+                (0, 0)
+            } else {
+                (sprite.grid().x(), sprite.grid().y())
+            }
+        },
+        |cel| (i32::from(cel.x), i32::from(cel.y)),
+    );
+    let mut area: Option<Rect> = None;
+    for &(x, y) in points {
+        if x < sprite.width && y < sprite.height {
+            let tx = (i32::from(x) - ox).div_euclid(tw);
+            let ty = (i32::from(y) - oy).div_euclid(th);
+            let cell = Rect {
+                x: ox + tx * tw,
+                y: oy + ty * th,
+                w: tileset.tile_width(),
+                h: tileset.tile_height(),
+            };
+            if let Some(clipped) = clip(cell, sprite) {
+                area = Some(area.map_or(clipped, |prev| union(prev, clipped)));
+            }
+        }
+    }
+    let Some(area) = area else {
+        return Region::Document;
+    };
+    let linked = sprite.tilemap(frame, layer).is_some_and(|map| {
+        (usize::from(frame) + 1..sprite.frames().len()).any(|other| {
+            sprite
+                .tilemap(other as u16, layer)
+                .is_some_and(|other_map| std::ptr::eq(other_map, map))
+        })
+    });
+    if linked {
+        Region::Document
+    } else {
+        Region::Frame { frame, area }
+    }
 }
 
 fn points_bounds(sprite: &Sprite, points: &[(u16, u16)]) -> Rect {
