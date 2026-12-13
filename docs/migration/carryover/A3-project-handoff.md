@@ -4,7 +4,7 @@
 
 Start from the GitHub branch **work**. Read the [agent instructions](../../../AGENTS.md), [migration board](../../../MIGRATION.md#7-task-board), [architecture rules](../../../RULES.md), and [project handoff](../../../HANDOFF.md). Use the current task cards and lane logs to confirm readiness and ownership before editing.
 
-**Resume [U12](../tasks/U12.md), native runtime acceptance.** U08 is Done at bd521a579 with 97 passing Windows tests. U12 has two successful native Windows launches and verified persistence of migrated profile data. The [runtime matrix](../runtime-checks.md) records the remaining current-revision interactive Windows checks and macOS and Linux desktop runs.
+**Resume [U12](../tasks/U12.md), native runtime acceptance.** Windows and Linux X11 core workflows passed on fbd625068. The remaining checks are an independent Windows Explorer/OLE drop reproduction and the macOS desktop run. See the [native runtime matrix](../runtime-checks.md) for the exact tested configurations and limits.
 
 [U02](../tasks/U02.md), [A01](../tasks/A01.md), [A07](../tasks/A07.md), and [P07](../tasks/P07.md) are Done. The plan, task cards, and verification notes are tracked on work. Rebuild locally using the pinned Rust toolchain. The handoff requires no local build output or carryover patches.
 
