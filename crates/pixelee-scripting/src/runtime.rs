@@ -135,6 +135,11 @@ impl Runtime {
         }
     }
 
+    /// The flag that stops the current activation.
+    pub(crate) fn set_cancel(&mut self, cancel: Option<Arc<AtomicBool>>) {
+        self.cancel = cancel;
+    }
+
     pub(crate) fn sender(&self) -> Sender<Task> {
         self.sender.clone()
     }

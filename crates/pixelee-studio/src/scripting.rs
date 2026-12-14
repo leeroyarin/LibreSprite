@@ -2,11 +2,12 @@
 
 pub mod grants;
 pub mod native;
+pub(crate) mod thread;
 
-use crate::{Result, VERSION};
+use crate::Result;
 use grants::Grants;
 use pixelee_codecs::Project;
-use pixelee_core::{CelRange, LayerId, Sprite};
+use pixelee_core::Sprite;
 use pixelee_editor::commands::smart_object::{SmartTransform, TransformFields, TransformScope};
 use pixelee_editor::smart_object::{NativeFiles, SourceCache, Sources};
 use pixelee_editor::tools::Brush;
@@ -16,8 +17,8 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, mpsc};
 
 /// The largest script file a run reads.
 const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
@@ -102,21 +103,18 @@ pub fn run_source(
 /// Receives each console line, on the script's thread.
 pub type Console = Box<dyn FnMut(&str) + Send>;
 
-/// One script run with everything it needs, so it can run on any thread.
+/// One script run with everything it needs, for the scripting thread.
 pub struct Job {
     source: Vec<u8>,
     /// What errors name the script by.
     name: String,
-    filename: Option<PathBuf>,
-    sprite: Option<Sprite>,
-    layer: Option<LayerId>,
-    frame: u16,
-    range: Option<CelRange>,
+    target: thread::Target,
     headless: bool,
     storage: BTreeMap<String, String>,
     /// What the script may do; nothing beyond the document by default.
     pub access: Access,
-    /// The script file, against whose folder relative paths resolve.
+    /// The script file, against whose folder relative paths resolve. A run
+    /// with one keeps the script's environment for later events.
     pub script: Option<PathBuf>,
     /// Set from another thread to stop the run.
     pub cancel: Option<Arc<AtomicBool>>,
@@ -137,11 +135,7 @@ impl Job {
         Self {
             source,
             name,
-            filename: filename.map(Path::to_path_buf),
-            sprite: document.map(|document| document.sprite().clone()),
-            layer: document.filter(|_| !headless).and_then(Document::layer),
-            frame: document.map_or(0, Document::frame),
-            range: document.and_then(Document::range).cloned(),
+            target: thread::Target::of(document, filename, headless),
             headless,
             storage,
             access: Access::default(),
@@ -151,79 +145,46 @@ impl Job {
         }
     }
 
+    /// Queues the run on the scripting thread; the outcome arrives on the
+    /// returned receiver.
+    pub(crate) fn send(self) -> mpsc::Receiver<thread::Outcome> {
+        let name = self.name.clone();
+        let run = thread::Run {
+            source: self.source,
+            name: self.name,
+            script: self.script,
+            access: self.access,
+            headless: self.headless,
+            storage: self.storage,
+            console: self.console,
+            target: self.target,
+            cancel: self.cancel.unwrap_or_default(),
+        };
+        thread::with_shared(|scripts| scripts.run(run)).unwrap_or_else(|error| {
+            let (sender, outcome) = mpsc::channel();
+            let _ = sender.send(Err(format!("{name}: {error}")));
+            outcome
+        })
+    }
+
     /// Runs the script to its end and returns the sprite it left, when it
     /// changed one.
     pub fn run(self) -> std::result::Result<Option<Sprite>, String> {
-        let edits = StudioEdits {
-            cache: SourceCache::new(),
-            folder: self
-                .filename
-                .as_deref()
-                .and_then(Path::parent)
-                .map(Path::to_path_buf),
-        };
-        let filename = self
-            .filename
-            .as_deref()
-            .map_or_else(Default::default, Path::to_string_lossy);
-        let input = pixelee_scripting::Input {
-            source: &self.source,
-            sprite: self.sprite.as_ref(),
-            filename: &filename,
-            layer: self.layer,
-            frame: self.frame,
-            version: VERSION,
-            headless: self.headless,
-            storage: self.storage,
-        };
-        let hooks = pixelee_scripting::Hooks {
-            range: self.range,
-            edits: Some(Box::new(edits)),
-            console: self
-                .console
-                .map(|console| console as pixelee_scripting::Console),
-            platform: Some(Box::new(native::NativePlatform::new())),
-            access: self.access,
-            script: self.script,
-            cancel: self.cancel,
-        };
-        let name = self.name;
-        pixelee_scripting::run_with_hooks(input, &[], hooks)
-            .map_err(|error| format!("{name}: {error}"))
-    }
-
-    /// Starts the run on its own thread, which sends the result to
-    /// `done`.
-    #[cfg(feature = "desktop")]
-    pub fn spawn(
-        self,
-        done: impl FnOnce(std::result::Result<Option<Sprite>, String>) + Send + 'static,
-    ) -> std::io::Result<()> {
-        std::thread::Builder::new()
-            .name("script".into())
-            .stack_size(SCRIPT_STACK)
-            .spawn(move || done(self.run()))
-            .map(drop)
+        let name = self.name.clone();
+        self.send()
+            .recv()
+            .unwrap_or_else(|_| Err(format!("{name}: the script stopped unexpectedly")))
     }
 
     /// Runs the script to its end and puts its sprite in `document`.
     fn apply(self, document: Option<&mut Document>) -> Result<Option<Edit>> {
-        let sprite = std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .name("script".into())
-                .stack_size(SCRIPT_STACK)
-                .spawn_scoped(scope, || self.run())
-                .map(|thread| thread.join())
-        })?
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
-        match (document, sprite) {
+        match (document, self.run()?) {
             (Some(document), Some(sprite)) => Ok(document.replace_sprite(sprite)?),
             _ => Ok(None),
         }
     }
 }
 
-/// The permissions the script at `path` asks for and has not been granted.
 #[cfg(feature = "desktop")]
 pub fn missing_permissions(path: &Path) -> Result<pixelee_scripting::Permissions> {
     let requested = pixelee_scripting::requested(&read_script(path)?);
@@ -338,10 +299,13 @@ fn paint(
 
 #[cfg(test)]
 mod range_e2e;
+#[cfg(test)]
+mod residency;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::VERSION;
     use pixelee_codecs::Project;
     use pixelee_core::{Depth, Image, Sprite};
     use std::fs;

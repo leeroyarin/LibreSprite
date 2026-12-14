@@ -1,0 +1,438 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+//! The scripting thread. Every script runs here, and a script that ran
+//! from a file keeps its interpreter between activations, as LibreSprite
+//! keeps one environment per script. A Boa context belongs to the thread
+//! that made it, so contexts are made, run and dropped only here: callers
+//! send owned data and receive owned results, and never wait for this
+//! thread while it might wait for them. The thread sleeps until a request
+//! arrives; an activation's own timers and host operations wake it.
+
+use super::{SCRIPT_STACK, StudioEdits};
+use crate::VERSION;
+use pixelee_core::{CelRange, LayerId, Sprite};
+use pixelee_editor::Document;
+use pixelee_editor::smart_object::SourceCache;
+use pixelee_scripting::{Access, Activation, Env, EventArg, Hooks, Input};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+/// What an activation hands back: the sprite it left, or an error.
+pub(crate) type Outcome = Result<Option<Sprite>, String>;
+
+/// The document an activation starts from, resolved by the caller when it
+/// sends the request.
+#[derive(Clone, Default)]
+pub(crate) struct Target {
+    pub(crate) sprite: Option<Sprite>,
+    pub(crate) layer: Option<LayerId>,
+    pub(crate) frame: u16,
+    pub(crate) range: Option<CelRange>,
+    /// The document's file, against whose folder linked sources resolve.
+    pub(crate) filename: Option<PathBuf>,
+}
+
+impl Target {
+    pub(crate) fn of(document: Option<&Document>, filename: Option<&Path>, headless: bool) -> Self {
+        Self {
+            sprite: document.map(|document| document.sprite().clone()),
+            layer: document.filter(|_| !headless).and_then(Document::layer),
+            frame: document.map_or(0, Document::frame),
+            range: document.and_then(Document::range).cloned(),
+            filename: filename.map(Path::to_path_buf),
+        }
+    }
+
+    fn edits(&self) -> StudioEdits {
+        StudioEdits {
+            cache: SourceCache::new(),
+            folder: self
+                .filename
+                .as_deref()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf),
+        }
+    }
+
+    fn filename(&self) -> String {
+        self.filename
+            .as_deref()
+            .map_or_else(String::new, |path| path.to_string_lossy().into_owned())
+    }
+}
+
+/// An owned event argument.
+#[derive(Clone, Debug, PartialEq)]
+#[allow(
+    dead_code,
+    reason = "dialogs (A11), formats (A14) and boot events (A15) send events"
+)]
+pub(crate) enum Event {
+    Str(String),
+    Num(f64),
+    Bool(bool),
+}
+
+/// A script run: the source, who may do what, and its document.
+pub(crate) struct Run {
+    pub(crate) source: Vec<u8>,
+    /// The name errors start with.
+    pub(crate) name: String,
+    /// The canonical script file. A run with one replaces that script's
+    /// environment and keeps the new one; a run without one is dropped
+    /// when it ends.
+    pub(crate) script: Option<PathBuf>,
+    pub(crate) access: Access,
+    pub(crate) headless: bool,
+    pub(crate) storage: BTreeMap<String, String>,
+    pub(crate) console: Option<super::Console>,
+    pub(crate) target: Target,
+    pub(crate) cancel: Arc<AtomicBool>,
+}
+
+enum Request {
+    Run(Run, Sender<Outcome>),
+    #[allow(
+        dead_code,
+        reason = "dialogs (A11), formats (A14) and boot events (A15) send events"
+    )]
+    Dispatch {
+        script: PathBuf,
+        event: Vec<Event>,
+        target: Target,
+        cancel: Arc<AtomicBool>,
+        reply: Sender<Outcome>,
+    },
+    #[allow(dead_code, reason = "Rescan scripts (A15) forgets environments")]
+    Forget {
+        script: PathBuf,
+        reply: Sender<Result<(), String>>,
+    },
+    #[allow(
+        dead_code,
+        reason = "tests and the Scripts menu (A15) ask what is loaded"
+    )]
+    Loaded(Sender<Vec<PathBuf>>),
+    Stop,
+}
+
+/// A handle to a scripting thread.
+pub(crate) struct ScriptThread {
+    requests: Sender<Request>,
+    /// The cancel flag of the activation running now, so a stop can end it.
+    current: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// Set by a stop, so it overtakes the requests queued before it.
+    stopping: Arc<AtomicBool>,
+    stopped: Receiver<()>,
+}
+
+impl ScriptThread {
+    pub(crate) fn start() -> std::io::Result<Self> {
+        let (requests, receiver) = channel();
+        let (done, stopped) = channel();
+        let current = Arc::new(Mutex::new(None));
+        let running = current.clone();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop = stopping.clone();
+        std::thread::Builder::new()
+            .name("pixelee-scripting".into())
+            .stack_size(SCRIPT_STACK)
+            .spawn(move || {
+                serve(&receiver, &running, &stop);
+                let _ = done.send(());
+            })?;
+        Ok(Self {
+            requests,
+            current,
+            stopping,
+            stopped,
+        })
+    }
+
+    fn send(&self, request: Request) -> Result<(), String> {
+        self.requests
+            .send(request)
+            .map_err(|_| "the scripting thread has stopped".to_owned())
+    }
+
+    /// Queues `run`; its outcome arrives on the returned receiver.
+    pub(crate) fn run(&self, run: Run) -> Receiver<Outcome> {
+        let (reply, outcome) = channel();
+        let name = run.name.clone();
+        if let Err(error) = self.send(Request::Run(run, reply.clone())) {
+            let _ = reply.send(Err(format!("{name}: {error}")));
+        }
+        outcome
+    }
+
+    /// Queues `event` for the loaded `script`, against `target`.
+    #[allow(
+        dead_code,
+        reason = "dialogs (A11), formats (A14) and boot events (A15) send events"
+    )]
+    pub(crate) fn dispatch(
+        &self,
+        script: &Path,
+        event: Vec<Event>,
+        target: Target,
+        cancel: Arc<AtomicBool>,
+    ) -> Receiver<Outcome> {
+        let (reply, outcome) = channel();
+        let request = Request::Dispatch {
+            script: script.to_path_buf(),
+            event,
+            target,
+            cancel,
+            reply: reply.clone(),
+        };
+        if let Err(error) = self.send(request) {
+            let _ = reply.send(Err(error));
+        }
+        outcome
+    }
+
+    /// Drops `script`'s environment, unless a transaction or critical
+    /// section of it is still open.
+    #[allow(dead_code, reason = "Rescan scripts (A15) forgets environments")]
+    pub(crate) fn forget(&self, script: &Path) -> Result<(), String> {
+        let (reply, result) = channel();
+        self.send(Request::Forget {
+            script: script.to_path_buf(),
+            reply,
+        })?;
+        result
+            .recv()
+            .map_err(|_| "the scripting thread has stopped".to_owned())?
+    }
+
+    /// The scripts whose environments are loaded.
+    #[allow(
+        dead_code,
+        reason = "tests and the Scripts menu (A15) ask what is loaded"
+    )]
+    pub(crate) fn loaded(&self) -> Vec<PathBuf> {
+        let (reply, loaded) = channel();
+        if self.send(Request::Loaded(reply)).is_err() {
+            return Vec::new();
+        }
+        loaded.recv().unwrap_or_default()
+    }
+
+    /// Cancels the running activation, drops every environment and waits
+    /// up to `timeout` for the thread to end. Queued requests are answered
+    /// with an error.
+    pub(crate) fn stop(self, timeout: Duration) -> bool {
+        self.stopping.store(true, Ordering::SeqCst);
+        if let Some(cancel) = &*self.current.lock().unwrap_or_else(PoisonError::into_inner) {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        let _ = self.requests.send(Request::Stop);
+        self.stopped.recv_timeout(timeout).is_ok()
+    }
+}
+
+/// Answers requests until a stop, then drops every environment.
+fn serve(
+    requests: &Receiver<Request>,
+    current: &Mutex<Option<Arc<AtomicBool>>>,
+    stopping: &AtomicBool,
+) {
+    let mut envs: HashMap<PathBuf, Env> = HashMap::new();
+    let set_current = |cancel: Option<&Arc<AtomicBool>>| {
+        *current.lock().unwrap_or_else(PoisonError::into_inner) = cancel.cloned();
+    };
+    while let Ok(request) = requests.recv() {
+        if stopping.load(Ordering::SeqCst) {
+            refuse(request);
+            break;
+        }
+        match request {
+            Request::Run(run, reply) => {
+                set_current(Some(&run.cancel));
+                let outcome = start(&mut envs, run);
+                set_current(None);
+                let _ = reply.send(outcome);
+            }
+            Request::Dispatch {
+                script,
+                event,
+                target,
+                cancel,
+                reply,
+            } => {
+                set_current(Some(&cancel));
+                let outcome = match envs.get_mut(&script) {
+                    Some(env) => deliver(env, &event, &target, cancel)
+                        .map_err(|error| format!("{}: {error}", script.display())),
+                    None => Err(format!("{}: the script is not loaded", script.display())),
+                };
+                set_current(None);
+                let _ = reply.send(outcome);
+            }
+            Request::Forget { script, reply } => {
+                let result = match envs.get(&script) {
+                    Some(env) if env.busy() => Err(pending(&script)),
+                    _ => {
+                        if let Some(mut env) = envs.remove(&script) {
+                            env.shut_down();
+                        }
+                        Ok(())
+                    }
+                };
+                let _ = reply.send(result);
+            }
+            Request::Loaded(reply) => {
+                let mut loaded: Vec<PathBuf> = envs.keys().cloned().collect();
+                loaded.sort();
+                let _ = reply.send(loaded);
+            }
+            Request::Stop => break,
+        }
+    }
+    // App exit ignores open critical sections, as LibreSprite does: a hung
+    // one must not keep the app from quitting.
+    for (_, mut env) in envs.drain() {
+        env.shut_down();
+    }
+    while let Ok(request) = requests.try_recv() {
+        refuse(request);
+    }
+}
+
+/// Answers a request that came too late.
+fn refuse(request: Request) {
+    let stopped = || "the scripting thread has stopped".to_owned();
+    match request {
+        Request::Run(_, reply) | Request::Dispatch { reply, .. } => {
+            let _ = reply.send(Err(stopped()));
+        }
+        Request::Forget { reply, .. } => {
+            let _ = reply.send(Err(stopped()));
+        }
+        Request::Loaded(_) | Request::Stop => {}
+    }
+}
+
+fn pending(script: &Path) -> String {
+    format!(
+        "Script has pending critical work, re-run it later: {}",
+        script.display()
+    )
+}
+
+/// Runs `run` in a fresh environment, which replaces the script's old one
+/// unless that one still has critical work open.
+fn start(envs: &mut HashMap<PathBuf, Env>, run: Run) -> Outcome {
+    let Run {
+        source,
+        name,
+        script,
+        access,
+        headless,
+        storage,
+        console,
+        target,
+        cancel,
+    } = run;
+    if let Some(script) = &script {
+        match envs.get(script) {
+            Some(env) if env.busy() => return Err(pending(script)),
+            Some(_) => {
+                if let Some(mut old) = envs.remove(script) {
+                    old.shut_down();
+                }
+            }
+            None => {}
+        }
+    }
+    let filename = target.filename();
+    let input = Input {
+        source: &source,
+        sprite: target.sprite.as_ref(),
+        filename: &filename,
+        layer: target.layer,
+        frame: target.frame,
+        version: VERSION,
+        headless,
+        storage,
+    };
+    let hooks = Hooks {
+        range: target.range.clone(),
+        edits: Some(Box::new(target.edits())),
+        console: console.map(|console| console as pixelee_scripting::Console),
+        platform: Some(Box::new(super::native::NativePlatform::new())),
+        access,
+        script: script.clone(),
+        cancel: Some(cancel),
+    };
+    let mut env = Env::new(&input, hooks).map_err(|error| format!("{name}: {error}"))?;
+    let outcome = env
+        .run(&source, &[])
+        .map_err(|error| format!("{name}: {error}"));
+    // As in LibreSprite, a failed run keeps its environment: what it set up
+    // before the error still answers events.
+    match script {
+        Some(script) => {
+            envs.insert(script, env);
+        }
+        None => env.shut_down(),
+    }
+    outcome
+}
+
+fn deliver(
+    env: &mut Env,
+    event: &[Event],
+    target: &Target,
+    cancel: Arc<AtomicBool>,
+) -> Result<Option<Sprite>, pixelee_scripting::Error> {
+    let arguments: Vec<EventArg<'_>> = event
+        .iter()
+        .map(|argument| match argument {
+            Event::Str(text) => EventArg::Str(text),
+            Event::Num(number) => EventArg::Num(*number),
+            Event::Bool(flag) => EventArg::Bool(*flag),
+        })
+        .collect();
+    let filename = target.filename();
+    env.dispatch(
+        &arguments,
+        Activation {
+            sprite: target.sprite.as_ref(),
+            filename: &filename,
+            layer: target.layer,
+            frame: target.frame,
+            range: target.range.clone(),
+            edits: Some(Box::new(target.edits())),
+            cancel: Some(cancel),
+        },
+    )
+}
+
+/// The app's scripting thread, started on first use.
+static SHARED: Mutex<Option<ScriptThread>> = Mutex::new(None);
+
+/// Runs `f` with the app's scripting thread, starting it if needed.
+pub(crate) fn with_shared<T>(f: impl FnOnce(&ScriptThread) -> T) -> std::io::Result<T> {
+    let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    if shared.is_none() {
+        *shared = Some(ScriptThread::start()?);
+    }
+    Ok(f(shared.as_ref().expect("started above")))
+}
+
+/// Stops the app's scripting thread, if it started: the running
+/// activation is cancelled and every environment dropped.
+pub(crate) fn shut_down() {
+    let thread = SHARED.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(thread) = thread {
+        thread.stop(Duration::from_secs(2));
+    }
+}
+
+#[cfg(test)]
+mod tests;

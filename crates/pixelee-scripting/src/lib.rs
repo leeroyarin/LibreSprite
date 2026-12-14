@@ -129,82 +129,195 @@ pub fn run_with_hooks(
     events: &[&[EventArg<'_>]],
     hooks: Hooks,
 ) -> Result<Option<Sprite>, Error> {
-    let Hooks {
-        range,
-        edits,
-        console,
-        platform,
-        access,
-        script,
-        cancel,
-    } = hooks;
-    let (sender, tasks) = std::sync::mpsc::channel();
-    if input.source.len() > MAX_SCRIPT_BYTES {
-        return Err(Error("script exceeds the size limit".into()));
-    }
-    let layer = input.layer.or_else(|| {
-        let sprite = input.sprite?;
+    let mut env = Env::new(&input, hooks)?;
+    let result = env.run(input.source, events);
+    env.shut_down();
+    result
+}
+
+/// The layer a run starts on: the given one, else the topmost visible
+/// image layer, else the first.
+fn start_layer(sprite: Option<&Sprite>, layer: Option<LayerId>) -> Option<LayerId> {
+    layer.or_else(|| {
+        let sprite = sprite?;
         sprite
             .layers()
             .iter()
             .rfind(|layer| !layer.is_group() && layer.visible())
             .or_else(|| sprite.layers().first())
             .map(Layer::id)
-    });
-    let mut context = Context::builder()
-        .module_loader(Rc::new(IdleModuleLoader))
-        .build()
-        .map_err(js_error)?;
-    let mut limits = RuntimeLimits::default();
-    limits.set_loop_iteration_limit(10_000_000);
-    limits.set_recursion_limit(128);
-    context.set_runtime_limits(limits);
+    })
+}
 
-    let event_handler_sym = JsSymbol::new(Some(js_string!("pixelee.eventHandler")))
-        .ok_or_else(|| Error("failed to allocate event handler symbol".to_owned()))?;
-    let command_params_sym = JsSymbol::new(Some(js_string!("pixelee.commandParams")))
-        .ok_or_else(|| Error("failed to allocate command params symbol".to_owned()))?;
-    let host_state = Host {
-        sprite: input.sprite.cloned(),
-        filename: input.filename.to_owned(),
-        layer,
-        frame: input.frame,
-        version: input.version.to_owned(),
-        headless: input.headless,
-        storage: storage::StorageStore::new(input.filename, input.storage),
-        command_params_sym,
-        event_handler_sym: event_handler_sym.clone(),
-        transaction_depth: 0,
-        critical_depth: 0,
-        range: range.filter(|range| input.sprite.is_some() && !range.is_empty()),
-        edits,
-        console,
-        platform: platform.map_or_else(|| Rc::new(NoPlatform) as Rc<dyn Platform>, Rc::from),
-        access,
-        script,
-        runtime: runtime::Runtime::new(sender, cancel),
-        open_transactions: BTreeMap::new(),
-    };
-    context.insert_data(RefCell::new(host_state));
-    install_api(&mut context).map_err(js_error)?;
-    runtime::install(&mut context).map_err(js_error)?;
-    install_transactions(&mut context).map_err(js_error)?;
-    host_api::install(&mut context, input.version).map_err(js_error)?;
+/// The document an event is delivered against, resolved when it is
+/// dispatched.
+#[derive(Default)]
+pub struct Activation<'a> {
+    pub sprite: Option<&'a Sprite>,
+    pub filename: &'a str,
+    pub layer: Option<LayerId>,
+    pub frame: u16,
+    /// What `app.range` starts as.
+    pub range: Option<CelRange>,
+    /// Runs `app.range` edits; without it they throw.
+    pub edits: Option<Box<dyn EditHost>>,
+    /// Set from another thread to stop this activation.
+    pub cancel: Option<Arc<AtomicBool>>,
+}
 
-    let outcome = execute(
-        &mut context,
-        input.source,
-        events,
-        &event_handler_sym,
-        &tasks,
-    );
-    if let Ok(state) = host(&context) {
-        state.borrow_mut().runtime.shut_down();
+/// One script's interpreter, kept between activations: its globals,
+/// closures and event handler survive from one call to the next. A Boa
+/// context belongs to the thread that made it, so an `Env` is neither
+/// `Send` nor `Sync` and stays on that thread.
+///
+/// Each activation (the run, or one event) lasts until its promises,
+/// timers, operations and servers settle, as a one-off run does, and
+/// returns the sprite it left.
+pub struct Env {
+    context: Context,
+    event_handler_sym: JsSymbol,
+    tasks: std::sync::mpsc::Receiver<runtime::Task>,
+}
+
+impl Env {
+    /// Makes the interpreter for a script with the document in `input`
+    /// (its `source` is not run) and the services in `hooks`.
+    pub fn new(input: &Input<'_>, hooks: Hooks) -> Result<Self, Error> {
+        let Hooks {
+            range,
+            edits,
+            console,
+            platform,
+            access,
+            script,
+            cancel,
+        } = hooks;
+        let (sender, tasks) = std::sync::mpsc::channel();
+        if input.source.len() > MAX_SCRIPT_BYTES {
+            return Err(Error("script exceeds the size limit".into()));
+        }
+        let mut context = Context::builder()
+            .module_loader(Rc::new(IdleModuleLoader))
+            .build()
+            .map_err(js_error)?;
+        let mut limits = RuntimeLimits::default();
+        limits.set_loop_iteration_limit(10_000_000);
+        limits.set_recursion_limit(128);
+        context.set_runtime_limits(limits);
+
+        let event_handler_sym = JsSymbol::new(Some(js_string!("pixelee.eventHandler")))
+            .ok_or_else(|| Error("failed to allocate event handler symbol".to_owned()))?;
+        let command_params_sym = JsSymbol::new(Some(js_string!("pixelee.commandParams")))
+            .ok_or_else(|| Error("failed to allocate command params symbol".to_owned()))?;
+        let host_state = Host {
+            sprite: input.sprite.cloned(),
+            filename: input.filename.to_owned(),
+            layer: start_layer(input.sprite, input.layer),
+            frame: input.frame,
+            version: input.version.to_owned(),
+            headless: input.headless,
+            storage: storage::StorageStore::new(input.filename, input.storage.clone()),
+            command_params_sym,
+            event_handler_sym: event_handler_sym.clone(),
+            transaction_depth: 0,
+            critical_depth: 0,
+            range: range.filter(|range| input.sprite.is_some() && !range.is_empty()),
+            edits,
+            console,
+            platform: platform.map_or_else(|| Rc::new(NoPlatform) as Rc<dyn Platform>, Rc::from),
+            access,
+            script,
+            runtime: runtime::Runtime::new(sender, cancel),
+            open_transactions: BTreeMap::new(),
+        };
+        context.insert_data(RefCell::new(host_state));
+        install_api(&mut context).map_err(js_error)?;
+        runtime::install(&mut context).map_err(js_error)?;
+        install_transactions(&mut context).map_err(js_error)?;
+        host_api::install(&mut context, input.version).map_err(js_error)?;
+        Ok(Self {
+            context,
+            event_handler_sym,
+            tasks,
+        })
     }
-    outcome?;
-    Ok(context
-        .remove_data::<RefCell<Host>>()
-        .and_then(|state| state.into_inner().sprite))
+
+    /// Runs `source`, its `"init"` and `events`, and returns the sprite it
+    /// left.
+    pub fn run(
+        &mut self,
+        source: &[u8],
+        events: &[&[EventArg<'_>]],
+    ) -> Result<Option<Sprite>, Error> {
+        if source.len() > MAX_SCRIPT_BYTES {
+            return Err(Error("script exceeds the size limit".into()));
+        }
+        let outcome = execute(
+            &mut self.context,
+            source,
+            events,
+            &self.event_handler_sym,
+            &self.tasks,
+        );
+        self.finish(outcome)
+    }
+
+    /// Delivers `event` to the script's handler against `document` and
+    /// returns the sprite it left. Without a handler nothing runs.
+    pub fn dispatch(
+        &mut self,
+        event: &[EventArg<'_>],
+        document: Activation<'_>,
+    ) -> Result<Option<Sprite>, Error> {
+        {
+            let mut state = host(&self.context).map_err(js_error)?.borrow_mut();
+            state.sprite = document.sprite.cloned();
+            state.filename = document.filename.to_owned();
+            state.layer = start_layer(document.sprite, document.layer);
+            state.frame = document.frame;
+            state.range = document
+                .range
+                .filter(|range| document.sprite.is_some() && !range.is_empty());
+            state.edits = document.edits;
+            state.runtime.set_cancel(document.cancel);
+        }
+        let outcome = dispatch_event(&mut self.context, &self.event_handler_sym, event)
+            .map_err(js_error)
+            .and_then(|value| {
+                runtime::settle(&mut self.context, &self.tasks)?;
+                check_settled_promise(&value)
+            });
+        self.finish(outcome)
+    }
+
+    /// Whether a transaction or critical section is still open, so the
+    /// script may not be replaced yet.
+    pub fn busy(&self) -> bool {
+        host(&self.context).is_ok_and(|state| {
+            let state = state.borrow();
+            // An open asynchronous transaction counts in `transaction_depth`.
+            state.transaction_depth > 0 || state.critical_depth > 0
+        })
+    }
+
+    /// Stops the servers, requests, processes and timers left behind.
+    pub fn shut_down(&mut self) {
+        if let Ok(state) = host(&self.context) {
+            state.borrow_mut().runtime.shut_down();
+        }
+    }
+
+    /// Ends an activation: what it left running stops, and the sprite it
+    /// leaves is handed back.
+    fn finish(&mut self, outcome: Result<(), Error>) -> Result<Option<Sprite>, Error> {
+        self.shut_down();
+        let state = host(&self.context).map_err(js_error)?;
+        let mut state = state.borrow_mut();
+        // The edit host belongs to this activation only.
+        state.edits = None;
+        outcome?;
+        Ok(state.sprite.take())
+    }
 }
 
 /// Runs the script, its `"init"` and `events`, then the event loop.

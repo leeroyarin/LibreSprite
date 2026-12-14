@@ -423,6 +423,28 @@ mod tests {
     }
 
     #[test]
+    fn a_result_for_a_closed_document_is_dropped() {
+        let ctx = egui::Context::default();
+        let mut editor = editor();
+        editor.start_script(PathBuf::from("grow.js"));
+        let Some(ScriptRun::Running { doc_id, .. }) = &editor.script_run else {
+            panic!("expected the running indicator");
+        };
+        let closed = *doc_id;
+        editor.force_close_view(0);
+        assert!(editor.documents.iter().all(|entry| entry.id != closed));
+        let before = frames(&editor);
+        for _ in 0..3 {
+            frame(&mut editor, &ctx, Vec::new());
+        }
+        assert!(editor.script_run.is_none());
+        assert_eq!(editor.status, "Ran grow.js");
+        // The document that replaced it is untouched.
+        assert_eq!(frames(&editor), before);
+        assert!(editor.doc_mut().editor.undo().is_none());
+    }
+
+    #[test]
     fn escape_dismisses_the_prompt_without_running() {
         let ctx = egui::Context::default();
         let mut editor = editor();

@@ -40,3 +40,31 @@
 | Grant store (`script_permissions.json`, per script, unknown names and damaged files) and the batch auto-grant warning | `pixelee_studio::scripting::grants::tests::grants_persist_per_script_and_ignore_unknown_names`, `pixelee_studio::scripting::grants::tests::headless_runs_grant_what_they_ask_for_with_a_warning`, `batch::batch_scripts_are_granted_what_they_ask_for_and_settle` |
 | Off-thread runs with the native host, refused calls without grants, and Cancel | `pixelee_studio::scripting::desktop::tests::runs_settle_off_thread_with_the_native_host`, `pixelee_studio::scripting::desktop::tests::a_cancel_stops_a_run_that_would_never_end` |
 | Desktop permission prompt (missing permissions checked at first, OK grants the checked ones, Escape dismisses), running indicator, result applied as one undo step, errors and cancels in the status bar, and `modal_open` while either is shown | `pixelee_ui::desktop::script_run::tests::runs_ask_for_missing_permissions_then_apply_as_one_undo_step`, `pixelee_ui::desktop::script_run::tests::granted_scripts_start_at_once_and_errors_and_cancels_reach_the_status`, `pixelee_ui::desktop::script_run::tests::escape_dismisses_the_prompt_without_running`, `pixelee_ui::desktop::frame_host::tests::modal_open_covers_each_blocking_dialog` |
+
+## A08 resident script environments coverage
+
+[Task card](../tasks/A08.md) · [Resident environment](../../../crates/pixelee-scripting/src/lib.rs) · [Scripting thread](../../../crates/pixelee-studio/src/scripting/thread.rs) · [Desktop runner](../../../crates/pixelee-studio/src/scripting/desktop.rs)
+
+| Feature / branch | Passing test |
+| --- | --- |
+| Globals, closures and the event handler survive between separate events of one script | `env::globals_and_closures_survive_between_events`, `pixelee_studio::scripting::thread::tests::a_script_keeps_its_globals_between_events_and_others_keep_theirs` |
+| Scripts on the shared thread keep their own globals | `env::scripts_keep_their_own_globals`, `pixelee_studio::scripting::thread::tests::a_script_keeps_its_globals_between_events_and_others_keep_theirs` |
+| Each event works on the document it is sent with, and on none when there is none; the run's own document is not kept | `env::each_event_sees_the_document_it_is_dispatched_against`, `pixelee_studio::scripting::thread::tests::each_event_works_on_the_document_it_is_sent_with` |
+| Each event starts on the layer it is sent with, or on the top visible layer without one; headless targets start without the editor's layer | `env::each_event_sees_the_layer_it_is_dispatched_with`, `pixelee_studio::scripting::thread::tests::a_target_takes_the_current_layer_unless_headless` |
+| Event arguments keep their string, number and boolean values | `pixelee_studio::scripting::thread::tests::event_arguments_keep_their_types_and_values` |
+| An event settles its promises and timers before it answers, and a rejected or pending promise fails it | `env::an_event_settles_its_promises_and_timers_before_it_returns`, `env::an_event_reports_how_its_handler_promise_ended` |
+| A failing event ends with its error and the script stays loaded; a failed run keeps what it set up, as in LibreSprite | `env::errors_end_the_event_but_keep_the_script`, `pixelee_studio::scripting::thread::tests::a_failed_run_keeps_what_it_set_up` |
+| A failed event drops the timers it started and every activation releases its edit host | `env::a_failed_event_drops_its_pending_work`, `env::an_event_releases_its_edit_host_when_it_ends` |
+| Events without a handler change nothing | `env::events_without_a_handler_change_nothing` |
+| Later events keep the script's permissions | `env::later_events_keep_the_script_permissions` |
+| Cancelling an event stops it and what it started; the script stays usable | `env::a_cancelled_event_stops_and_the_script_stays_usable`, `pixelee_studio::scripting::thread::tests::a_cancelled_event_leaves_the_script_loaded` |
+| An unfinished transaction keeps the script busy; a rerun or a forget is then refused with LibreSprite's "Script has pending critical work, re-run it later" and the running instance keeps working; app exit drops it anyway | `env::an_unfinished_transaction_keeps_the_script_busy`, `pixelee_studio::scripting::thread::tests::pending_critical_work_blocks_a_rerun_and_a_forget` |
+| One thread runs every script, off the caller's thread | `pixelee_studio::scripting::thread::tests::one_thread_runs_every_script` |
+| A rerun replaces the script's environment | `pixelee_studio::scripting::thread::tests::a_rerun_replaces_the_environment` |
+| Forgetting a script drops its environment; events for a script that is not loaded fail | `pixelee_studio::scripting::thread::tests::forgetting_a_script_drops_its_environment` |
+| Runs without a script file (the UI test server's `js` op) are not kept | `pixelee_studio::scripting::thread::tests::runs_without_a_file_are_not_kept` |
+| Requests never block the caller, queue behind a running activation and are answered in order | `pixelee_studio::scripting::thread::tests::requests_queue_behind_a_running_activation_in_order` |
+| A stop cancels the running activation, overtakes queued requests and answers them with an error | `pixelee_studio::scripting::thread::tests::a_stop_cancels_the_running_activation_and_answers_the_queue`, `pixelee_studio::scripting::thread::tests::a_stop_cancels_a_running_event` |
+| A result for a document closed while its script ran is dropped | `pixelee_ui::desktop::script_run::tests::a_result_for_a_closed_document_is_dropped` |
+| Desktop runs and Cancel go through the scripting thread with the native host | `pixelee_studio::scripting::desktop::tests::runs_settle_off_thread_with_the_native_host`, `pixelee_studio::scripting::desktop::tests::a_cancel_stops_a_run_that_would_never_end` |
+| Batch runs keep their grants, settle and save through the scripting thread | `batch::batch_scripts_are_granted_what_they_ask_for_and_settle` and the other batch script tests |

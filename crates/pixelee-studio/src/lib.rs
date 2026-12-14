@@ -27,7 +27,7 @@ pub fn run(args: Vec<OsString>) -> Result<()> {
         return extract_extension(args);
     }
     let arguments = batch::parse(args)?;
-    match arguments {
+    let result = match arguments {
         batch::Invocation::Help => {
             print!("{}", batch::HELP);
             Ok(())
@@ -41,7 +41,12 @@ pub fn run(args: Vec<OsString>) -> Result<()> {
             batch::thumbnail(&input, &output, size)
         }
         batch::Invocation::Editor(files) => launch(files),
-    }
+    };
+    // Scripts that are still loaded are dropped and a running one is
+    // cancelled before the process ends.
+    #[cfg(feature = "scripting")]
+    scripting::thread::shut_down();
+    result
 }
 
 #[cfg(feature = "desktop")]

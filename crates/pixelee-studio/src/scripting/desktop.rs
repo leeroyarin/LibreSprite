@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 //! The editor's script runner: permissions from the grant store, and runs
-//! on a worker thread that a Cancel stops.
+//! on the scripting thread that a Cancel stops.
 
 use super::grants::{self, Grants};
 use super::{Job, read_script};
@@ -59,24 +59,23 @@ fn start(
     );
     job.access = Access::Granted(granted);
     job.script = Some(script);
-    Ok(Box::new(Running::spawn(job)?))
+    Ok(Box::new(Running::new(job)))
 }
 
-/// A job on its own thread.
+/// A job on the scripting thread.
 pub(crate) struct Running {
     result: mpsc::Receiver<Result<Option<Sprite>, String>>,
     cancel: Arc<AtomicBool>,
 }
 
 impl Running {
-    pub(crate) fn spawn(mut job: Job) -> std::io::Result<Self> {
+    pub(crate) fn new(mut job: Job) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         job.cancel = Some(cancel.clone());
-        let (sender, result) = mpsc::channel();
-        job.spawn(move |outcome| {
-            let _ = sender.send(outcome);
-        })?;
-        Ok(Self { result, cancel })
+        Self {
+            result: job.send(),
+            cancel,
+        }
     }
 }
 
@@ -154,16 +153,15 @@ mod tests {
             }, 1);
         "#;
         let access = Access::Granted([Permission::NetServe, Permission::NetFetch].into());
-        let mut task = Running::spawn(job(source, access)).unwrap();
+        let mut task = Running::new(job(source, access));
         let sprite = finish(&mut task).unwrap().unwrap();
         assert_eq!(sprite.layers()[0].name(), "hi pixelee");
 
         // Without the permissions the same calls are refused.
-        let mut task = Running::spawn(job(
+        let mut task = Running::new(job(
             "const s = new HTTPServer({}); s.start(); sprite.layer(0).name = s.error;",
             Access::default(),
-        ))
-        .unwrap();
+        ));
         let sprite = finish(&mut task).unwrap().unwrap();
         assert_eq!(
             sprite.layers()[0].name(),
@@ -173,11 +171,10 @@ mod tests {
 
     #[test]
     fn a_cancel_stops_a_run_that_would_never_end() {
-        let mut task = Running::spawn(job(
+        let mut task = Running::new(job(
             "sprite.layer(0).name = 'changed'; setInterval(() => {}, 5);",
             Access::default(),
-        ))
-        .unwrap();
+        ));
         std::thread::sleep(Duration::from_millis(50));
         assert!(task.poll().is_none());
         task.cancel();
