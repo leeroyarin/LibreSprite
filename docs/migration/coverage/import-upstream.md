@@ -72,10 +72,10 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Nesting | Groups nest several levels deep and round-trip with child levels and the collapsed flag (32). | `layer_groups_nest_and_round_trip` | P08 | Ignored (awaiting P08) |
-| Visibility and lock | A hidden or locked parent hides or locks its children when drawing and editing, while each child keeps its own flags. | `layer_group_parent_flags_apply_to_children` | P08 | Ignored (awaiting P08) |
-| Group opacity and blend | With header flag 2, group opacity and blend apply; without it they are ignored. | `layer_group_opacity_and_blend` | P08 | Ignored (awaiting P08) |
-| Composition | Pass-through vs isolated composition of a group. | `layer_group_composition_mode` | P08 | Observe first (4) |
+| Nesting | Groups nest several levels deep and round-trip with child levels and the collapsed flag (32). | `layer_groups_nest_and_round_trip` | P08 | Covered (`pixelee-codecs/tests/ase_extras.rs`) |
+| Visibility and lock | A hidden or locked parent hides or locks its children when drawing and editing, while each child keeps its own flags. | `layer_group_parent_flags_apply_to_children` | P08 | Covered (`pixelee-core/tests/sprite_model.rs`, `pixelee-editor/tests/layer_commands.rs`) |
+| Group opacity and blend | With header flag 2, group opacity and blend apply; without it they are ignored. | `layer_group_opacity_and_blend` | P08 | Covered (`pixelee-core/tests/blend_modes.rs`, `pixelee-codecs/tests/ase_spec.rs`) |
+| Composition | Pass-through vs isolated composition of a group. | `layer_group_composition_mode` | P08 | Covered (`pixelee-core/tests/blend_modes.rs`) |
 | Create | New group with and without a timeline range; with a range, the selected layers move into it. | `new_group_wraps_selected_range` | P09 | Ignored (awaiting P09) |
 | Expand and collapse | Expanding and collapsing a group changes only the collapsed flag. | `group_expand_collapse` | P09 | Ignored (awaiting P09) |
 | Toggle children | Toggling visibility of all children of a group. | `group_toggle_children_visibility` | P09 | Ignored (awaiting P09) |

@@ -2,8 +2,8 @@
 
 use pixelee_codecs::{AseOptions, Error, ExportOptions, Project, ase};
 use pixelee_core::{
-    Cel, CelData, CelExtra, Depth, Image, Layer, PixelRatio, Sprite, SpriteGrid, Tag, TagDirection,
-    UnknownChunk, UserData,
+    BlendMode, Cel, CelData, CelExtra, Depth, Image, Layer, LayerFlag, PixelRatio, Sprite,
+    SpriteGrid, Tag, TagDirection, UnknownChunk, UserData,
 };
 
 fn build_ase(width: u16, height: u16, depth: u16, frames: &[Vec<Vec<u8>>]) -> Vec<u8> {
@@ -1082,4 +1082,82 @@ fn tag_directions_and_repeat_round_trip() {
         assert_eq!(tag.direction(), dir);
         assert_eq!(tag.repeat(), repeat);
     }
+}
+
+#[test]
+fn layer_groups_nest_and_round_trip() {
+    let mut sprite = Sprite::blank(2, 2, Depth::Rgba).unwrap();
+    let bg = sprite.layer_id_at(0).unwrap();
+    sprite.paint(0, bg, &[(0, 0)], [200, 100, 50, 255]).unwrap();
+
+    let mut g0 = Layer::group("RootGroup");
+    g0.set_flag(LayerFlag::Collapsed, true);
+    g0.set_opacity(180);
+    g0.set_blend(BlendMode::Screen);
+
+    let mut g1 = Layer::group("MidGroup");
+    g1.set_flag(LayerFlag::Collapsed, true);
+
+    let mut g2 = Layer::group("LeafGroup");
+    g2.set_opacity(128);
+    g2.set_blend(BlendMode::Multiply);
+
+    let mut leaf = Layer::image("DeepLeaf");
+    leaf.set_user_data(UserData::new(Some("deep".into()), Some([9, 8, 7, 255])));
+
+    let ids = sprite
+        .insert_layer_tree_after(vec![(g0, 0), (g1, 1), (g2, 2), (leaf, 3)], Some(bg))
+        .unwrap();
+    sprite
+        .paint(0, ids[3], &[(0, 0)], [100, 200, 250, 255])
+        .unwrap();
+
+    let bytes = Project::new(sprite.clone())
+        .to_bytes("ase")
+        .unwrap()
+        .primary;
+    // Header flag 2 (group opacity & blend valid) must be set at offset 14.
+    let header_flags = u32::from_le_bytes(bytes[14..18].try_into().unwrap());
+    assert_ne!(header_flags & 2, 0);
+
+    let reopened = Project::from_bytes("ase", bytes).unwrap().sprite;
+    assert_eq!(reopened, sprite);
+    assert_eq!(
+        reopened.render(0, None, false).unwrap(),
+        sprite.render(0, None, false).unwrap()
+    );
+    assert!(reopened.group_opacity_valid);
+    assert_eq!(reopened.layers()[1].level(), 0);
+    assert!(reopened.layers()[1].flags().contains(LayerFlag::Collapsed));
+    assert_eq!(reopened.layers()[2].level(), 1);
+    assert!(reopened.layers()[2].flags().contains(LayerFlag::Collapsed));
+    assert_eq!(reopened.layers()[3].level(), 2);
+    assert!(!reopened.layers()[3].flags().contains(LayerFlag::Collapsed));
+    assert_eq!(reopened.layers()[4].level(), 3);
+
+    // Group opacity & blend header flag 2 cleared on open keeps group_opacity_valid == false on save.
+    let mut without_flag2 = sprite.clone();
+    without_flag2.group_opacity_valid = false;
+    let raw_no_flag2 = Project::new(without_flag2.clone())
+        .to_bytes("ase")
+        .unwrap()
+        .primary;
+    let flags_no_flag2 = u32::from_le_bytes(raw_no_flag2[14..18].try_into().unwrap());
+    assert_eq!(flags_no_flag2 & 2, 0);
+    let reopened_no_flag2 = Project::from_bytes("ase", raw_no_flag2).unwrap().sprite;
+    assert!(!reopened_no_flag2.group_opacity_valid);
+    assert_eq!(reopened_no_flag2, without_flag2);
+
+    // Invalid group child level jump in ASE returns an error cleanly.
+    let mut bad_layer = Vec::new();
+    bad_layer.extend_from_slice(&3_u16.to_le_bytes());
+    bad_layer.extend_from_slice(&0_u16.to_le_bytes());
+    bad_layer.extend_from_slice(&2_u16.to_le_bytes()); // level=2 without parent group!
+    bad_layer.extend_from_slice(&[0; 4]);
+    bad_layer.extend_from_slice(&0_u16.to_le_bytes());
+    bad_layer.push(255);
+    bad_layer.extend_from_slice(&[0; 3]);
+    bad_layer.extend_from_slice(&ase_string("BadJump"));
+    let bad_ase = build_ase(2, 2, 32, &[vec![chunk(0x2004, &bad_layer)]]);
+    assert!(ase::decode(bad_ase).is_err());
 }

@@ -74,7 +74,7 @@
         "0x2004",
         "0x2005"
       ],
-      "round_trip_mode": "preserve_header_flag_only",
+      "round_trip_mode": "editable",
       "sha256": "c9fc6b45ca8f008af0579ccf0d38be2e21612f9fab9a2911065a067e0eb94e51"
     },
     {

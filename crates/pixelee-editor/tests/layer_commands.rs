@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use pixelee_codecs::Project;
-use pixelee_core::{BlendMode, Cel, CelData, Depth, Image, Layer, LayerFlag, Sprite};
-use pixelee_editor::{Document, Region, commands::layer::LayerCommand};
+use pixelee_core::{BlendMode, Cel, CelData, Depth, Image, Layer, LayerFlag, Rect, Sprite};
+use pixelee_editor::commands::{
+    clipboard::{ClipboardImage, PasteTarget},
+    frame::{CelAddress, FrameCommand},
+    layer::LayerCommand,
+    select::SelectCommand,
+};
+use pixelee_editor::tools::Brush;
+use pixelee_editor::{Document, Region};
 
 #[test]
 fn group_edits_preserve_ids_links_and_undo() {
@@ -268,5 +275,72 @@ fn indexed_flatten_matches_the_libresprite_splash_reference() {
     assert_eq!(
         doc.sprite().render(0, None, false).unwrap(),
         reference.sprite.render(0, None, false).unwrap()
+    );
+}
+
+#[test]
+fn locked_or_hidden_parent_group_blocks_editor_edits_while_preserving_child_flags() {
+    let mut sprite = Sprite::blank(2, 2, Depth::Rgba).unwrap();
+    let group = sprite.add_layer(Layer::group("Group"), 0).unwrap();
+    let child = sprite.add_layer(Layer::image("Child"), 1).unwrap();
+    sprite.paint(0, child, &[(0, 0)], [255, 0, 0, 255]).unwrap();
+
+    let mut doc = Document::new(Project::new(sprite));
+    doc.set_layer(child);
+
+    // Lock parent group via LayerCommand::SetLocked: child stays editable=true in flags,
+    // yet drawing, cel property edit, transform, and move are refused.
+    doc.edit_layer(LayerCommand::SetLocked {
+        layer: group,
+        locked: true,
+    })
+    .unwrap();
+    assert!(doc.sprite().layer(child).unwrap().editable());
+    let mut pencil = Brush::pencil();
+    assert!(doc.press(&mut pencil, (1, 1), [0, 255, 0, 255]).is_err());
+    assert!(
+        doc.session_mut()
+            .edit_frame(FrameCommand::CelProperties {
+                at: CelAddress {
+                    frame: 0,
+                    layer: child,
+                },
+                position: (1, 0),
+                z: 0,
+                opacity: 200,
+                user_data: Default::default(),
+            })
+            .is_err()
+    );
+    assert!(doc.session_mut().move_cel(0, child, 1, 0).is_err());
+
+    // Unlock parent and hide parent: child keeps visible=true, yet cut & in-place paste refuse.
+    doc.edit_layer(LayerCommand::SetLocked {
+        layer: group,
+        locked: false,
+    })
+    .unwrap();
+    doc.session_mut().set_layer_visible(group, false).unwrap();
+    assert!(doc.sprite().layer(child).unwrap().visible());
+    doc.session_mut().select(SelectCommand::All).unwrap();
+    let copied = ClipboardImage::copy(doc.sprite(), 0, Some(child), true)
+        .unwrap()
+        .unwrap();
+    assert!(doc.session_mut().cut(0, child, [0; 4]).unwrap().is_none());
+    assert!(
+        doc.session_mut()
+            .paste_image(
+                0,
+                Some(child),
+                &copied,
+                PasteTarget::InPlace,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 2,
+                    h: 2,
+                },
+            )
+            .is_err()
     );
 }

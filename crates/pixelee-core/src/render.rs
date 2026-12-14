@@ -4,7 +4,31 @@ mod overlay;
 
 pub use overlay::{PreviewPass, PreviewScope, RenderPreviews};
 
-use crate::{BlendMode, Depth, Error, Image, LayerId, Rect, Result, Sprite, TileEntry, blend};
+use crate::{
+    BlendMode, Cel, Depth, Error, Image, Layer, LayerId, Rect, Result, Sprite, TileEntry, blend,
+};
+
+enum RenderItem<'a> {
+    Leaf {
+        index: usize,
+        layer: &'a Layer,
+        cel: &'a Cel,
+    },
+    Group {
+        index: usize,
+        layer: &'a Layer,
+        children: Vec<RenderItem<'a>>,
+    },
+}
+
+impl RenderItem<'_> {
+    fn sort_key(&self) -> (i64, i16) {
+        match *self {
+            Self::Leaf { index, cel, .. } => (index as i64 + i64::from(cel.z), cel.z),
+            Self::Group { index, .. } => (index as i64, 0),
+        }
+    }
+}
 
 impl Sprite {
     pub fn render(&self, frame: u16, layer: Option<LayerId>, show_all: bool) -> Result<Image> {
@@ -31,6 +55,162 @@ impl Sprite {
         self.composite_region(frame, layer, show_all, area, None)
     }
 
+    fn collect_render_items<'a>(
+        &'a self,
+        cels: &'a std::collections::BTreeMap<LayerId, Cel>,
+        visible: &[bool],
+        start: usize,
+        end: usize,
+    ) -> Vec<RenderItem<'a>> {
+        let mut items = Vec::new();
+        let mut idx = start;
+        while idx < end {
+            let layer = &self.layers[idx];
+            if layer.is_group() {
+                let sub_end = self.layer_subtree_end(idx).min(end);
+                let children = self.collect_render_items(cels, visible, idx + 1, sub_end);
+                if !children.is_empty() {
+                    let isolate = visible[idx]
+                        && (self.effective_layer_opacity(layer) < 255
+                            || self.effective_layer_blend(layer) != BlendMode::Normal);
+                    if isolate {
+                        items.push(RenderItem::Group {
+                            index: idx,
+                            layer,
+                            children,
+                        });
+                    } else {
+                        items.extend(children);
+                    }
+                }
+                idx = sub_end;
+            } else {
+                if visible[idx]
+                    && let Some(cel) = cels.get(&layer.id())
+                {
+                    items.push(RenderItem::Leaf {
+                        index: idx,
+                        layer,
+                        cel,
+                    });
+                }
+                idx += 1;
+            }
+        }
+        items
+    }
+
+    fn render_items(
+        &self,
+        frame: u16,
+        area: Rect,
+        previews: Option<(&RenderPreviews<'_>, PreviewPass)>,
+        mut items: Vec<RenderItem<'_>>,
+        output: &mut Image,
+    ) -> Result<()> {
+        items.sort_by_key(RenderItem::sort_key);
+        let palette = self.palette(frame);
+        for item in items {
+            match item {
+                RenderItem::Group {
+                    layer, children, ..
+                } => {
+                    let mut group_buf = Image::blank(area.w, area.h, Depth::Rgba, 0)?;
+                    self.render_items(frame, area, previews, children, &mut group_buf)?;
+                    let opacity = self.effective_layer_opacity(layer);
+                    let mode = self.effective_layer_blend(layer);
+                    composite_layer_image(
+                        output,
+                        &group_buf,
+                        0,
+                        0,
+                        palette,
+                        self.transparent,
+                        false,
+                        opacity,
+                        mode,
+                    );
+                }
+                RenderItem::Leaf { layer, cel, .. } => {
+                    let id = layer.id();
+                    let opacity = blend::multiply(
+                        cel.opacity.into(),
+                        self.effective_layer_opacity(layer).into(),
+                    ) as u8;
+                    let mode = self.effective_layer_blend(layer);
+                    if layer.is_tilemap() {
+                        let tilemap = self
+                            .tilemap(frame, id)
+                            .ok_or(Error::Invalid("missing linked cel"))?;
+                        let Some(tileset) = self.layer_tileset(layer) else {
+                            continue;
+                        };
+                        let tw = i32::from(tileset.tile_width());
+                        let th = i32::from(tileset.tile_height());
+                        let ox = i32::from(cel.x);
+                        let oy = i32::from(cel.y);
+                        for ty in 0..tilemap.height() {
+                            for tx in 0..tilemap.width() {
+                                let Some(entry) = tilemap.get(tx, ty) else {
+                                    continue;
+                                };
+                                if entry.is_empty() {
+                                    continue;
+                                };
+                                let Some(tile_img) = usize::try_from(entry.id())
+                                    .ok()
+                                    .and_then(|idx| tileset.tile(idx))
+                                    .and_then(|tile| tile.image())
+                                else {
+                                    continue;
+                                };
+                                let flipped;
+                                let source = if entry.flip_x() || entry.flip_y() || entry.flip_d() {
+                                    flipped = orient_tile(tile_img, entry, self.transparent)?;
+                                    &flipped
+                                } else {
+                                    tile_img
+                                };
+                                let px = ox.saturating_add(i32::from(tx).saturating_mul(tw));
+                                let py = oy.saturating_add(i32::from(ty).saturating_mul(th));
+                                composite_layer_image(
+                                    output,
+                                    source,
+                                    px.saturating_sub(area.x),
+                                    py.saturating_sub(area.y),
+                                    palette,
+                                    self.transparent,
+                                    layer.background(),
+                                    opacity,
+                                    mode,
+                                );
+                            }
+                        }
+                        continue;
+                    }
+                    let source = self
+                        .image(frame, id)
+                        .ok_or(Error::Invalid("missing linked cel"))?;
+                    let (image, (x, y)) = previews
+                        .and_then(|(previews, pass)| previews.cel(id, frame, source, pass))
+                        .unwrap_or((source, (i32::from(cel.x), i32::from(cel.y))));
+                    composite_layer_image(
+                        output,
+                        image,
+                        x.saturating_sub(area.x),
+                        y.saturating_sub(area.y),
+                        palette,
+                        self.transparent,
+                        layer.background(),
+                        opacity,
+                        mode,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn composite_region(
         &self,
         frame: u16,
@@ -53,99 +233,8 @@ impl Sprite {
             .ok_or(Error::Invalid("missing frame"))?
             .cels;
         let visible = self.visible_layers(layer, show_all);
-        let mut draw_order: Vec<_> = self
-            .layers
-            .iter()
-            .zip(visible)
-            .enumerate()
-            .filter_map(|(index, (layer, visible))| {
-                if layer.is_group() || !visible {
-                    return None;
-                }
-                Some((index, layer, cels.get(&layer.id())?))
-            })
-            .collect();
-        draw_order.sort_by_key(|(index, _, cel)| (*index as i64 + i64::from(cel.z), cel.z));
-        for (_, layer, cel) in draw_order {
-            let id = layer.id();
-            let palette = self.palette(frame);
-            let opacity = blend::multiply(
-                cel.opacity.into(),
-                self.effective_layer_opacity(layer).into(),
-            ) as u8;
-            let mode = if layer.background() {
-                BlendMode::Normal
-            } else {
-                layer.blend()
-            };
-            if layer.is_tilemap() {
-                let tilemap = self
-                    .tilemap(frame, id)
-                    .ok_or(Error::Invalid("missing linked cel"))?;
-                let Some(tileset) = self.layer_tileset(layer) else {
-                    continue;
-                };
-                let tw = i32::from(tileset.tile_width());
-                let th = i32::from(tileset.tile_height());
-                let ox = i32::from(cel.x);
-                let oy = i32::from(cel.y);
-                for ty in 0..tilemap.height() {
-                    for tx in 0..tilemap.width() {
-                        let Some(entry) = tilemap.get(tx, ty) else {
-                            continue;
-                        };
-                        if entry.is_empty() {
-                            continue;
-                        }
-                        let Some(tile_img) = usize::try_from(entry.id())
-                            .ok()
-                            .and_then(|idx| tileset.tile(idx))
-                            .and_then(|tile| tile.image())
-                        else {
-                            continue;
-                        };
-                        let flipped;
-                        let source = if entry.flip_x() || entry.flip_y() || entry.flip_d() {
-                            flipped = orient_tile(tile_img, entry, self.transparent)?;
-                            &flipped
-                        } else {
-                            tile_img
-                        };
-                        let px = ox.saturating_add(i32::from(tx).saturating_mul(tw));
-                        let py = oy.saturating_add(i32::from(ty).saturating_mul(th));
-                        composite_layer_image(
-                            &mut output,
-                            source,
-                            px.saturating_sub(area.x),
-                            py.saturating_sub(area.y),
-                            palette,
-                            self.transparent,
-                            layer.background(),
-                            opacity,
-                            mode,
-                        );
-                    }
-                }
-                continue;
-            }
-            let source = self
-                .image(frame, id)
-                .ok_or(Error::Invalid("missing linked cel"))?;
-            let (image, (x, y)) = previews
-                .and_then(|(previews, pass)| previews.cel(id, frame, source, pass))
-                .unwrap_or((source, (i32::from(cel.x), i32::from(cel.y))));
-            composite_layer_image(
-                &mut output,
-                image,
-                x.saturating_sub(area.x),
-                y.saturating_sub(area.y),
-                palette,
-                self.transparent,
-                layer.background(),
-                opacity,
-                mode,
-            );
-        }
+        let items = self.collect_render_items(cels, &visible, 0, self.layers.len());
+        self.render_items(frame, area, previews, items, &mut output)?;
         Ok(output)
     }
 }

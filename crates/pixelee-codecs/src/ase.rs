@@ -197,6 +197,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Project> {
     sprite.set_pixel_ratio(pixel_ratio);
     sprite.set_grid(grid);
     sprite.layer_opacity_valid = flags & 1 != 0;
+    sprite.group_opacity_valid = flags & 2 != 0;
     let layer_uuids = flags & LAYER_UUIDS != 0;
     sprite.set_layer_uuids(layer_uuids);
 
@@ -1252,9 +1253,16 @@ pub fn encode_with_options(
     push16(&mut header, sprite.width);
     push16(&mut header, sprite.height);
     push16(&mut header, sprite.depth as u16);
+    const GROUP_OPACITY_VALID: u32 = 2;
     push32(
         &mut header,
-        u32::from(sprite.layer_opacity_valid) | if sprite.layer_uuids() { LAYER_UUIDS } else { 0 },
+        u32::from(sprite.layer_opacity_valid)
+            | if sprite.group_opacity_valid {
+                GROUP_OPACITY_VALID
+            } else {
+                0
+            }
+            | if sprite.layer_uuids() { LAYER_UUIDS } else { 0 },
     );
     push16(&mut header, sprite.frames()[0].duration());
     header.extend_from_slice(&[0; 8]);

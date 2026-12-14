@@ -274,10 +274,11 @@ impl Session {
         background: Rgba,
     ) -> Result<Option<(ClipboardImage, Edit)>> {
         let sprite = self.sprite();
-        if sprite
-            .layer(layer)
-            .is_none_or(|info| !info.visible() || !info.editable() || info.is_smart_object())
-        {
+        if sprite.layer(layer).is_none_or(|info| {
+            !sprite.layer_effectively_visible(layer)
+                || !sprite.layer_effectively_editable(layer)
+                || info.is_smart_object()
+        }) {
             return Ok(None);
         }
         let Some(copied) = ClipboardImage::copy(sprite, frame, Some(layer), false)? else {
@@ -316,9 +317,12 @@ impl Session {
         }
         if target == PasteTarget::InPlace
             && layer
-                .and_then(|layer| sprite.layer(layer))
-                .is_none_or(|info| {
-                    info.is_group() || !info.visible() || !info.editable() || info.is_smart_object()
+                .and_then(|layer_id| sprite.layer(layer_id).map(|info| (layer_id, info)))
+                .is_none_or(|(layer_id, info)| {
+                    info.is_group()
+                        || !sprite.layer_effectively_visible(layer_id)
+                        || !sprite.layer_effectively_editable(layer_id)
+                        || info.is_smart_object()
                 })
         {
             return Err(Error::Invalid("choose a shown, editable image layer"));

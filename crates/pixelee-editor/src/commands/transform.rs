@@ -241,10 +241,10 @@ impl MovingPixels {
                 if info.is_group() || info.is_tilemap() {
                     return Err(Error::Invalid("choose an image layer"));
                 }
-                if !info.visible() {
+                if !sprite.layer_effectively_visible(layer) {
                     return Err(Error::Invalid("The layer is hidden"));
                 }
-                if !info.editable() {
+                if !sprite.layer_effectively_editable(layer) {
                     return Err(Error::Invalid("The layer is locked"));
                 }
                 crate::smart_object::refuse_pixels(sprite, layer)?;
@@ -828,9 +828,11 @@ pub(crate) fn cel_movement_error(
         Some("choose an image layer")
     } else if info.background() {
         Some("The background layer cannot be moved")
-    } else if !info.visible() {
+    } else if !sprite.layer_effectively_visible(info.id()) {
         Some("The layer is hidden")
-    } else if info.flags().contains(LayerFlag::LockMovement) || !info.editable() {
+    } else if info.flags().contains(LayerFlag::LockMovement)
+        || !sprite.layer_effectively_editable(info.id())
+    {
         Some("The layer is locked")
     } else if sprite.cel(frame, info.id()).is_none() {
         Some("Cel is empty, nothing to move")
@@ -842,7 +844,7 @@ pub(crate) fn cel_movement_error(
 fn editable_layer(sprite: &Sprite, layer: LayerId) -> Result<&Layer> {
     crate::smart_object::refuse_pixels(sprite, layer)?;
     match sprite.layer(layer) {
-        Some(info) if !info.is_group() && info.editable() => Ok(info),
+        Some(info) if !info.is_group() && sprite.layer_effectively_editable(layer) => Ok(info),
         _ => Err(Error::Invalid("choose an editable image layer")),
     }
 }

@@ -223,3 +223,62 @@ fn blend_and_tag_names_keep_the_existing_export_spellings() {
         assert_eq!(direction.name(), name);
     }
 }
+
+#[test]
+fn layer_group_parent_flags_apply_to_children() {
+    let mut sprite = Sprite::blank(2, 2, Depth::Rgba).unwrap();
+    let base = sprite.layer_id_at(0).unwrap();
+    sprite.paint(0, base, &[(0, 0)], [10, 20, 30, 255]).unwrap();
+
+    let outer = sprite.add_layer(Layer::group("Outer"), 0).unwrap();
+    let inner = sprite.add_layer(Layer::group("Inner"), 1).unwrap();
+    let child = sprite.add_layer(Layer::image("Child"), 2).unwrap();
+    sprite.paint(0, child, &[(0, 0)], [250, 0, 0, 255]).unwrap();
+
+    // Child starts visible and editable.
+    assert!(sprite.layer_effectively_visible(child));
+    assert!(sprite.layer_effectively_editable(child));
+    assert_eq!(
+        sprite.render(0, None, false).unwrap().pixel(0, 0),
+        Some([250, 0, 0, 255].as_slice())
+    );
+
+    // Hide outer group: child stays visible=true in its own flags, yet effective visibility & render hide it.
+    sprite.set_layer_visible(outer, false).unwrap();
+    assert!(sprite.layer(child).unwrap().visible());
+    assert!(!sprite.layer_effectively_visible(inner));
+    assert!(!sprite.layer_effectively_visible(child));
+    assert_eq!(
+        sprite.visible_layers(None, false),
+        [true, false, false, false]
+    );
+    assert_eq!(
+        sprite.render(0, None, false).unwrap().pixel(0, 0),
+        Some([10, 20, 30, 255].as_slice())
+    );
+    assert!(
+        sprite
+            .convert_to_background(child, &[0, 0, 0, 255])
+            .is_err()
+    );
+
+    // Restore visibility, then lock outer group: child stays editable=true, yet drawing/editing fails.
+    sprite.set_layer_visible(outer, true).unwrap();
+    sprite
+        .edit_layer(outer, |l| l.set_flag(LayerFlag::Editable, false))
+        .unwrap();
+    assert!(sprite.layer(child).unwrap().editable());
+    assert!(!sprite.layer_effectively_editable(inner));
+    assert!(!sprite.layer_effectively_editable(child));
+    assert!(sprite.paint(0, child, &[(1, 1)], [0, 255, 0, 255]).is_err());
+    assert!(sprite.delete_layer(child).is_err());
+    assert!(sprite.clear_timeline_cel((0, child), None).is_err());
+    assert!(sprite.convert_to_tilemap(child).is_err());
+
+    // Unlocking outer restores editability without touching child's flags.
+    sprite
+        .edit_layer(outer, |l| l.set_flag(LayerFlag::Editable, true))
+        .unwrap();
+    assert!(sprite.layer_effectively_editable(child));
+    assert!(sprite.paint(0, child, &[(1, 1)], [0, 255, 0, 255]).unwrap());
+}

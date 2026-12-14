@@ -123,7 +123,7 @@ impl Sprite {
 
     pub fn delete_layer(&mut self, layer: LayerId) -> Result<()> {
         let start = self.layer_position(layer)?;
-        if !self.layers[start].editable() {
+        if !self.layer_effectively_editable(layer) {
             return Err(Error::Invalid("layer is locked"));
         }
         if self.layer_subtree_end(start) - start == self.layers.len() {
@@ -321,7 +321,11 @@ impl Sprite {
         if protected(info) {
             return Err(Error::Invalid(BACKGROUND_REFUSED));
         }
-        if info.is_group() || info.is_tilemap() || !info.editable() || !info.visible() {
+        if info.is_group()
+            || info.is_tilemap()
+            || !self.layer_effectively_editable(layer)
+            || !self.layer_effectively_visible(layer)
+        {
             return Err(Error::Invalid(
                 "background conversion needs a visible editable image layer",
             ));

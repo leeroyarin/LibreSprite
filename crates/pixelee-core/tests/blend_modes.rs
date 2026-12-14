@@ -332,3 +332,126 @@ fn a_new_image_layer_uses_normal_mode_full_opacity_and_is_visible_and_editable()
     assert!(layer.editable());
     assert!(!layer.background() && !layer.is_group());
 }
+
+#[test]
+fn layer_group_opacity_and_blend() {
+    let mut sprite = Sprite::from_image(pixel([200, 100, 50, 255])).unwrap();
+    let group = sprite.add_layer(Layer::group("Group"), 0).unwrap();
+    sprite
+        .edit_layer(group, |layer| {
+            layer.set_blend(MULTIPLY);
+            layer.set_opacity(128);
+        })
+        .unwrap();
+    let child = sprite.add_layer(Layer::image("Child"), 1).unwrap();
+    sprite
+        .set_cel(0, child, Cel::image(pixel([128, 255, 255, 255])))
+        .unwrap();
+
+    // With header flag 2 (group_opacity_valid = true), group blend Multiply + opacity 128 apply:
+    // Child inside isolated group is [128, 255, 255, 255]; Multiply against [200, 100, 50, 255]
+    // gives [100, 100, 50], blended over bg at alpha 128 -> [150, 100, 50, 255].
+    assert!(sprite.group_opacity_valid);
+    assert_eq!(
+        sprite.effective_layer_opacity(sprite.layer(group).unwrap()),
+        128
+    );
+    assert_eq!(
+        sprite.effective_layer_blend(sprite.layer(group).unwrap()),
+        MULTIPLY
+    );
+    assert_eq!(rendered(&sprite), [150, 100, 50, 255]);
+
+    // Without header flag 2 (group_opacity_valid = false), group opacity & blend are ignored
+    // (pass-through: opacity 255, Normal), while non-group layer opacity still respects layer_opacity_valid.
+    sprite.group_opacity_valid = false;
+    assert_eq!(
+        sprite.effective_layer_opacity(sprite.layer(group).unwrap()),
+        255
+    );
+    assert_eq!(
+        sprite.effective_layer_blend(sprite.layer(group).unwrap()),
+        NORMAL
+    );
+    assert_eq!(rendered(&sprite), [128, 255, 255, 255]);
+
+    // A non-group layer still uses layer_opacity_valid independently of group_opacity_valid.
+    sprite
+        .edit_layer(child, |layer| layer.set_opacity(128))
+        .unwrap();
+    assert_eq!(
+        sprite.effective_layer_opacity(sprite.layer(child).unwrap()),
+        128
+    );
+    assert_ne!(rendered(&sprite), [128, 255, 255, 255]);
+}
+
+#[test]
+fn layer_group_composition_mode() {
+    // 1. Pass-through group (opacity 255, Normal): child Multiply blends directly against bg below.
+    let mut pass = Sprite::from_image(pixel([200, 100, 50, 255])).unwrap();
+    pass.add_layer(Layer::group("Pass"), 0).unwrap();
+    let pass_child = pass.add_layer(Layer::image("Mul"), 1).unwrap();
+    pass.edit_layer(pass_child, |l| l.set_blend(MULTIPLY))
+        .unwrap();
+    pass.set_cel(0, pass_child, Cel::image(pixel([128, 255, 255, 255])))
+        .unwrap();
+    assert_eq!(rendered(&pass), [100, 100, 50, 255]);
+
+    // 2. Isolated group (opacity 128 < 255, Normal): child Multiply composites onto empty transparent
+    // group scratch buffer first (black [0,0,0,0] backdrop -> [0,0,0,255], NOT multiplied with bg),
+    // then group blends onto bg [200, 100, 50, 255] at alpha 128 -> [100, 50, 25, 255].
+    let mut iso = Sprite::from_image(pixel([200, 100, 50, 255])).unwrap();
+    let iso_g = iso.add_layer(Layer::group("Iso"), 0).unwrap();
+    iso.edit_layer(iso_g, |l| l.set_opacity(128)).unwrap();
+    let iso_child = iso.add_layer(Layer::image("Mul"), 1).unwrap();
+    iso.edit_layer(iso_child, |l| l.set_blend(MULTIPLY))
+        .unwrap();
+    iso.set_cel(0, iso_child, Cel::image(pixel([128, 255, 255, 255])))
+        .unwrap();
+    assert_eq!(rendered(&iso), [100, 50, 25, 255]);
+
+    // 2b. Two opaque children inside an isolated opacity-128 group: top child completely covers
+    // bottom child inside the group buffer before group opacity applies over bg (zero red bleed).
+    let mut occlude = Sprite::from_image(pixel([0, 0, 200, 255])).unwrap();
+    let og = occlude.add_layer(Layer::group("IsoOcclude"), 0).unwrap();
+    occlude.edit_layer(og, |l| l.set_opacity(128)).unwrap();
+    let oa = occlude.add_layer(Layer::image("Red"), 1).unwrap();
+    occlude
+        .set_cel(0, oa, Cel::image(pixel([200, 0, 0, 255])))
+        .unwrap();
+    let ob = occlude.add_layer(Layer::image("Green"), 1).unwrap();
+    occlude
+        .set_cel(0, ob, Cel::image(pixel([0, 200, 0, 255])))
+        .unwrap();
+    assert_eq!(rendered(&occlude), [0, 100, 100, 255]);
+
+    // 3. Isolated group with two children + non-Normal group blend: inner Multiply mixes child_b
+    // onto child_a inside the group buffer ([100, 100, 50, 255]), then group Screen blends onto
+    // root bg ([128, 0, 0, 255]): screen(128, 100) = 128+100-50 = 178.
+    let mut two = Sprite::from_image(pixel([128, 0, 0, 255])).unwrap();
+    let g = two.add_layer(Layer::group("IsoScreen"), 0).unwrap();
+    two.edit_layer(g, |l| l.set_blend(SCREEN)).unwrap();
+    let ca = two.add_layer(Layer::image("Base"), 1).unwrap();
+    two.set_cel(0, ca, Cel::image(pixel([200, 100, 50, 255])))
+        .unwrap();
+    // Nested pass-through group inside isolated group still shares IsoScreen's buffer.
+    two.add_layer(Layer::group("InnerPass"), 1).unwrap();
+    let cb = two.add_layer(Layer::image("Mul"), 2).unwrap();
+    two.edit_layer(cb, |l| l.set_blend(MULTIPLY)).unwrap();
+    two.set_cel(0, cb, Cel::image(pixel([128, 255, 255, 255])))
+        .unwrap();
+    assert_eq!(rendered(&two), [178, 100, 50, 255]);
+
+    // Selecting only child cb renders cb in isolation without ca or group Screen
+    // (Multiply over transparent [0, 0, 0, 0] gives [0, 0, 0, 255]).
+    assert_eq!(
+        two.render(0, Some(cb), false).unwrap().pixel(0, 0).unwrap(),
+        &[0, 0, 0, 255]
+    );
+    // Selecting the group renders the group subtree into an empty canvas ([100, 100, 50, 255]).
+    assert_eq!(
+        two.render(0, Some(g), false).unwrap().pixel(0, 0).unwrap(),
+        &[100, 100, 50, 255]
+    );
+}

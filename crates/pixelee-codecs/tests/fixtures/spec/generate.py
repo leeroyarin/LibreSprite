@@ -465,7 +465,7 @@ def build_valid_fixtures() -> list[tuple[dict[str, object], bytes]]:
         layer_types=[0, 1],
         cel_types=[2],
         chunks=["0x2004", "0x2005"],
-        round_trip_mode="preserve_header_flag_only",
+        round_trip_mode="editable",
         data=encode_ase(
             width=2,
             height=2,

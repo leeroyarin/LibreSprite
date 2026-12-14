@@ -178,10 +178,9 @@ impl Session {
                     opacity,
                     user_data,
                 } => {
-                    if sprite
-                        .layer(at.layer)
-                        .is_none_or(|layer| layer.is_group() || !layer.editable())
-                    {
+                    if sprite.layer(at.layer).is_none_or(|layer| {
+                        layer.is_group() || !sprite.layer_effectively_editable(at.layer)
+                    }) {
                         return Err(Error::Invalid("choose an editable image layer"));
                     }
                     let cel = sprite

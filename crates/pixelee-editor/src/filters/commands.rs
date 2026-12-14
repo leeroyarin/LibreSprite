@@ -216,7 +216,11 @@ fn target_cels(
     } else {
         sprite
             .layer(layer)
-            .filter(|info| !info.is_group() && info.visible() && info.editable())
+            .filter(|info| {
+                !info.is_group()
+                    && sprite.layer_effectively_visible(layer)
+                    && sprite.layer_effectively_editable(layer)
+            })
             .map(|info| vec![info.id()])
             .unwrap_or_default()
     };

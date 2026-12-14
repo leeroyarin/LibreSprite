@@ -171,6 +171,7 @@ pub struct Sprite {
     pixel_ratio: PixelRatio,
     grid: SpriteGrid,
     pub layer_opacity_valid: bool,
+    pub group_opacity_valid: bool,
     pub user_data: UserData,
     layers: Vec<Layer>,
     next_layer: u32,
@@ -204,6 +205,7 @@ impl Sprite {
             pixel_ratio: PixelRatio::SQUARE,
             grid: SpriteGrid::default(),
             layer_opacity_valid: true,
+            group_opacity_valid: true,
             user_data: UserData::default(),
             layers: Vec::new(),
             next_layer: 1,
@@ -772,10 +774,62 @@ impl Sprite {
     }
 
     pub fn effective_layer_opacity(&self, layer: &Layer) -> u8 {
-        if self.layer_opacity_valid && !layer.background() {
+        if layer.is_group() {
+            if self.group_opacity_valid {
+                layer.opacity()
+            } else {
+                255
+            }
+        } else if self.layer_opacity_valid && !layer.background() {
             layer.opacity()
         } else {
             255
+        }
+    }
+
+    pub fn effective_layer_blend(&self, layer: &Layer) -> BlendMode {
+        if layer.is_group() {
+            if self.group_opacity_valid {
+                layer.blend()
+            } else {
+                BlendMode::Normal
+            }
+        } else if layer.background() {
+            BlendMode::Normal
+        } else {
+            layer.blend()
+        }
+    }
+
+    /// Whether `id` and every ancestor group have [`LayerFlag::Visible`].
+    pub fn layer_effectively_visible(&self, id: LayerId) -> bool {
+        let Ok(mut at) = self.layer_position(id) else {
+            return false;
+        };
+        loop {
+            if !self.layers[at].visible() {
+                return false;
+            }
+            let Some(parent) = self.layer_parent(at) else {
+                return true;
+            };
+            at = parent;
+        }
+    }
+
+    /// Whether `id` and every ancestor group have [`LayerFlag::Editable`].
+    pub fn layer_effectively_editable(&self, id: LayerId) -> bool {
+        let Ok(mut at) = self.layer_position(id) else {
+            return false;
+        };
+        loop {
+            if !self.layers[at].editable() {
+                return false;
+            }
+            let Some(parent) = self.layer_parent(at) else {
+                return true;
+            };
+            at = parent;
         }
     }
 
@@ -1071,7 +1125,10 @@ impl Sprite {
 
     fn paint_layer(&self, layer: LayerId) -> Result<()> {
         let layer_info = self.layer(layer).ok_or(Error::Invalid("missing layer"))?;
-        if layer_info.is_group() || layer_info.is_tilemap() || !layer_info.editable() {
+        if layer_info.is_group()
+            || layer_info.is_tilemap()
+            || !self.layer_effectively_editable(layer)
+        {
             return Err(Error::Invalid("choose an editable image layer"));
         }
         Ok(())
@@ -1079,7 +1136,7 @@ impl Sprite {
 
     fn paint_tilemap_layer(&self, layer: LayerId) -> Result<usize> {
         let layer_info = self.layer(layer).ok_or(Error::Invalid("missing layer"))?;
-        if !layer_info.is_tilemap() || !layer_info.editable() {
+        if !layer_info.is_tilemap() || !self.layer_effectively_editable(layer) {
             return Err(Error::Invalid("choose an editable tilemap layer"));
         }
         self.layer_tileset_index(layer_info)

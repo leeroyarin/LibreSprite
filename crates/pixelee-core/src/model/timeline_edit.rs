@@ -475,7 +475,7 @@ impl Sprite {
         }
         if self
             .layer(layer)
-            .is_none_or(|info| info.is_group() || !info.editable())
+            .is_none_or(|info| info.is_group() || !self.layer_effectively_editable(layer))
         {
             return Err(Error::Invalid("choose an editable image layer"));
         }
