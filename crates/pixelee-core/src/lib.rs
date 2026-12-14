@@ -13,6 +13,7 @@ mod image;
 pub mod ink;
 pub mod mask;
 mod model;
+pub mod playback;
 pub mod quantize;
 mod range;
 mod render;
@@ -34,6 +35,7 @@ pub use model::{
     BlendMode, Cel, CelData, CelExtra, Frame, Layer, LayerFlag, LayerFlags, LayerId, PaletteEntry,
     Tag, TagDirection, UnknownChunk,
 };
+pub use playback::{PlaybackIter, PlaybackMode, TagPlayer, tag_frames};
 pub use range::{
     CelRange, CelRef, CelTarget, GroupExpansion, LayerState, LinkedCels, PickMode, RangeKind,
     RangePick,

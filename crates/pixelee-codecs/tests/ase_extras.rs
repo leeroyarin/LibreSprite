@@ -1054,3 +1054,32 @@ fn grid_round_trips_and_defaults() {
         ));
     }
 }
+
+#[test]
+fn tag_directions_and_repeat_round_trip() {
+    let mut sprite = Sprite::blank(2, 2, Depth::Rgba).unwrap();
+    for _ in 0..3 {
+        sprite.append_frame(80).unwrap();
+    }
+    let expected = [
+        ("fwd", 0, 2, TagDirection::Forward, 0),
+        ("rev", 1, 3, TagDirection::Reverse, 1),
+        ("pp", 0, 3, TagDirection::PingPong, 4),
+        ("ppr", 2, 2, TagDirection::PingPongReverse, u16::MAX),
+    ];
+    for &(name, from, to, dir, repeat) in &expected {
+        sprite
+            .add_tag(Tag::new(name, from, to, dir, repeat, [12, 34, 56]).unwrap())
+            .unwrap();
+    }
+    let bytes = Project::new(sprite).to_bytes("ase").unwrap().primary;
+    let reopened = Project::from_bytes("ase", bytes).unwrap().sprite;
+    assert_eq!(reopened.tags().len(), expected.len());
+    for (tag, &(name, from, to, dir, repeat)) in reopened.tags().iter().zip(&expected) {
+        assert_eq!(tag.name(), name);
+        assert_eq!(tag.from(), from);
+        assert_eq!(tag.to(), to);
+        assert_eq!(tag.direction(), dir);
+        assert_eq!(tag.repeat(), repeat);
+    }
+}

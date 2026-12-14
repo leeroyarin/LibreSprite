@@ -8,7 +8,8 @@ use egui::{
 };
 use pixelee_codecs::Result;
 use pixelee_core::{
-    CelData, CelRange, CelRef, PickMode, RangeKind, RangePick, Sprite, Tag, TagDirection, UserData,
+    CelData, CelRange, CelRef, PickMode, RangeKind, RangePick, Sprite, Tag, TagDirection,
+    TagPlayer, UserData,
 };
 use pixelee_editor::{
     Document,
@@ -461,10 +462,7 @@ fn direction_label(direction: TagDirection) -> &'static str {
 }
 
 pub(crate) struct Playback {
-    from: u16,
-    to: u16,
-    direction: TagDirection,
-    descending: bool,
+    player: TagPlayer,
     due: Instant,
 }
 
@@ -478,65 +476,34 @@ impl Playback {
             .filter(|tag| tag.from() <= frame && frame <= tag.to())
             .min_by_key(|tag| tag.to() - tag.from())
             .or_else(|| sprite.tags().iter().find(|tag| tag.name() == "Loop"));
-        let (from, to, direction) = tag
-            .map_or((0, last_frame(sprite), TagDirection::Forward), |tag| {
-                (tag.from(), tag.to(), tag.direction())
-            });
+        let player = match tag {
+            Some(tag) => TagPlayer::from_tag(tag, frame),
+            None => TagPlayer::new(0, last_frame(sprite), TagDirection::Forward, 0, frame),
+        };
         Self {
-            from,
-            to,
-            direction,
-            descending: matches!(
-                direction,
-                TagDirection::Reverse | TagDirection::PingPongReverse
-            ),
+            player,
             due: now + frame_delay(doc),
         }
     }
 
+    #[cfg(test)]
     fn next(&mut self, frame: u16, last: u16) -> u16 {
-        let (from, to) = (self.from.min(last), self.to.min(last));
-        if from == to {
-            return from;
-        }
-        if frame < from || frame > to {
-            return if self.descending { to } else { from };
-        }
-        match self.direction {
-            TagDirection::Forward => {
-                if frame == to {
-                    from
-                } else {
-                    frame + 1
-                }
-            }
-            TagDirection::Reverse => {
-                if frame == from {
-                    to
-                } else {
-                    frame - 1
-                }
-            }
-            TagDirection::PingPong | TagDirection::PingPongReverse => {
-                if frame == from {
-                    self.descending = false;
-                }
-                if frame == to {
-                    self.descending = true;
-                }
-                if self.descending {
-                    frame - 1
-                } else {
-                    frame + 1
-                }
-            }
-        }
+        self.player.next_frame(frame, last).unwrap_or(frame)
     }
 
     pub(crate) fn tick(&mut self, doc: &mut Document, ctx: &Context, now: Instant) {
+        if self.player.is_finished() {
+            return;
+        }
         if now >= self.due {
-            doc.set_frame(self.next(doc.frame(), last_frame(doc.sprite())));
-            self.due = now + frame_delay(doc);
+            let current = doc.frame();
+            let last = last_frame(doc.sprite());
+            if let Some(next) = self.player.next_frame(current, last) {
+                doc.set_frame(next);
+                self.due = now + frame_delay(doc);
+            } else {
+                return;
+            }
         }
         ctx.request_repaint_after(self.due.saturating_duration_since(now));
     }
@@ -697,6 +664,29 @@ mod tests {
         );
         assert_eq!(doc.frame(), 1);
         assert_eq!(playback.due, now + Duration::from_millis(240));
+    }
+
+    #[test]
+    fn playback_stops_after_finite_tag_repeat() {
+        let mut sprite = Sprite::blank(4, 4, Depth::Rgba).unwrap();
+        for _ in 0..3 {
+            sprite.append_frame(100).unwrap();
+        }
+        sprite
+            .add_tag(Tag::new("Bounce", 1, 3, TagDirection::PingPong, 2, [40; 3]).unwrap())
+            .unwrap();
+        let mut doc = Document::new(Project::new(sprite));
+        doc.set_frame(1);
+        let now = Instant::now();
+        let mut playback = Playback::start(&doc, now);
+        let ctx = Context::default();
+        let mut seen = vec![doc.frame()];
+        for step in 1..=6 {
+            playback.tick(&mut doc, &ctx, now + Duration::from_millis(step * 100));
+            seen.push(doc.frame());
+        }
+        assert_eq!(seen, vec![1, 2, 3, 2, 1, 1, 1]);
+        assert!(playback.player.is_finished());
     }
 
     #[test]

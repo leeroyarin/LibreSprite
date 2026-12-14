@@ -43,11 +43,11 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Directions | Forward, reverse, ping-pong and ping-pong reverse (values 0 to 3) round-trip and produce their documented frame orders. | `tag_directions_produce_frame_order` | P04 | Ignored (awaiting P04) |
-| Repeat | Repeat 0 loops in the editor and plays once in export; repeat 1 plays once; repeat N plays N times. | `tag_repeat_counts` | P04 | Ignored (awaiting P04) |
-| Ping-pong repeat | How a repeat counts with ping-pong, and whether end frames show twice. | `tag_ping_pong_repeat_counting` | P04 | Observe first (1) |
-| Nested tags | Overlapping and nested tags give the documented order; play subtags follows the inner tag. | `tag_nested_and_subtag_playback` | P04 | Observe first (1) |
-| Single frame | A one-frame tag with every direction yields that frame. | `tag_single_frame_every_direction` | P04 | Ignored (awaiting P04) |
+| Directions | Forward, reverse, ping-pong and ping-pong reverse (values 0 to 3) round-trip and produce their documented frame orders. | `tag_directions_produce_frame_order` | P04 | Covered (`crates/pixelee-core/tests/playback.rs`, `crates/pixelee-codecs/tests/ase_extras.rs::tag_directions_and_repeat_round_trip`) |
+| Repeat | Repeat 0 loops in the editor and plays once in export; repeat 1 plays once; repeat N plays N times. | `tag_repeat_counts` | P04 | Covered (`crates/pixelee-core/tests/playback.rs`, `crates/pixelee-ui/src/timeline.rs::tests::playback_stops_after_finite_tag_repeat`) |
+| Ping-pong repeat | How a repeat counts with ping-pong, and whether end frames show twice. | `tag_ping_pong_repeat_counting` | P04 | Covered (`crates/pixelee-core/tests/playback.rs`; observed item 1: each one-way leg counts as 1 repeat, repeat 0 exports 2 legs, turnaround endpoints never duplicate) |
+| Nested tags | Overlapping and nested tags give the documented order; play subtags follows the inner tag. | `tag_nested_and_subtag_playback` | P04 | Covered (`crates/pixelee-core/tests/playback.rs`; observed item 1: subtags follow inner direction/repeat, reverse parent leg reverses inner subtag, `--play-subtags` off exports ascending range once) |
+| Single frame | A one-frame tag with every direction yields that frame. | `tag_single_frame_every_direction` | P04 | Covered (`crates/pixelee-core/tests/playback.rs`) |
 
 ### [P05](../tasks/P05.md) and [P06](../tasks/P06.md) · Pixel aspect ratio and grid
 
