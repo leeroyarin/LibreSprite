@@ -32,7 +32,7 @@ pub struct SheetSettings {
 }
 
 pub(crate) enum Output {
-    Frame(&'static str, u8),
+    Frame(&'static str, u8, bool),
     Import(SheetSettings),
     Sheet(SheetSettings),
     Filter(Filter, FilterTarget),
@@ -43,6 +43,7 @@ pub(crate) struct OutputDialog {
     pub(crate) kind: Option<crate::command::Command>,
     format: usize,
     quality: u8,
+    apply_pixel_ratio: bool,
     sheet: Option<SheetSettings>,
     filter: usize,
     brightness: i32,
@@ -65,6 +66,7 @@ impl OutputDialog {
         *self = Self {
             kind: Some(kind),
             quality: 90,
+            apply_pixel_ratio: true,
             radius: 1,
             curve_midpoint: 128,
             colors: [[0, 0, 0, 255], [255; 4]],
@@ -104,7 +106,12 @@ impl OutputDialog {
                     if self.format != 0 {
                         number(ui, "Quality", &mut self.quality, 1..=100);
                     }
-                    Some(Output::Frame(formats[self.format].1, self.quality))
+                    ui.checkbox(&mut self.apply_pixel_ratio, "Apply pixel ratio");
+                    Some(Output::Frame(
+                        formats[self.format].1,
+                        self.quality,
+                        self.apply_pixel_ratio,
+                    ))
                 }
                 Command::ImportSheet | Command::ExportSheet => {
                     let importing = kind == Command::ImportSheet;
@@ -369,4 +376,22 @@ fn preview_matches_applied_current_cel_without_mutating_the_document() {
     let after = egui::ColorImage::from_rgba_unmultiplied([2, 2], &applied.to_bytes());
     assert_eq!(preview.pixels(), after.pixels());
     assert!(doc.undo().is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn export_dialog_exposes_apply_pixel_ratio_toggle() {
+    use pixelee_core::{Depth, PixelRatio};
+    let mut sprite = Sprite::blank(4, 3, Depth::Rgba).unwrap();
+    sprite.set_pixel_ratio(PixelRatio::new(2, 1).unwrap());
+    let doc = Document::new(pixelee_codecs::Project::new(sprite));
+    let mut dialog = OutputDialog::default();
+    dialog.open(crate::command::Command::ExportOptions, doc.sprite());
+    assert!(dialog.apply_pixel_ratio);
+    dialog.apply_pixel_ratio = false;
+    assert!(!dialog.apply_pixel_ratio);
+    assert_eq!(
+        crate::dialogs::PIXEL_RATIO_PRESETS.map(|(r, _)| r),
+        [[1, 1], [2, 1], [1, 2]]
+    );
 }

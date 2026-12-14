@@ -91,11 +91,23 @@ pub fn step_zoom_out(current: f32) -> f32 {
 }
 
 pub fn fit_zoom(sprite_w: u16, sprite_h: u16, viewport_w: f32, viewport_h: f32) -> f32 {
+    fit_zoom_with_ratio(sprite_w, sprite_h, [1, 1], viewport_w, viewport_h)
+}
+
+pub fn fit_zoom_with_ratio(
+    sprite_w: u16,
+    sprite_h: u16,
+    pixel_ratio: [u8; 2],
+    viewport_w: f32,
+    viewport_h: f32,
+) -> f32 {
     if sprite_w == 0 || sprite_h == 0 || viewport_w <= 0.0 || viewport_h <= 0.0 {
         return 1.0;
     }
-    let sx = viewport_w / f32::from(sprite_w);
-    let sy = viewport_h / f32::from(sprite_h);
+    let rw = f32::from(pixel_ratio[0].max(1));
+    let rh = f32::from(pixel_ratio[1].max(1));
+    let sx = viewport_w / (f32::from(sprite_w) * rw);
+    let sy = viewport_h / (f32::from(sprite_h) * rh);
     clamp_zoom(sx.min(sy))
 }
 
@@ -251,8 +263,64 @@ impl ViewState {
         viewport_w: f32,
         viewport_h: f32,
     ) {
-        self.zoom = fit_zoom(sprite_w, sprite_h, viewport_w, viewport_h);
+        self.fit_to_viewport_with_ratio(sprite_w, sprite_h, [1, 1], viewport_w, viewport_h);
+    }
+
+    pub fn fit_to_viewport_with_ratio(
+        &mut self,
+        sprite_w: u16,
+        sprite_h: u16,
+        pixel_ratio: [u8; 2],
+        viewport_w: f32,
+        viewport_h: f32,
+    ) {
+        self.zoom = fit_zoom_with_ratio(sprite_w, sprite_h, pixel_ratio, viewport_w, viewport_h);
         self.scroll = [0.0, 0.0];
+    }
+
+    /// Screen pixels per sprite pixel on `[x, y]` for `pixel_ratio`.
+    pub fn pixel_scale(&self, pixel_ratio: [u8; 2]) -> [f32; 2] {
+        [
+            self.zoom * f32::from(pixel_ratio[0].max(1)),
+            self.zoom * f32::from(pixel_ratio[1].max(1)),
+        ]
+    }
+
+    /// Rendered canvas dimensions in screen pixels for `pixel_ratio`.
+    pub fn sprite_display_size(
+        &self,
+        sprite_w: u16,
+        sprite_h: u16,
+        pixel_ratio: [u8; 2],
+    ) -> [f32; 2] {
+        let [sx, sy] = self.pixel_scale(pixel_ratio);
+        [f32::from(sprite_w) * sx, f32::from(sprite_h) * sy]
+    }
+
+    /// Maps a screen coordinate (relative to `rect_min`) to integer sprite pixel coordinates,
+    /// snapping to the sprite-pixel grid when `self.snap_to_grid` is active.
+    pub fn screen_to_sprite_with_ratio(
+        &self,
+        sprite_w: u16,
+        sprite_h: u16,
+        pixel_ratio: [u8; 2],
+        rect_min: [f32; 2],
+        screen: [f32; 2],
+    ) -> (i32, i32) {
+        let [sx, sy] = self.pixel_scale(pixel_ratio);
+        let raw_x = ((screen[0] - rect_min[0]) / sx).floor() as i32;
+        let raw_y = ((screen[1] - rect_min[1]) / sy).floor() as i32;
+        let clamped_x = raw_x.clamp(0, i32::from(sprite_w.max(1) - 1));
+        let clamped_y = raw_y.clamp(0, i32::from(sprite_h.max(1) - 1));
+        if self.snap_to_grid {
+            let (gx, gy) = self.grid.snap_point(clamped_x, clamped_y);
+            (
+                gx.clamp(0, i32::from(sprite_w.max(1) - 1)),
+                gy.clamp(0, i32::from(sprite_h.max(1) - 1)),
+            )
+        } else {
+            (clamped_x, clamped_y)
+        }
     }
 
     pub fn set_grid(&mut self, x: i32, y: i32, width: u16, height: u16) {
@@ -276,24 +344,36 @@ impl ViewState {
         viewport_w: f32,
         viewport_h: f32,
     ) -> Option<(i32, i32, u16, u16)> {
+        self.visible_sprite_rect_with_ratio(sprite_w, sprite_h, [1, 1], viewport_w, viewport_h)
+    }
+
+    pub fn visible_sprite_rect_with_ratio(
+        &self,
+        sprite_w: u16,
+        sprite_h: u16,
+        pixel_ratio: [u8; 2],
+        viewport_w: f32,
+        viewport_h: f32,
+    ) -> Option<(i32, i32, u16, u16)> {
         if sprite_w == 0 || sprite_h == 0 || viewport_w <= 0.0 || viewport_h <= 0.0 {
             return None;
         }
+        let [sx, sy] = self.pixel_scale(pixel_ratio);
         let half_vp = [viewport_w * 0.5, viewport_h * 0.5];
         let half_sprite = [
-            f32::from(sprite_w) * self.zoom * 0.5,
-            f32::from(sprite_h) * self.zoom * 0.5,
+            f32::from(sprite_w) * sx * 0.5,
+            f32::from(sprite_h) * sy * 0.5,
         ];
-        let min_x = ((-half_vp[0] - self.scroll[0] + half_sprite[0]) / self.zoom)
+        let min_x = ((-half_vp[0] - self.scroll[0] + half_sprite[0]) / sx)
             .floor()
             .clamp(0.0, f32::from(sprite_w)) as i32;
-        let min_y = ((-half_vp[1] - self.scroll[1] + half_sprite[1]) / self.zoom)
+        let min_y = ((-half_vp[1] - self.scroll[1] + half_sprite[1]) / sy)
             .floor()
             .clamp(0.0, f32::from(sprite_h)) as i32;
-        let max_x = ((half_vp[0] - self.scroll[0] + half_sprite[0]) / self.zoom)
+        let max_x = ((half_vp[0] - self.scroll[0] + half_sprite[0]) / sx)
             .ceil()
             .clamp(0.0, f32::from(sprite_w)) as i32;
-        let max_y = ((half_vp[1] - self.scroll[1] + half_sprite[1]) / self.zoom)
+        let max_y = ((half_vp[1] - self.scroll[1] + half_sprite[1]) / sy)
             .ceil()
             .clamp(0.0, f32::from(sprite_h)) as i32;
         let w = u16::try_from((max_x - min_x).max(0)).ok()?;
@@ -573,5 +653,51 @@ mod tests {
         assert_eq!(fs.bg_index, Some(0));
         fs.prev_bg();
         assert_eq!(fs.bg_index, None);
+    }
+
+    #[test]
+    fn view_draws_non_square_pixels() {
+        let mut view = ViewState::with_zoom(4.0);
+        // 2:1 doubles screen width while keeping screen height unchanged.
+        assert_eq!(view.pixel_scale([2, 1]), [8.0, 4.0]);
+        assert_eq!(view.sprite_display_size(10, 6, [2, 1]), [80.0, 24.0]);
+        // 1:2 doubles screen height while keeping screen width unchanged.
+        assert_eq!(view.pixel_scale([1, 2]), [4.0, 8.0]);
+        assert_eq!(view.sprite_display_size(10, 6, [1, 2]), [40.0, 48.0]);
+        // Zero ratio bytes fall back to 1:1.
+        assert_eq!(view.pixel_scale([0, 0]), [4.0, 4.0]);
+
+        // fit_to_viewport_with_ratio accounts for non-square aspect ratio.
+        view.fit_to_viewport_with_ratio(10, 10, [2, 1], 160.0, 160.0);
+        assert_eq!(view.zoom, 8.0);
+        assert_eq!(view.sprite_display_size(10, 10, [2, 1]), [160.0, 80.0]);
+
+        // visible_sprite_rect_with_ratio maps screen viewport back through scaled axes.
+        let scrolled = ViewState::with_zoom(4.0);
+        let vis = scrolled
+            .visible_sprite_rect_with_ratio(20, 10, [2, 1], 80.0, 40.0)
+            .unwrap();
+        assert_eq!(vis, (5, 0, 10, 10));
+    }
+
+    #[test]
+    fn pixel_ratio_options_and_snapping() {
+        // Screen pointer mapping divides by pixel_scale([2, 1]) = [8.0, 4.0], so
+        // 16 screen pixels horizontally equals 2 sprite pixels.
+        let mut view = ViewState::with_zoom(4.0);
+        view.set_grid(0, 0, 4, 4);
+        view.snap_to_grid = false;
+        assert_eq!(
+            view.screen_to_sprite_with_ratio(16, 16, [2, 1], [100.0, 50.0], [117.0, 59.0]),
+            (2, 2)
+        );
+        // Snapping operates in sprite pixels (grid step 4 -> 0 vs 4), not screen pixels.
+        view.snap_to_grid = true;
+        // Screen offset +25px at scale_x=8 -> sprite x=3 (rem 3 > 4/2 => snaps to sprite x=4).
+        // Screen offset +7px at scale_y=4 -> sprite y=1 (rem 1 <= 4/2 => snaps to sprite y=0).
+        assert_eq!(
+            view.screen_to_sprite_with_ratio(16, 16, [2, 1], [100.0, 50.0], [125.0, 57.0]),
+            (4, 0)
+        );
     }
 }

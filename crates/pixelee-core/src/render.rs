@@ -5,8 +5,28 @@ mod overlay;
 pub use overlay::{PreviewPass, PreviewScope, RenderPreviews};
 
 use crate::{
-    BlendMode, Cel, Depth, Error, Image, Layer, LayerId, Rect, Result, Sprite, TileEntry, blend,
+    BlendMode, Cel, Depth, Error, Image, Layer, LayerId, PixelRatio, Rect, Result, Sprite,
+    TileEntry, blend,
 };
+
+/// Scales `image` by `ratio` using nearest-neighbor expansion so non-square
+/// pixels become square pixels at `(width * ratio.width(), height * ratio.height())`.
+pub fn apply_pixel_ratio(image: &Image, ratio: PixelRatio) -> Result<Image> {
+    if ratio == PixelRatio::SQUARE {
+        return Ok(image.clone());
+    }
+    let width = image
+        .width()
+        .checked_mul(u16::from(ratio.width()))
+        .filter(|&w| w <= crate::MAX_IMAGE_DIMENSION)
+        .ok_or(Error::ImageTooLarge)?;
+    let height = image
+        .height()
+        .checked_mul(u16::from(ratio.height()))
+        .filter(|&h| h <= crate::MAX_IMAGE_DIMENSION)
+        .ok_or(Error::ImageTooLarge)?;
+    image.resize(width, height)
+}
 
 enum RenderItem<'a> {
     Leaf {
@@ -49,6 +69,80 @@ impl Sprite {
             self.canvas_bounds(),
             include_reference,
         )
+    }
+
+    /// Renders `frame` for export, scaling by [`Self::pixel_ratio`] when
+    /// `apply_pixel_ratio` is `true` and keeping raw sprite pixels otherwise.
+    pub fn render_for_export(
+        &self,
+        frame: u16,
+        layer: Option<LayerId>,
+        show_all: bool,
+        apply_pixel_ratio: bool,
+    ) -> Result<Image> {
+        let image = self.render(frame, layer, show_all)?;
+        if apply_pixel_ratio {
+            self::apply_pixel_ratio(&image, self.pixel_ratio())
+        } else {
+            Ok(image)
+        }
+    }
+
+    /// Builds an export-ready sprite for `frame`, applying [`Self::pixel_ratio`]
+    /// via nearest-neighbor scaling when `apply_pixel_ratio` is `true`.
+    pub fn export_sprite_with_pixel_ratio(
+        &self,
+        frame: u16,
+        apply_pixel_ratio: bool,
+    ) -> Result<Sprite> {
+        if !apply_pixel_ratio || self.pixel_ratio() == crate::PixelRatio::SQUARE {
+            let mut single = self.render_sprite_frame(frame)?;
+            if !apply_pixel_ratio {
+                single.set_pixel_ratio(self.pixel_ratio());
+            }
+            return Ok(single);
+        }
+        let ratio = self.pixel_ratio();
+        let single = self.render_sprite_frame(frame)?;
+        let image = single
+            .image(0, single.layers()[0].id())
+            .expect("single layer");
+        let scaled = self::apply_pixel_ratio(image, ratio)?;
+        let mut out = Sprite::from_image(scaled)?;
+        out.transparent = self.transparent;
+        out.set_palette(0, self.palette(frame).to_vec());
+        out.set_color_profile(self.color_profile().cloned());
+        Ok(out)
+    }
+
+    fn render_sprite_frame(&self, frame: u16) -> Result<Sprite> {
+        let can_keep_indexed = self.depth == Depth::Indexed
+            && !self.frames.get(usize::from(frame)).is_some_and(|f| {
+                self.layers.iter().any(|layer| {
+                    if layer.is_group()
+                        || layer.is_reference()
+                        || !self.layer_effectively_visible(layer.id())
+                    {
+                        return false;
+                    }
+                    let Some(cel) = f.cels.get(&layer.id()) else {
+                        return false;
+                    };
+                    cel.opacity < 255
+                        || self.effective_layer_blend(layer) != BlendMode::Normal
+                        || layer.opacity() < 255
+                })
+            });
+        let image = if can_keep_indexed {
+            self.render_indexed(frame, None, false)?
+        } else {
+            self.render(frame, None, false)?
+        };
+        let mut out = Sprite::from_image(image)?;
+        out.transparent = self.transparent;
+        out.set_palette(0, self.palette(frame).to_vec());
+        out.set_color_profile(self.color_profile().cloned());
+        Ok(out)
     }
 
     fn canvas_bounds(&self) -> Rect {

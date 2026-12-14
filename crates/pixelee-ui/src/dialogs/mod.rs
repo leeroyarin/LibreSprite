@@ -144,6 +144,11 @@ mod tests {
 }
 
 use pixelee_core::{PixelRatio, Rgba, SpriteGrid, quantize::Dithering, resize::ResizeMethod};
+
+/// Standard Aseprite Sprite Properties pixel ratio presets (`width:height`);
+/// custom ratios up to `255:255` are also accepted.
+pub(crate) const PIXEL_RATIO_PRESETS: [([u8; 2], &str); 3] =
+    [([1, 1], "1:1"), ([2, 1], "2:1"), ([1, 2], "1:2")];
 use pixelee_editor::{Document, Edit, commands::sprite::SpriteCommand};
 
 pub(crate) enum SpriteDraft {
@@ -321,9 +326,9 @@ pub(crate) fn sprite_edit(
                 ui.heading("Sprite Properties");
                 ui.horizontal(|ui| {
                     ui.label("Pixel ratio:");
-                    ui.selectable_value(pixel_ratio, [1, 1], "1:1");
-                    ui.selectable_value(pixel_ratio, [2, 1], "2:1");
-                    ui.selectable_value(pixel_ratio, [1, 2], "1:2");
+                    for (ratio, label) in PIXEL_RATIO_PRESETS {
+                        ui.selectable_value(pixel_ratio, ratio, label);
+                    }
                 });
                 ui.horizontal(|ui| {
                     ui.label("Width:");

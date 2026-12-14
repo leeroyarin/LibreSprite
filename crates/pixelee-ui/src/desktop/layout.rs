@@ -218,14 +218,15 @@ fn cel_size(sprite: &Sprite, frame: u16, layer: pixelee_core::LayerId) -> Option
     ))
 }
 
-pub(super) fn layer_edge(document: &Document, canvas: Rect, zoom: f32) -> Option<Rect> {
+pub(super) fn layer_edge(document: &Document, canvas: Rect, scale: Vec2) -> Option<Rect> {
     let layer = document.layer()?;
     let sprite = document.sprite();
     let frame = document.frame();
     let cel = sprite.cel(frame, layer)?;
+    let cel_dim = cel_size(sprite, frame, layer)?;
     Some(Rect::from_min_size(
-        canvas.min + Vec2::new(f32::from(cel.x), f32::from(cel.y)) * zoom,
-        cel_size(sprite, frame, layer)? * zoom,
+        canvas.min + Vec2::new(f32::from(cel.x) * scale.x, f32::from(cel.y) * scale.y),
+        Vec2::new(cel_dim.x * scale.x, cel_dim.y * scale.y),
     ))
 }
 
@@ -233,7 +234,7 @@ pub(super) fn brush_preview(
     painter: &Painter,
     canvas: Rect,
     pixel: (i32, i32),
-    zoom: f32,
+    scale: Vec2,
     brush: Option<&Brush>,
     color: Color32,
 ) {
@@ -247,8 +248,12 @@ pub(super) fn brush_preview(
         Brush::bounds,
     );
     let rect = Rect::from_min_size(
-        canvas.min + Vec2::new((pixel.0 + bounds.x) as f32, (pixel.1 + bounds.y) as f32) * zoom,
-        Vec2::new(f32::from(bounds.w), f32::from(bounds.h)) * zoom,
+        canvas.min
+            + Vec2::new(
+                (pixel.0 + bounds.x) as f32 * scale.x,
+                (pixel.1 + bounds.y) as f32 * scale.y,
+            ),
+        Vec2::new(f32::from(bounds.w) * scale.x, f32::from(bounds.h) * scale.y),
     );
     let stroke = Stroke::new(1.0, color);
     if bounds.w > 1 && brush.is_some_and(|brush| brush.kind() == BrushType::Circle) {

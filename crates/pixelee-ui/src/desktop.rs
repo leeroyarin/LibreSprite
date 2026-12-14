@@ -1767,7 +1767,7 @@ impl Editor {
             dialog.save_file().map(|path| path.with_extension(ext))
         };
         let result: Result<Option<pixelee_editor::Edit>> = match action {
-            Output::Frame(ext, quality) => {
+            Output::Frame(ext, quality, apply_pixel_ratio) => {
                 use pixelee_codecs::{ExportOptions, JpegOptions, WebpOptions};
                 let Some(path) = output_path(ext) else { return };
                 if self.output_is_open(&path) {
@@ -1783,17 +1783,29 @@ impl Editor {
                     _ => ExportOptions::None,
                 };
                 let doc = &self.doc().editor;
-                match pixelee_codecs::save_frame_with_options(
-                    doc.sprite(),
-                    doc.frame(),
-                    &path,
-                    &options,
-                ) {
+                let save_result = if apply_pixel_ratio {
+                    doc.sprite()
+                        .export_sprite_with_pixel_ratio(doc.frame(), true)
+                        .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
+                        .and_then(|scaled| {
+                            pixelee_codecs::save_frame_with_options(&scaled, 0, &path, &options)
+                                .map_err(Into::into)
+                        })
+                } else {
+                    pixelee_codecs::save_frame_with_options(
+                        doc.sprite(),
+                        doc.frame(),
+                        &path,
+                        &options,
+                    )
+                    .map_err(Into::into)
+                };
+                match save_result {
                     Ok(()) => {
                         self.status = format!("Exported {}", path.display());
                         Ok(None)
                     }
-                    Err(error) => Err(error.into()),
+                    Err(error) => Err(error),
                 }
             }
             Output::Import(settings) => {
@@ -2242,11 +2254,12 @@ impl Editor {
             Command::Zoom100 => self.view_mut().view.set_zoom(1.0),
             Command::ZoomFit => {
                 let sprite = self.doc().editor.sprite();
-                let (w, h) = (sprite.width, sprite.height);
+                let (w, h, ratio) = (sprite.width, sprite.height, sprite.pixel_ratio().as_array());
                 let vp = self.last_viewport_size;
-                self.view_mut().view.fit_to_viewport(
+                self.view_mut().view.fit_to_viewport_with_ratio(
                     w,
                     h,
+                    ratio,
                     (vp.x - 32.0).max(1.0),
                     (vp.y - 62.0).max(1.0),
                 );
@@ -3197,9 +3210,9 @@ impl Editor {
             self.canvas_controls(ui);
         }
 
-        let (sprite_w, sprite_h) = {
+        let (sprite_w, sprite_h, pixel_ratio) = {
             let sprite = self.doc().editor.sprite();
-            (sprite.width, sprite.height)
+            (sprite.width, sprite.height, sprite.pixel_ratio().as_array())
         };
         let available_size = ui.available_size().max(Vec2::splat(32.0));
         let (viewport_rect, viewport_resp) =
@@ -3254,9 +3267,12 @@ impl Editor {
         }
 
         let view_state = self.view().view.clone();
-        let visible_rect_in_sprite = view_state.visible_sprite_rect(
+        let scale_arr = view_state.pixel_scale(pixel_ratio);
+        let scale = Vec2::new(scale_arr[0], scale_arr[1]);
+        let visible_rect_in_sprite = view_state.visible_sprite_rect_with_ratio(
             sprite_w,
             sprite_h,
+            pixel_ratio,
             viewport_rect.width(),
             viewport_rect.height(),
         );
@@ -3282,7 +3298,7 @@ impl Editor {
             && !self.colors.editor_open()
             && self.update_handle_drag(ui.ctx(), &viewport_resp, viewport_rect, &handle_viewport);
 
-        let size = Vec2::new(f32::from(sprite_w), f32::from(sprite_h)) * view_state.zoom;
+        let size = Vec2::new(f32::from(sprite_w) * scale.x, f32::from(sprite_h) * scale.y);
         let center = viewport_rect.center() + Vec2::from(view_state.scroll);
         let rect = Rect::from_center_size(center, size);
         let canvas = &self.view().canvas_cache;
@@ -3333,24 +3349,24 @@ impl Editor {
         let visible_rect = rect.intersect(viewport_rect);
         let extras = self.layout.enabled(Command::ShowExtras) == Some(true);
         if extras && visible_rect.is_positive() {
-            let vis_min_x = ((visible_rect.min.x - rect.min.x) / view_state.zoom)
+            let vis_min_x = ((visible_rect.min.x - rect.min.x) / scale.x)
                 .floor()
                 .clamp(0.0, f32::from(sprite_w)) as i32;
-            let vis_max_x = ((visible_rect.max.x - rect.min.x) / view_state.zoom)
+            let vis_max_x = ((visible_rect.max.x - rect.min.x) / scale.x)
                 .ceil()
                 .clamp(0.0, f32::from(sprite_w)) as i32;
-            let vis_min_y = ((visible_rect.min.y - rect.min.y) / view_state.zoom)
+            let vis_min_y = ((visible_rect.min.y - rect.min.y) / scale.y)
                 .floor()
                 .clamp(0.0, f32::from(sprite_h)) as i32;
-            let vis_max_y = ((visible_rect.max.y - rect.min.y) / view_state.zoom)
+            let vis_max_y = ((visible_rect.max.y - rect.min.y) / scale.y)
                 .ceil()
                 .clamp(0.0, f32::from(sprite_h)) as i32;
 
-            if view_state.show_pixel_grid && view_state.zoom >= PIXEL_GRID_MIN_ZOOM {
+            if view_state.show_pixel_grid && scale.x.min(scale.y) >= PIXEL_GRID_MIN_ZOOM {
                 let px_stroke =
                     Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 26));
                 for gx in grid_line_coords(0, 1, vis_min_x + 1, vis_max_x - 1) {
-                    let sx = rect.min.x + gx as f32 * view_state.zoom;
+                    let sx = rect.min.x + gx as f32 * scale.x;
                     painter.line_segment(
                         [
                             Pos2::new(sx, visible_rect.min.y),
@@ -3360,7 +3376,7 @@ impl Editor {
                     );
                 }
                 for gy in grid_line_coords(0, 1, vis_min_y + 1, vis_max_y - 1) {
-                    let sy = rect.min.y + gy as f32 * view_state.zoom;
+                    let sy = rect.min.y + gy as f32 * scale.y;
                     painter.line_segment(
                         [
                             Pos2::new(visible_rect.min.x, sy),
@@ -3374,14 +3390,14 @@ impl Editor {
             if view_state.show_grid {
                 let grid_stroke =
                     Stroke::new(1.0, Color32::from_rgba_unmultiplied(110, 190, 255, 110));
-                if f32::from(view_state.grid.width) * view_state.zoom >= 2.0 {
+                if f32::from(view_state.grid.width) * scale.x >= 2.0 {
                     for gx in grid_line_coords(
                         view_state.grid.x,
                         view_state.grid.width,
                         vis_min_x,
                         vis_max_x,
                     ) {
-                        let sx = rect.min.x + gx as f32 * view_state.zoom;
+                        let sx = rect.min.x + gx as f32 * scale.x;
                         painter.line_segment(
                             [
                                 Pos2::new(sx, visible_rect.min.y),
@@ -3391,14 +3407,14 @@ impl Editor {
                         );
                     }
                 }
-                if f32::from(view_state.grid.height) * view_state.zoom >= 2.0 {
+                if f32::from(view_state.grid.height) * scale.y >= 2.0 {
                     for gy in grid_line_coords(
                         view_state.grid.y,
                         view_state.grid.height,
                         vis_min_y,
                         vis_max_y,
                     ) {
-                        let sy = rect.min.y + gy as f32 * view_state.zoom;
+                        let sy = rect.min.y + gy as f32 * scale.y;
                         painter.line_segment(
                             [
                                 Pos2::new(visible_rect.min.x, sy),
@@ -3423,7 +3439,10 @@ impl Editor {
                 })
         };
         let pointer_info = pointer.map(|position| {
-            let offset = (position - rect.min) / view_state.zoom;
+            let offset = Vec2::new(
+                (position.x - rect.min.x) / scale.x,
+                (position.y - rect.min.y) / scale.y,
+            );
             let raw_x = offset.x.floor() as i32;
             let raw_y = offset.y.floor() as i32;
             let tile_x = if view_state.tiled.has_x() {
@@ -3497,8 +3516,8 @@ impl Editor {
             && let Some(bounds) = self.doc().editor.selection()
         {
             let selection = Rect::from_min_size(
-                rect.min + Vec2::new(bounds.x as f32, bounds.y as f32) * view_state.zoom,
-                Vec2::new(f32::from(bounds.w), f32::from(bounds.h)) * view_state.zoom,
+                rect.min + Vec2::new(bounds.x as f32 * scale.x, bounds.y as f32 * scale.y),
+                Vec2::new(f32::from(bounds.w) * scale.x, f32::from(bounds.h) * scale.y),
             );
             painter.rect_stroke(selection, 0.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
         }
@@ -3506,24 +3525,17 @@ impl Editor {
         if standby
             && extras
             && self.doc().overlays.enabled(Command::ShowLayerEdges) == Some(true)
-            && let Some(edge) = layout::layer_edge(&self.doc().editor, rect, view_state.zoom)
+            && let Some(edge) = layout::layer_edge(&self.doc().editor, rect, scale)
         {
             painter.rect_stroke(edge, 0.0, Stroke::new(1.0, MUTED), StrokeKind::Inside);
         }
         if standby
             && self.doc().overlays.enabled(Command::ShowBrushPreview) == Some(true)
             && let Some((_, highlight)) = pointer_info
-            && view_state.zoom >= PIXEL_GRID_MIN_ZOOM
+            && scale.x.min(scale.y) >= PIXEL_GRID_MIN_ZOOM
         {
             let brush = self.tools[self.tool].settings().brush;
-            layout::brush_preview(
-                &painter,
-                rect,
-                highlight,
-                view_state.zoom,
-                brush.as_deref(),
-                ACCENT,
-            );
+            layout::brush_preview(&painter, rect, highlight, scale, brush.as_deref(), ACCENT);
         }
 
         self.draw_handles(&painter, viewport_rect, &handle_viewport);
@@ -3674,9 +3686,9 @@ impl Editor {
         }
         self.refresh_canvas(ctx);
         let mut open = self.preview.open;
-        let (sprite_w, sprite_h) = {
+        let (sprite_w, sprite_h, pixel_ratio) = {
             let sprite = self.doc().editor.sprite();
-            (sprite.width, sprite.height)
+            (sprite.width, sprite.height, sprite.pixel_ratio().as_array())
         };
         let texture = self.view().canvas_cache.texture();
         let tiled = self.view().view.tiled;
@@ -3716,7 +3728,10 @@ impl Editor {
                 }
                 let painter = ui.painter_at(rect);
                 painter.rect_filled(rect, 2.0, CANVAS);
-                let size = Vec2::new(f32::from(sprite_w), f32::from(sprite_h)) * preview.zoom;
+                let size = Vec2::new(
+                    f32::from(sprite_w) * f32::from(pixel_ratio[0].max(1)),
+                    f32::from(sprite_h) * f32::from(pixel_ratio[1].max(1)),
+                ) * preview.zoom;
                 let center = if preview.centered {
                     rect.center()
                 } else {
@@ -3794,7 +3809,7 @@ impl Editor {
             editor.set_frame(prev as u16);
         }
 
-        let (sprite_w, sprite_h, bg_color) = {
+        let (sprite_w, sprite_h, pixel_ratio, bg_color) = {
             let doc = self.doc();
             let sprite = doc.editor.sprite();
             let bg = self
@@ -3802,7 +3817,12 @@ impl Editor {
                 .bg_index
                 .and_then(|idx| sprite.palette(doc.editor.frame()).get(idx))
                 .map(|entry| to_color(entry.color));
-            (sprite.width, sprite.height, bg)
+            (
+                sprite.width,
+                sprite.height,
+                sprite.pixel_ratio().as_array(),
+                bg,
+            )
         };
         let texture = self.view().canvas_cache.texture();
         let tiled = self.view().view.tiled;
@@ -3829,8 +3849,10 @@ impl Editor {
                         (self.fullscreen_preview.zoom * 4.0).clamp(12.0, 28.0),
                     );
                 }
-                let size = Vec2::new(f32::from(sprite_w), f32::from(sprite_h))
-                    * self.fullscreen_preview.zoom;
+                let size = Vec2::new(
+                    f32::from(sprite_w) * f32::from(pixel_ratio[0].max(1)),
+                    f32::from(sprite_h) * f32::from(pixel_ratio[1].max(1)),
+                ) * self.fullscreen_preview.zoom;
                 let center = rect.center() + Vec2::from(self.fullscreen_preview.scroll);
                 let sprite_rect = Rect::from_center_size(center, size);
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
