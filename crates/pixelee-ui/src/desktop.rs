@@ -3,12 +3,13 @@
 mod canvas;
 mod frame_host;
 mod handles;
+mod layout;
 mod script_run;
 #[cfg(test)]
 mod timeline_range;
 
 use crate::color::{self, ColorPanel};
-use crate::command::{COMMANDS, Command, Group, Modifiers as ShortcutModifiers};
+use crate::command::{COMMANDS, Command, CommandSpec, Group, Modifiers as ShortcutModifiers};
 use crate::dialogs::output::{Output, OutputDialog, SheetSettings};
 use crate::files::{RecentFiles, open_associated, same_path};
 use crate::layers;
@@ -220,6 +221,7 @@ pub fn run_with_hook(
             .native_pixels_per_point = Some(pixels_per_point);
         raw_input.time = Some(start.elapsed().as_secs_f64());
 
+        editor.window_fullscreen = window.fullscreen_state() != sdl3::video::FullscreenType::Off;
         let full_output = egui_ctx.run_ui(raw_input.take(), |ui| {
             editor.ui(ui, Some(&window));
         });
@@ -256,6 +258,13 @@ pub fn run_with_hook(
             &mut textures_delta,
         );
         window.gl_swap_window();
+
+        if let Some(fullscreen) = editor.pending_fullscreen.take() {
+            if let Err(error) = window.set_fullscreen(fullscreen) {
+                editor.append_status(&format!("Could not switch fullscreen. {error}"));
+            }
+            pending_redraw = true;
+        }
 
         if editor.should_close {
             break;
@@ -1047,6 +1056,7 @@ fn apply_theme(
 struct Document {
     path: Option<PathBuf>,
     last_export: Option<PathBuf>,
+    overlays: layout::Overlays,
     editor: pixelee_editor::Document,
     /// The Timeline range, kept while the Timeline is hidden.
     range: Option<CelRange>,
@@ -1069,6 +1079,7 @@ impl Document {
         Self {
             path,
             last_export: None,
+            overlays: layout::Overlays::default(),
             editor,
             range: None,
             anchor: None,
@@ -1155,6 +1166,10 @@ struct Editor {
     script_runner: Option<ScriptRunner>,
     script_run: Option<script_run::ScriptRun>,
     timeline_visible: bool,
+    layout_mode: layout::Mode,
+    layout: layout::Preferences,
+    window_fullscreen: bool,
+    pending_fullscreen: Option<bool>,
     /// The Timeline was clicked after the canvas, so Esc and Cut act on its range.
     timeline_focus: bool,
     handles: handles::HandleState,
@@ -1192,6 +1207,13 @@ impl Editor {
             .as_ref()
             .map(|profile| profile.bindings.clone())
             .unwrap_or_default();
+        let (layout, layout_error) = match profile.as_ref() {
+            Some(profile) => match layout::Preferences::load(&profile.path) {
+                Ok(layout) => (layout, None),
+                Err(error) => (layout::Preferences::default(), Some(error)),
+            },
+            None => (layout::Preferences::default(), None),
+        };
         let mut onion = OnionSkin::with_enabled(preferences.onion);
         if let Some(profile) = &profile {
             profile.legacy.apply_onion(&mut onion);
@@ -1238,10 +1260,17 @@ impl Editor {
             script_runner,
             script_run: None,
             timeline_visible: true,
+            layout_mode: layout::Mode::default(),
+            layout,
+            window_fullscreen: false,
+            pending_fullscreen: None,
             timeline_focus: false,
             handles: handles::HandleState::default(),
             frame_hook: None,
         };
+        if let Some(error) = layout_error {
+            app.append_status(&format!("Could not load workspace layout. {error}"));
+        }
         if let Some(profile) = &app.profile {
             for tool in &mut app.tools {
                 profile.legacy.apply_tool(tool.as_mut());
@@ -1354,6 +1383,7 @@ impl Editor {
     }
 
     fn push_document(&mut self, mut doc: Document) {
+        doc.overlays = self.layout.overlays();
         doc.editor
             .set_range_transforms(self.preferences.range_transforms);
         let doc_id = self.next_doc_id;
@@ -2024,6 +2054,12 @@ impl Editor {
     }
 
     fn command_available(&self, command: Command) -> bool {
+        if command == Command::ToggleFullscreen {
+            return self.video.is_some();
+        }
+        if command == Command::AdvancedMode {
+            return true;
+        }
         if self.home_open {
             return matches!(
                 command,
@@ -2055,8 +2091,16 @@ impl Editor {
     }
 
     fn command_checked(&self, command: Command) -> bool {
+        if let Some(checked) = self.layout.enabled(command) {
+            return checked;
+        }
+        if let Some(checked) = self.doc().overlays.enabled(command) {
+            return checked;
+        }
         let view = &self.view().view;
         match command {
+            Command::AdvancedMode => !self.layout_mode.shows_chrome(),
+            Command::ToggleFullscreen => self.pending_fullscreen.unwrap_or(self.window_fullscreen),
             Command::Home => self.home_open,
             Command::LayerVisibility => self.current_layer().is_some_and(|layer| layer.visible()),
             Command::ShowGrid => view.show_grid,
@@ -2070,6 +2114,14 @@ impl Editor {
             Command::Timeline => self.timeline_visible,
             Command::FullscreenPreview => self.fullscreen_preview.active,
             _ => false,
+        }
+    }
+
+    fn save_layout(&mut self) {
+        if let Some(profile) = &self.profile
+            && let Err(error) = self.layout.save(&profile.path)
+        {
+            self.append_status(&format!("Could not save workspace layout. {error}"));
         }
     }
 
@@ -2222,6 +2274,34 @@ impl Editor {
                     self.preview.playing = false;
                     self.preview_playback = None;
                 }
+            }
+            Command::AdvancedMode => {
+                self.layout_mode = self.layout_mode.next();
+                if !self.layout_mode.shows_context() {
+                    self.timeline_focus = false;
+                }
+            }
+            Command::ToggleFullscreen => {
+                if window.is_some() {
+                    self.pending_fullscreen = Some(!self.command_checked(command));
+                }
+            }
+            Command::AlternateTimeline
+            | Command::AlternateToolbar
+            | Command::AlternateTouchbar
+            | Command::ToggleTouchbar
+            | Command::ShowExtras => {
+                self.layout.toggle(command);
+                self.save_layout();
+            }
+            Command::ShowBrushPreview | Command::ShowLayerEdges | Command::ShowSelectionEdges => {
+                let overlays = {
+                    let doc = self.doc_mut();
+                    doc.overlays.toggle(command);
+                    doc.overlays
+                };
+                self.layout.remember_overlay(command, overlays);
+                self.save_layout();
             }
             Command::FullscreenPreview => {
                 if self.fullscreen_preview.active {
@@ -2427,6 +2507,24 @@ impl Editor {
         }
     }
 
+    fn menu_command(&mut self, ui: &mut egui::Ui, spec: &CommandSpec, window: Option<&Window>) {
+        let label = if self.command_checked(spec.command) {
+            format!("✓ {}", spec.label)
+        } else {
+            spec.label.to_owned()
+        };
+        if ui
+            .add_enabled(
+                self.command_available(spec.command),
+                egui::Button::new(label),
+            )
+            .clicked()
+        {
+            self.dispatch(spec.command, window);
+            ui.close();
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui, window: Option<&Window>) {
         ui.horizontal(|ui| {
             ui.label(
@@ -2438,23 +2536,21 @@ impl Editor {
             ui.separator();
             for group in Group::ALL {
                 ui.menu_button(group.label(), |ui| {
-                    for spec in COMMANDS.iter().filter(|spec| spec.group == group) {
-                        let checked = self.command_checked(spec.command);
-                        let label = if checked {
-                            format!("✓ {}", spec.label)
-                        } else {
-                            spec.label.to_owned()
-                        };
-                        if ui
-                            .add_enabled(
-                                self.command_available(spec.command),
-                                egui::Button::new(label),
-                            )
-                            .clicked()
-                        {
-                            self.dispatch(spec.command, window);
-                            ui.close();
-                        }
+                    if group == Group::View {
+                        ui.menu_button("Layout and overlays", |ui| {
+                            for spec in COMMANDS
+                                .iter()
+                                .filter(|spec| layout::is_command(spec.command))
+                            {
+                                self.menu_command(ui, spec, window);
+                            }
+                        });
+                    }
+                    for spec in COMMANDS
+                        .iter()
+                        .filter(|spec| spec.group == group && !layout::is_command(spec.command))
+                    {
+                        self.menu_command(ui, spec, window);
                     }
                     if group == Group::File && !self.recent.paths().is_empty() {
                         ui.menu_button("Recent Files", |ui| {
@@ -2538,13 +2634,35 @@ impl Editor {
             });
     }
 
-    fn inspector(&mut self, ui: &mut egui::Ui) {
+    fn touchbar(&mut self, ui: &mut egui::Ui, window: Option<&Window>) {
+        for (command, icon) in layout::TOUCH_COMMANDS {
+            let spec = COMMANDS
+                .iter()
+                .find(|spec| spec.command == command)
+                .unwrap();
+            if ui
+                .add_enabled(self.command_available(command), egui::Button::new(icon))
+                .on_hover_text(spec.label)
+                .clicked()
+            {
+                self.dispatch(command, window);
+            }
+        }
+    }
+
+    fn toolbox(&mut self, ui: &mut egui::Ui) {
         ui.heading("Tools");
         if let Some(selected) = toolbox::select(ui, &self.tools, self.tool) {
             self.finish_gesture();
             self.tool = selected;
         }
-        ui.add_space(13.0);
+    }
+
+    fn inspector(&mut self, ui: &mut egui::Ui) {
+        if self.layout.enabled(Command::AlternateToolbar) != Some(true) {
+            self.toolbox(ui);
+            ui.add_space(13.0);
+        }
         let doc_id = self.views[self.active_view].doc_id;
         let doc_idx = self.doc_index(doc_id);
         let was_open = self.colors.editor_open();
@@ -2737,7 +2855,7 @@ impl Editor {
     }
 
     fn timeline(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.heading("Timeline");
             let label = if self.playback.is_some() {
                 "Pause"
@@ -2888,14 +3006,7 @@ impl Editor {
         }
     }
 
-    fn canvas(&mut self, ui: &mut egui::Ui) {
-        if self.home_open {
-            self.home_view(ui);
-            return;
-        }
-        self.refresh_canvas(ui.ctx());
-        let viewport_size = ui.available_size();
-        self.last_viewport_size = viewport_size;
+    fn canvas_controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             let sprite = self.doc().editor.sprite();
             ui.label(
@@ -2957,6 +3068,19 @@ impl Editor {
                 ui.label(&self.status);
             }
         });
+    }
+
+    fn canvas(&mut self, ui: &mut egui::Ui) {
+        if self.home_open {
+            self.home_view(ui);
+            return;
+        }
+        self.refresh_canvas(ui.ctx());
+        let viewport_size = ui.available_size();
+        self.last_viewport_size = viewport_size;
+        if self.layout_mode.shows_context() {
+            self.canvas_controls(ui);
+        }
 
         let (sprite_w, sprite_h) = {
             let sprite = self.doc().editor.sprite();
@@ -3092,7 +3216,8 @@ impl Editor {
         );
 
         let visible_rect = rect.intersect(viewport_rect);
-        if visible_rect.is_positive() {
+        let extras = self.layout.enabled(Command::ShowExtras) == Some(true);
+        if extras && visible_rect.is_positive() {
             let vis_min_x = ((visible_rect.min.x - rect.min.x) / view_state.zoom)
                 .floor()
                 .clamp(0.0, f32::from(sprite_w)) as i32;
@@ -3252,23 +3377,37 @@ impl Editor {
         if !pressed || panning || editing_color {
             self.finish_gesture();
         }
-        if let Some(bounds) = self.doc().editor.selection() {
+        if extras
+            && self.doc().overlays.enabled(Command::ShowSelectionEdges) == Some(true)
+            && let Some(bounds) = self.doc().editor.selection()
+        {
             let selection = Rect::from_min_size(
                 rect.min + Vec2::new(bounds.x as f32, bounds.y as f32) * view_state.zoom,
                 Vec2::new(f32::from(bounds.w), f32::from(bounds.h)) * view_state.zoom,
             );
             painter.rect_stroke(selection, 0.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
         }
-        if let Some((_, highlight)) = pointer_info
+        let standby = !pressed && !panning && !editing_color && !handle_drag;
+        if standby
+            && extras
+            && self.doc().overlays.enabled(Command::ShowLayerEdges) == Some(true)
+            && let Some(edge) = layout::layer_edge(&self.doc().editor, rect, view_state.zoom)
+        {
+            painter.rect_stroke(edge, 0.0, Stroke::new(1.0, MUTED), StrokeKind::Inside);
+        }
+        if standby
+            && self.doc().overlays.enabled(Command::ShowBrushPreview) == Some(true)
+            && let Some((_, highlight)) = pointer_info
             && view_state.zoom >= PIXEL_GRID_MIN_ZOOM
         {
-            let start =
-                rect.min + Vec2::new(highlight.0 as f32, highlight.1 as f32) * view_state.zoom;
-            painter.rect_stroke(
-                Rect::from_min_size(start, Vec2::splat(view_state.zoom)),
-                0.0,
-                Stroke::new(1.0, ACCENT),
-                StrokeKind::Inside,
+            let brush = self.tools[self.tool].settings().brush;
+            layout::brush_preview(
+                &painter,
+                rect,
+                highlight,
+                view_state.zoom,
+                brush.as_deref(),
+                ACCENT,
             );
         }
 
@@ -3785,8 +3924,19 @@ impl Editor {
                 self.open_paths(files.iter().map(|file| file.path().to_path_buf()));
             }
         }
-        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, window));
-        if !self.home_open && !self.fullscreen_preview.active {
+        let chrome = self.layout_mode.shows_chrome() || self.home_open;
+        if chrome {
+            egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, window));
+        } else {
+            egui::Panel::top("layout_recovery").show(ui, |ui| {
+                if crate::dialogs::icon_button(ui, "↔", "Advanced mode", "Cycle workspace layout")
+                    .clicked()
+                {
+                    self.dispatch(Command::AdvancedMode, window);
+                }
+            });
+        }
+        if self.layout_mode.shows_context() && !self.home_open && !self.fullscreen_preview.active {
             egui::Panel::top("tool_context").show(ui, |ui| {
                 let doc = self.doc_index(self.views[self.active_view].doc_id);
                 toolbox::context(
@@ -3796,15 +3946,30 @@ impl Editor {
                 );
             });
         }
-        egui::Panel::right("inspector")
-            .default_size(235.0)
-            .resizable(true)
-            .show(ui, |ui| self.inspector(ui));
-        self.sync_range();
-        if self.timeline_visible {
-            egui::Panel::bottom("timeline")
-                .default_size(142.0)
+        if chrome && !self.home_open && self.layout.enabled(Command::ToggleTouchbar) == Some(true) {
+            self.layout
+                .touchbar_panel()
+                .default_size(38.0)
+                .show(ui, |ui| {
+                    self.touchbar(ui, window);
+                });
+        }
+        if chrome {
+            egui::Panel::right("inspector")
+                .default_size(235.0)
                 .resizable(true)
+                .show(ui, |ui| self.inspector(ui));
+            if self.layout.enabled(Command::AlternateToolbar) == Some(true) && !self.home_open {
+                egui::Panel::left("toolbox_left")
+                    .default_size(130.0)
+                    .resizable(true)
+                    .show(ui, |ui| self.toolbox(ui));
+            }
+        }
+        self.sync_range();
+        if self.timeline_visible && self.layout_mode.shows_context() {
+            self.layout
+                .timeline_panel()
                 .show(ui, |ui| self.timeline(ui));
         }
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
@@ -3868,7 +4033,9 @@ impl Editor {
         self.tag_editor(&ctx);
         self.layer_properties(&ctx);
         self.palette_editor(&ctx);
-        self.preview_window(&ctx);
+        if self.layout_mode.shows_chrome() {
+            self.preview_window(&ctx);
+        }
         self.fullscreen_preview_overlay(&ctx);
     }
 }
@@ -3975,6 +4142,119 @@ mod tests {
 
     fn test_editor(paths: Vec<PathBuf>) -> Editor {
         Editor::with_profile(paths, None, None, None, String::new())
+    }
+
+    #[test]
+    fn layout_commands_keep_overlay_defaults_and_document_state_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile_path = dir.path().join("profile");
+        let legacy_path = dir.path().join("legacy");
+        let create_editor = || {
+            let profile =
+                crate::profile::Profile::load_at(profile_path.clone(), &legacy_path).unwrap();
+            Editor::with_profile(Vec::new(), None, None, Some(profile), String::new())
+        };
+        let mut editor = create_editor();
+        let original = editor.active_view;
+        editor.push_document(Document::new(
+            Project::new(Sprite::blank(4, 4, Depth::Rgba).unwrap()),
+            None,
+        ));
+        let second = editor.active_view;
+        let revision = editor.doc().editor.session().revision();
+        for command in [
+            Command::ShowBrushPreview,
+            Command::ShowLayerEdges,
+            Command::ShowSelectionEdges,
+        ] {
+            let checked = editor.command_checked(command);
+            editor.dispatch(command, None);
+            assert_eq!(editor.command_checked(command), !checked);
+            editor.activate(original);
+            assert_eq!(editor.command_checked(command), checked);
+            editor.activate(second);
+            assert_eq!(editor.command_checked(command), !checked);
+        }
+        editor.dispatch(Command::AlternateTimeline, None);
+        editor.dispatch(Command::AlternateToolbar, None);
+        editor.dispatch(Command::ToggleTouchbar, None);
+        editor.dispatch(Command::AlternateTouchbar, None);
+        editor.dispatch(Command::ShowExtras, None);
+        assert_eq!(editor.doc().editor.session().revision(), revision);
+
+        for mode in [
+            layout::Mode::ContextAndTimeline,
+            layout::Mode::Canvas,
+            layout::Mode::Normal,
+        ] {
+            editor.dispatch(Command::AdvancedMode, None);
+            assert_eq!(editor.layout_mode, mode);
+            let ctx = egui::Context::default();
+            ctx.run_ui(egui::RawInput::default(), |ui| editor.ui(ui, None))
+                .textures_delta
+                .clear();
+        }
+        assert!(!editor.command_available(Command::ToggleFullscreen));
+        editor.dispatch(Command::ToggleFullscreen, None);
+        assert_eq!(editor.pending_fullscreen, None);
+        drop(editor);
+
+        let reopened = create_editor();
+        for command in [
+            Command::AlternateTimeline,
+            Command::AlternateToolbar,
+            Command::AlternateTouchbar,
+            Command::ToggleTouchbar,
+            Command::ShowLayerEdges,
+        ] {
+            assert!(reopened.command_checked(command), "{command:?}");
+        }
+        for command in [
+            Command::ShowExtras,
+            Command::ShowBrushPreview,
+            Command::ShowSelectionEdges,
+        ] {
+            assert!(!reopened.command_checked(command), "{command:?}");
+        }
+        assert_eq!(reopened.layout_mode, layout::Mode::Normal);
+    }
+
+    #[test]
+    fn extras_gate_drawn_selection_without_clearing_the_mask() {
+        let mut editor = test_editor(Vec::new());
+        editor
+            .doc_mut()
+            .editor
+            .set_selection(Some(pixelee_core::Rect {
+                x: 2,
+                y: 3,
+                w: 4,
+                h: 5,
+            }));
+        let frame = |editor: &mut Editor| {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| editor.canvas(ui),
+            );
+            output.textures_delta.clear();
+            output.shapes.into_iter().any(|shape| match shape.shape {
+                egui::Shape::Rect(rect) => rect.stroke == Stroke::new(1.5, ACCENT),
+                _ => false,
+            })
+        };
+        assert!(frame(&mut editor));
+        editor.dispatch(Command::ShowExtras, None);
+        assert!(!frame(&mut editor));
+        assert!(editor.command_checked(Command::ShowSelectionEdges));
+        editor.dispatch(Command::ShowExtras, None);
+        assert!(frame(&mut editor));
+        editor.dispatch(Command::ShowSelectionEdges, None);
+        assert!(!frame(&mut editor));
+        assert!(editor.doc().editor.selection().is_some());
     }
 
     fn write_sprite_file(path: &Path) {
@@ -4458,10 +4738,10 @@ mod tests {
         }
         for s in &out.shapes {
             if save_rect.is_none() {
-                save_rect = find_text(&s.shape, "Save");
+                save_rect = find_text(&s.shape, "Save").or_else(|| find_text(&s.shape, "💾"));
             }
             if undo_rect.is_none() {
-                undo_rect = find_text(&s.shape, "Undo");
+                undo_rect = find_text(&s.shape, "Undo").or_else(|| find_text(&s.shape, "↩"));
             }
         }
         assert!(

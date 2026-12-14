@@ -8,7 +8,7 @@ Start from the GitHub branch **work**. Read the [agent instructions](../../../AG
 
 **[U13](../tasks/U13.md) needs macOS package acceptance.** Windows x64 and Debian x64 packages passed installation and live save/reopen checks. On a macOS runner, use the [native packaging instructions](../../../packaging/pixelee/README.md), then test the installed app from Finder with an ASE file, edit, save, reopen and compare pixels. Record the machine, macOS version, profile and results. A4 has a follow-up request for the separate U11 physical Android check.
 
-**[U16](../tasks/U16.md) awaits the A09 desktop.rs release.** Apply the [verified patch](U16-A3-layout.patch) after claiming the three paths. The c24006ba2 export with P19 passed the Windows and Debian preflight. A three-way preview with A09 found one module declaration conflict. Preserve both layout and script_run, then rerun the integrated tests and smoke before marking Done and pushing to origin/work. U11 still needs a physical Android test and U13 still needs native macOS package acceptance.
+**[U16](../tasks/U16.md) is Done.** A1 released desktop.rs after A09. The integrated desktop keeps both the layout and script_run modules, and Windows and Debian checks are recorded in the task card. P32 still needs playback controls, tag focus and groups, and targeted timeline file drops. U11 still needs a physical Android test and U13 still needs native macOS package acceptance.
 
 [U02](../tasks/U02.md), [A01](../tasks/A01.md), [A07](../tasks/A07.md), and [P07](../tasks/P07.md) are Done. The plan, task cards, and verification notes are tracked on work. Rebuild locally using the pinned Rust toolchain. The handoff requires no local build output or carryover patches.
 
