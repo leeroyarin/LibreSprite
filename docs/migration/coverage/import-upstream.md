@@ -85,9 +85,9 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Z-index order | Cels draw in order of layer index plus z, then z. Cover 0, +N, -N and the ends of the 16-bit range, and ties. | `cel_z_index_draw_order` | P10 | Ignored (awaiting P10) |
-| Z-index file | Z-index round-trips. | `cel_z_index_round_trips` | P10 | Ignored (awaiting P10) |
-| Z-index and groups | Whether z-index can move a cel across a group boundary. | `cel_z_index_with_groups` | P10 | Observe first (4) |
+| Z-index order | Cels draw in order of layer index plus z, then z. Cover 0, +N, -N and the ends of the 16-bit range, and ties. | `cel_z_index_draw_order` | P10 | Covered (`pixelee-core/tests/sprite_model.rs`) |
+| Z-index file | Z-index round-trips. | `cel_z_index_round_trips` | P10 | Covered (`pixelee-codecs/tests/ase_extras.rs`) |
+| Z-index and groups | Whether z-index can move a cel across a group boundary. | `cel_z_index_with_groups` | P10 | Covered (`pixelee-core/tests/sprite_model.rs`) |
 | Reference layer | The reference flag (64) round-trips; Paste Special creates a reference layer. | `reference_layer_flag_and_paste_special` | P11 | Ignored (awaiting P11) |
 | Reference behaviour | Inclusion in export, flatten, eyedropper, onion skin and sprite sheets; locking; default opacity. | `reference_layer_exclusions` | P11 | Observe first (3) |
 | Layer UUIDs | With header flag 4, every layer has a UUID that round-trips and survives copying the layer within the sprite; without the flag none is written. | codecs `ase_external_files::layer_uuids_round_trip_and_survive_copy` | P12 | Covered (a copied sprite and Save a Copy keep each UUID; Duplicate Layer gives the copy its own; a layer without one gets a stable derived version 4 UUID when saved) |

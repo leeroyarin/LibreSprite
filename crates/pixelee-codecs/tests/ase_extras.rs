@@ -3,7 +3,7 @@
 use pixelee_codecs::{AseOptions, Error, ExportOptions, Project, ase};
 use pixelee_core::{
     BlendMode, Cel, CelData, CelExtra, Depth, Image, Layer, LayerFlag, PixelRatio, Sprite,
-    SpriteGrid, Tag, TagDirection, UnknownChunk, UserData,
+    SpriteGrid, Tag, TagDirection, TileEntry, Tilemap, Tileset, UnknownChunk, UserData,
 };
 
 fn build_ase(width: u16, height: u16, depth: u16, frames: &[Vec<Vec<u8>>]) -> Vec<u8> {
@@ -1160,4 +1160,77 @@ fn layer_groups_nest_and_round_trip() {
     bad_layer.extend_from_slice(&ase_string("BadJump"));
     let bad_ase = build_ase(2, 2, 32, &[vec![chunk(0x2004, &bad_layer)]]);
     assert!(ase::decode(bad_ase).is_err());
+}
+
+#[test]
+fn cel_z_index_round_trips() {
+    let z_values = [0_i16, 1, 5, -1, -5, i16::MIN, i16::MAX];
+    let mut sprite = Sprite::empty(2, 2, Depth::Rgba).unwrap();
+    sprite.append_frame(100).unwrap();
+    sprite.append_frame(100).unwrap();
+
+    // Compressed pixel cels across all target z-index values + a linked cel + a tilemap cel.
+    let tileset_idx = sprite
+        .add_tileset({
+            let mut ts = Tileset::new(0, "ts", 2, 2, Depth::Rgba).unwrap();
+            let mut tile = Image::blank(2, 2, Depth::Rgba, 0).unwrap();
+            tile.set_pixel(0, 0, &[10, 20, 30, 255]);
+            ts.push_tile(tile).unwrap();
+            ts
+        })
+        .unwrap();
+
+    for (idx, &z) in z_values.iter().enumerate() {
+        let layer = sprite
+            .add_layer(Layer::image(format!("L{idx}")), 0)
+            .unwrap();
+        let mut cel = Cel::image(
+            Image::from_bytes(1, 1, Depth::Rgba, vec![20 + idx as u8, 40, 60, 255]).unwrap(),
+        );
+        cel.z = z;
+        sprite.set_cel(0, layer, cel).unwrap();
+
+        let mut link = Cel::image(Image::blank(1, 1, Depth::Rgba, 0).unwrap());
+        link.data = CelData::Link(0);
+        link.z = -z.clamp(-32767, 32767);
+        sprite.set_cel(1, layer, link).unwrap();
+    }
+
+    let tm_layer = sprite
+        .add_layer(Layer::tilemap("TM", tileset_idx as u32), 0)
+        .unwrap();
+    let mut tm_cel =
+        Cel::tilemap(Tilemap::new(1, 1, vec![TileEntry::new(1, false, false, false)]).unwrap());
+    tm_cel.z = -17;
+    sprite.set_cel(0, tm_layer, tm_cel).unwrap();
+
+    // Compressed ASE round-trip
+    let compressed = Project::new(sprite.clone())
+        .to_bytes("ase")
+        .unwrap()
+        .primary;
+    let reopened = Project::from_bytes("ase", compressed).unwrap().sprite;
+    assert_eq!(reopened, sprite);
+    for (idx, &z) in z_values.iter().enumerate() {
+        let lid = reopened.layer_id_at(idx).unwrap();
+        assert_eq!(reopened.cel(0, lid).unwrap().z, z);
+        assert_eq!(reopened.cel(1, lid).unwrap().z, -z.clamp(-32767, 32767));
+    }
+    assert_eq!(
+        reopened
+            .cel(0, reopened.layer_id_at(z_values.len()).unwrap())
+            .unwrap()
+            .z,
+        -17
+    );
+    assert_eq!(
+        reopened.render(0, None, false).unwrap(),
+        sprite.render(0, None, false).unwrap()
+    );
+
+    // Raw cel (type 0) ASE round-trip
+    let mut raw_buf = std::io::Cursor::new(Vec::new());
+    ase::encode_with_options(&sprite, &AseOptions { raw_cels: true }, &mut raw_buf).unwrap();
+    let reopened_raw = ase::decode(raw_buf.into_inner()).unwrap().sprite;
+    assert_eq!(reopened_raw, sprite);
 }

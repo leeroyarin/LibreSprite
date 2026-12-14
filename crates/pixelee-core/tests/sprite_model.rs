@@ -282,3 +282,164 @@ fn layer_group_parent_flags_apply_to_children() {
     assert!(sprite.layer_effectively_editable(child));
     assert!(sprite.paint(0, child, &[(1, 1)], [0, 255, 0, 255]).unwrap());
 }
+
+#[test]
+fn cel_z_index_draw_order() {
+    let pixel = |rgba: [u8; 4]| Image::from_bytes(1, 1, Depth::Rgba, rgba.to_vec()).unwrap();
+    let red = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let blue = [0, 0, 255, 255];
+
+    // 1. Tie-breaking: (index + z, z). L0(idx 0, z=+2) ties L2(idx 2, z=0) -> higher z wins.
+    let mut tie = Sprite::from_image(pixel(red)).unwrap();
+    let l0 = tie.layer_id_at(0).unwrap();
+    tie.add_image_layer().unwrap();
+    let l2 = tie.add_image_layer().unwrap();
+    let mut c0 = tie.cel(0, l0).unwrap().clone();
+    c0.z = 2;
+    tie.set_cel(0, l0, c0).unwrap();
+    let mut c2 = Cel::image(pixel(blue));
+    c2.z = 0;
+    tie.set_cel(0, l2, c2).unwrap();
+    assert_eq!(
+        tie.render(0, None, false).unwrap().pixel(0, 0),
+        Some(red.as_slice())
+    );
+
+    // 2. Negative z: L1(idx 1, z=-1) ties L0(idx 0, z=0) on idx+z=0 -> L0(z=0 > -1) draws on top.
+    let mut neg = Sprite::from_image(pixel(red)).unwrap();
+    let n1 = neg.add_image_layer().unwrap();
+    let mut cn = Cel::image(pixel(green));
+    cn.z = -1;
+    neg.set_cel(0, n1, cn).unwrap();
+    assert_eq!(
+        neg.render(0, None, false).unwrap().pixel(0, 0),
+        Some(red.as_slice())
+    );
+
+    // 3. Ends of the 16-bit range: i16::MAX (32767) on L0 beats i16::MIN (-32768) on L1.
+    let mut ext = Sprite::from_image(pixel(red)).unwrap();
+    let e0 = ext.layer_id_at(0).unwrap();
+    let e1 = ext.add_image_layer().unwrap();
+    let mut ce0 = ext.cel(0, e0).unwrap().clone();
+    ce0.z = i16::MAX;
+    ext.set_cel(0, e0, ce0).unwrap();
+    let mut ce1 = Cel::image(pixel(blue));
+    ce1.z = i16::MIN;
+    ext.set_cel(0, e1, ce1).unwrap();
+    assert_eq!(
+        ext.render(0, None, false).unwrap().pixel(0, 0),
+        Some(red.as_slice())
+    );
+
+    // 4. Linked cels keep per-frame cel.z; frame 0 draws bottom (z=-2), frame 1 draws top (z=+2).
+    let mut linked = Sprite::from_image(pixel(red)).unwrap();
+    let la = linked.layer_id_at(0).unwrap();
+    let lb = linked.add_image_layer().unwrap();
+    linked.append_frame(100).unwrap();
+    linked.set_cel(0, lb, Cel::image(pixel(blue))).unwrap();
+    let mut link_b = Cel::image(pixel(blue));
+    link_b.data = CelData::Link(0);
+    linked.set_cel(1, lb, link_b).unwrap();
+    let mut ca0 = linked.cel(0, la).unwrap().clone();
+    ca0.z = 0;
+    linked.set_cel(0, la, ca0).unwrap();
+    let mut ca1 = Cel::image(pixel(red));
+    ca1.data = CelData::Link(0);
+    ca1.z = 2;
+    linked.set_cel(1, la, ca1).unwrap();
+    assert_eq!(
+        linked.render(0, None, false).unwrap().pixel(0, 0),
+        Some(blue.as_slice())
+    );
+    assert_eq!(
+        linked.render(1, None, false).unwrap().pixel(0, 0),
+        Some(red.as_slice())
+    );
+
+    // 5. Indexed depth uses the same z-index draw order in render_indexed.
+    let idx_img = |val: u8| Image::from_bytes(1, 1, Depth::Indexed, vec![val]).unwrap();
+    let mut idx = Sprite::from_image(idx_img(1)).unwrap();
+    idx.transparent = 0;
+    let il0 = idx.layer_id_at(0).unwrap();
+    let il1 = idx.add_image_layer().unwrap();
+    let mut ic0 = idx.cel(0, il0).unwrap().clone();
+    ic0.z = 5;
+    idx.set_cel(0, il0, ic0).unwrap();
+    idx.set_cel(0, il1, Cel::image(idx_img(2))).unwrap();
+    assert_eq!(
+        idx.render_indexed(0, None, false).unwrap().pixel(0, 0),
+        Some([1].as_slice())
+    );
+}
+
+#[test]
+fn cel_z_index_with_groups() {
+    let pixel = |rgba: [u8; 4]| Image::from_bytes(1, 1, Depth::Rgba, rgba.to_vec()).unwrap();
+    let red = [255, 0, 0, 255];
+    let yellow = [255, 255, 0, 255];
+    let blue = [0, 0, 255, 255];
+
+    // 1. Pass-through group occupies flat layer indices and allows crossing group boundaries:
+    // Group(0), Child(1, z=+10, Yellow), Above(2, z=0, Blue) -> Child jumps above Above.
+    let mut up = Sprite::empty(1, 1, Depth::Rgba).unwrap();
+    up.append_frame(100).unwrap();
+    up.add_layer(Layer::group("G"), 0).unwrap();
+    let up_c = up.add_layer(Layer::image("Child"), 1).unwrap();
+    let up_a = up.add_layer(Layer::image("Above"), 0).unwrap();
+    let mut cel_c = Cel::image(pixel(yellow));
+    cel_c.z = 10;
+    up.set_cel(0, up_c, cel_c).unwrap();
+    up.set_cel(0, up_a, Cel::image(pixel(blue))).unwrap();
+    assert_eq!(
+        up.render(0, None, false).unwrap().pixel(0, 0),
+        Some(yellow.as_slice())
+    );
+
+    // 2. Downward jump across group boundary & group header index counting:
+    // L0(idx 0, Red, z=0), Group(idx 1), Child(idx 2, Yellow, z=-10) -> Child jumps below L0.
+    let mut down = Sprite::from_image(pixel(red)).unwrap();
+    down.add_layer(Layer::group("G"), 0).unwrap();
+    let dn_c = down.add_layer(Layer::image("Child"), 1).unwrap();
+    let mut cel_dn = Cel::image(pixel(yellow));
+    cel_dn.z = -10;
+    down.set_cel(0, dn_c, cel_dn.clone()).unwrap();
+    assert_eq!(
+        down.render(0, None, false).unwrap().pixel(0, 0),
+        Some(red.as_slice())
+    );
+
+    // Setting Child(idx=2) z=-1 yields 2+(-1)=1 > 0 -> Yellow stays above L0(0).
+    cel_dn.z = -1;
+    down.set_cel(0, dn_c, cel_dn).unwrap();
+    assert_eq!(
+        down.render(0, None, false).unwrap().pixel(0, 0),
+        Some(yellow.as_slice())
+    );
+
+    // 3. Isolated group (opacity < 255): children sort by z-index inside the isolated buffer
+    // while keeping the group's off-screen opacity composite intact; external layer with z=+10
+    // can still draw over the isolated group.
+    let mut iso = Sprite::from_image(pixel([200, 100, 50, 255])).unwrap();
+    let below = iso.layer_id_at(0).unwrap();
+    let g = iso.add_layer(Layer::group("Iso"), 0).unwrap();
+    iso.edit_layer(g, |l| l.set_opacity(128)).unwrap();
+    let c_top = iso.add_layer(Layer::image("C0"), 1).unwrap();
+    let c_bot = iso.add_layer(Layer::image("C1"), 1).unwrap();
+    let mut ct = Cel::image(pixel(yellow));
+    ct.z = 2;
+    iso.set_cel(0, c_top, ct).unwrap();
+    iso.set_cel(0, c_bot, Cel::image(pixel(blue))).unwrap();
+    // Inside Iso, c_top(z=2) draws over c_bot(z=0) -> yellow, blended at 128 over below.
+    let px_inside = iso.render(0, None, false).unwrap();
+    assert_eq!(px_inside.pixel(0, 0), Some([227, 177, 25, 255].as_slice()));
+
+    // Lifting `below` above Iso (idx 1) with z=+5 renders `below` on top of Iso.
+    let mut cb = iso.cel(0, below).unwrap().clone();
+    cb.z = 5;
+    iso.set_cel(0, below, cb).unwrap();
+    assert_eq!(
+        iso.render(0, None, false).unwrap().pixel(0, 0),
+        Some([200, 100, 50, 255].as_slice())
+    );
+}

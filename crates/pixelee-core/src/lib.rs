@@ -872,13 +872,20 @@ impl Sprite {
             .ok_or(Error::Invalid("missing frame"))?
             .cels;
         let visible = self.visible_layers(layer, show_all);
-        for (layer, visible) in self.layers.iter().zip(visible) {
-            if layer.is_group() || !visible {
-                continue;
-            }
-            let Some(cel) = cels.get(&layer.id()) else {
-                continue;
-            };
+        let mut draw_order: Vec<_> = self
+            .layers
+            .iter()
+            .zip(visible)
+            .enumerate()
+            .filter_map(|(index, (layer, visible))| {
+                if layer.is_group() || !visible {
+                    return None;
+                }
+                Some((index, layer, cels.get(&layer.id())?))
+            })
+            .collect();
+        draw_order.sort_by_key(|(index, _, cel)| (*index as i64 + i64::from(cel.z), cel.z));
+        for (_, layer, cel) in draw_order {
             if layer.is_tilemap() {
                 let tilemap = self
                     .tilemap(frame, layer.id())
