@@ -32,7 +32,23 @@ impl RenderItem<'_> {
 
 impl Sprite {
     pub fn render(&self, frame: u16, layer: Option<LayerId>, show_all: bool) -> Result<Image> {
-        self.render_region(frame, layer, show_all, self.canvas_bounds())
+        self.render_with_reference(frame, layer, show_all, false)
+    }
+
+    pub fn render_with_reference(
+        &self,
+        frame: u16,
+        layer: Option<LayerId>,
+        show_all: bool,
+        include_reference: bool,
+    ) -> Result<Image> {
+        self.render_region_with_reference(
+            frame,
+            layer,
+            show_all,
+            self.canvas_bounds(),
+            include_reference,
+        )
     }
 
     fn canvas_bounds(&self) -> Rect {
@@ -52,7 +68,18 @@ impl Sprite {
         show_all: bool,
         area: Rect,
     ) -> Result<Image> {
-        self.composite_region(frame, layer, show_all, area, None)
+        self.render_region_with_reference(frame, layer, show_all, area, false)
+    }
+
+    pub fn render_region_with_reference(
+        &self,
+        frame: u16,
+        layer: Option<LayerId>,
+        show_all: bool,
+        area: Rect,
+        include_reference: bool,
+    ) -> Result<Image> {
+        self.composite_region(frame, layer, show_all, area, None, include_reference)
     }
 
     fn collect_render_items<'a>(
@@ -211,13 +238,14 @@ impl Sprite {
         Ok(())
     }
 
-    fn composite_region(
+    pub(crate) fn composite_region(
         &self,
         frame: u16,
         layer: Option<LayerId>,
         show_all: bool,
         area: Rect,
         previews: Option<(&RenderPreviews<'_>, PreviewPass)>,
+        include_reference: bool,
     ) -> Result<Image> {
         if area.x < 0
             || area.y < 0
@@ -232,7 +260,7 @@ impl Sprite {
             .get(usize::from(frame))
             .ok_or(Error::Invalid("missing frame"))?
             .cels;
-        let visible = self.visible_layers(layer, show_all);
+        let visible = self.visible_layers_with_reference(layer, show_all, include_reference);
         let items = self.collect_render_items(cels, &visible, 0, self.layers.len());
         self.render_items(frame, area, previews, items, &mut output)?;
         Ok(output)

@@ -117,8 +117,14 @@ impl<'a> RenderPreviews<'a> {
         area: Rect,
         pass: PreviewPass,
     ) -> Result<Image> {
-        self.sprite
-            .composite_region(frame, layer, show_all, area, Some((self, pass)))
+        self.sprite.composite_region(
+            frame,
+            layer,
+            show_all,
+            area,
+            Some((self, pass)),
+            pass == PreviewPass::Canvas,
+        )
     }
 
     pub(super) fn cel(

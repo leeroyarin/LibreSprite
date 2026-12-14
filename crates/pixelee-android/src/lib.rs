@@ -93,7 +93,7 @@ impl Surface {
         let bytes = self
             .document
             .sprite()
-            .render_region(self.document.frame(), None, false, area)?
+            .render_region_with_reference(self.document.frame(), None, false, area, true)?
             .to_bytes();
         let mut patch = Vec::with_capacity(4 + bytes.len() / 4);
         patch.extend([area.x, area.y, i32::from(area.w), i32::from(area.h)]);

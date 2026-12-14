@@ -336,3 +336,37 @@ fn hash_metadata_preserves_capture_order_and_rejects_duplicate_names() {
     assert!(export(&[input], &options).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
 }
+
+#[test]
+fn sprite_sheet_export_excludes_reference_layer_pixels() {
+    let mut sprite = Sprite::blank(2, 1, Depth::Rgba).unwrap();
+    let base = sprite.layer_id_at(0).unwrap();
+    sprite.paint(0, base, &[(0, 0)], [10, 20, 30, 255]).unwrap();
+    let ref_id = sprite.add_reference_layer().unwrap();
+    sprite
+        .init_reference_pixels(
+            0,
+            ref_id,
+            &[((0, 0), [255, 0, 0, 255]), ((1, 0), [0, 255, 0, 255])],
+        )
+        .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let sheet_path = dir.path().join("sheet.png");
+    let options = Options {
+        image: Some(sheet_path.clone()),
+        ..Options::default()
+    };
+    let input = Input {
+        path: Path::new("ref.ase"),
+        sprite: &sprite,
+        layer: None,
+        frames: (0, 0),
+        tag: None,
+    };
+    export(&[input], &options).unwrap();
+    let exported = png_codec::decode(&std::fs::read(&sheet_path).unwrap()).unwrap();
+    let exported_img = exported.render(0, None, false).unwrap();
+    assert_eq!(exported_img.pixel(0, 0), Some([10, 20, 30, 255].as_slice()));
+    assert_eq!(exported_img.pixel(1, 0), Some([0, 0, 0, 0].as_slice()));
+}

@@ -208,7 +208,7 @@ fn target_cels(
                 groups.last().is_none_or(|(_, open)| *open) && info.visible() && info.editable();
             if info.is_group() {
                 groups.push((info.level(), open));
-            } else if open && !info.is_smart_object() {
+            } else if open && !info.is_smart_object() && !info.is_reference() {
                 layers.push(info.id());
             }
         }
@@ -218,6 +218,8 @@ fn target_cels(
             .layer(layer)
             .filter(|info| {
                 !info.is_group()
+                    && !info.is_smart_object()
+                    && !info.is_reference()
                     && sprite.layer_effectively_visible(layer)
                     && sprite.layer_effectively_editable(layer)
             })

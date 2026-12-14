@@ -50,7 +50,9 @@ pub fn sample(sprite: &Sprite, frame: u16, (x, y): Point) -> Option<Rgba> {
         w: 1,
         h: 1,
     };
-    let pixel = sprite.render_region(frame, None, false, area).ok()?;
+    let pixel = sprite
+        .render_region_with_reference(frame, None, false, area, true)
+        .ok()?;
     pixel.pixel(0, 0)?.try_into().ok()
 }
 

@@ -173,6 +173,8 @@ pub enum PasteTarget {
     InPlace,
     /// Onto a new layer at the top, selecting the pasted pixels.
     NewLayer,
+    /// Onto a new reference layer at the top, selecting the pasted pixels.
+    ReferenceLayer,
 }
 
 /// Cels copied from a range of frames and layers, like LibreSprite's
@@ -278,6 +280,7 @@ impl Session {
             !sprite.layer_effectively_visible(layer)
                 || !sprite.layer_effectively_editable(layer)
                 || info.is_smart_object()
+                || info.is_reference()
         }) {
             return Ok(None);
         }
@@ -323,6 +326,7 @@ impl Session {
                         || !sprite.layer_effectively_visible(layer_id)
                         || !sprite.layer_effectively_editable(layer_id)
                         || info.is_smart_object()
+                        || info.is_reference()
                 })
         {
             return Err(Error::Invalid("choose a shown, editable image layer"));
@@ -334,11 +338,17 @@ impl Session {
             let (layer, mut region) = match target {
                 PasteTarget::InPlace => (layer.expect("checked above"), Region::Metadata),
                 PasteTarget::NewLayer => (sprite.add_image_layer()?, Region::Document),
+                PasteTarget::ReferenceLayer => (sprite.add_reference_layer()?, Region::Document),
             };
             let pixels = sprite.paste_pixels(frame, layer, &image, &mask);
             let points: Vec<_> = pixels.iter().map(|(point, _)| *point).collect();
             let old_bounds = cel_bounds(sprite, frame, layer);
-            if sprite.paint_native(frame, layer, &pixels)? && region == Region::Metadata {
+            let painted = if target == PasteTarget::ReferenceLayer {
+                sprite.init_reference_pixels(frame, layer, &pixels)?
+            } else {
+                sprite.paint_native(frame, layer, &pixels)?
+            };
+            if painted && region == Region::Metadata {
                 region = paint_region(sprite, frame, layer, &points, old_bounds);
             }
             let selection = Selection {
@@ -349,7 +359,7 @@ impl Session {
                 return Ok(None);
             }
             sprite.set_selection(selection);
-            if target == PasteTarget::NewLayer {
+            if matches!(target, PasteTarget::NewLayer | PasteTarget::ReferenceLayer) {
                 pasted = Some(layer);
             }
             Ok(Some(region))

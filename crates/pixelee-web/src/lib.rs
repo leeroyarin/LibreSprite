@@ -109,7 +109,7 @@ impl BrowserEditor {
         let image = self
             .document
             .sprite()
-            .render_region(self.document.frame(), None, false, area)
+            .render_region_with_reference(self.document.frame(), None, false, area, true)
             .map_err(|error| error.to_string())?;
         Ok(Some(CanvasPatch {
             area,

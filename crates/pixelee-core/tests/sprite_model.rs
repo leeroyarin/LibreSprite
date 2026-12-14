@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use pixelee_core::{
-    BlendMode, Cel, CelData, Depth, Image, Layer, LayerFlag, LayerFlags, Sprite, Tag, TagDirection,
-    UserData,
+    BlendMode, Cel, CelData, Depth, Image, Layer, LayerFlag, LayerFlags, PreviewPass,
+    RenderPreviews, Sprite, Tag, TagDirection, UserData,
 };
 
 #[test]
@@ -442,4 +442,101 @@ fn cel_z_index_with_groups() {
         iso.render(0, None, false).unwrap().pixel(0, 0),
         Some([200, 100, 50, 255].as_slice())
     );
+}
+
+#[test]
+fn reference_layer_exclusions_and_locking_in_core() {
+    let pixel = |rgba: [u8; 4]| Image::from_bytes(1, 1, Depth::Rgba, rgba.to_vec()).unwrap();
+    let red = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let blue = [0, 0, 255, 255];
+
+    // Layer::reference defaults: flag 64, opacity 255, visible, editable, is_reference=true.
+    let ref_layer = Layer::reference("Ref");
+    assert!(ref_layer.is_reference());
+    assert_eq!(ref_layer.flags().bits() & 64, 64);
+    assert_eq!(ref_layer.opacity(), 255);
+    assert!(ref_layer.visible() && ref_layer.editable());
+
+    let mut sprite = Sprite::empty(2, 1, Depth::Rgba).unwrap();
+    sprite.append_frame(100).unwrap();
+    let base = sprite.add_image_layer().unwrap();
+    sprite.paint(0, base, &[(0, 0)], blue).unwrap();
+    let guide = sprite.add_reference_layer().unwrap();
+    sprite
+        .init_reference_pixels(0, guide, &[((0, 0), green), ((1, 0), red)])
+        .unwrap();
+
+    // Subsequent drawing on an existing reference layer fails.
+    assert!(sprite.paint(0, guide, &[(0, 0)], red).is_err());
+    assert!(sprite.paint_native(0, guide, &[((0, 0), red)]).is_err());
+    assert!(
+        sprite
+            .init_reference_pixels(0, guide, &[((0, 0), red)])
+            .is_err()
+    );
+    assert!(sprite.merge_layer_down(guide).is_err());
+    assert!(
+        sprite
+            .convert_to_background(guide, &[0, 0, 0, 255])
+            .is_err()
+    );
+    assert!(sprite.convert_to_tilemap(guide).is_err());
+
+    // Export render & flatten exclude reference layers (even with show_all=true), while
+    // canvas preview / render_with_reference(..., true) include them and OnionSkin excludes them.
+    let exported = sprite.render(0, None, false).unwrap();
+    assert_eq!(exported.pixel(0, 0), Some(blue.as_slice()));
+    assert_eq!(exported.pixel(1, 0), Some([0, 0, 0, 0].as_slice()));
+    let exported_all = sprite.render(0, None, true).unwrap();
+    assert_eq!(exported_all.pixel(1, 0), Some([0, 0, 0, 0].as_slice()));
+
+    let canvas = sprite.render_with_reference(0, None, false, true).unwrap();
+    assert_eq!(canvas.pixel(0, 0), Some(green.as_slice()));
+    assert_eq!(canvas.pixel(1, 0), Some(red.as_slice()));
+
+    let previews = RenderPreviews::new(&sprite);
+    assert_eq!(
+        previews
+            .render(0, None, false, PreviewPass::Canvas)
+            .unwrap(),
+        canvas
+    );
+    assert_eq!(
+        previews
+            .render(0, None, false, PreviewPass::OnionSkin)
+            .unwrap(),
+        exported
+    );
+
+    // Indexed render_indexed excludes reference layers.
+    let idx_img = |v: u8| Image::from_bytes(1, 1, Depth::Indexed, vec![v]).unwrap();
+    let mut idx = Sprite::from_image(idx_img(1)).unwrap();
+    idx.transparent = 0;
+    let idx_ref = idx.add_reference_layer().unwrap();
+    idx.init_reference_pixels(0, idx_ref, &[((0, 0), [2, 0, 0, 0])])
+        .unwrap();
+    assert_eq!(
+        idx.render_indexed(0, None, false).unwrap().pixel(0, 0),
+        Some([1].as_slice())
+    );
+
+    // Flatten excludes reference pixels.
+    let mut flat = sprite.clone();
+    let flat_id = flat.flatten_layers().unwrap();
+    assert_eq!(flat.layers().len(), 1);
+    assert_eq!(
+        flat.image(0, flat_id).unwrap().pixel(0, 0),
+        Some(blue.as_slice())
+    );
+    assert_eq!(
+        flat.image(0, flat_id).unwrap().pixel(1, 0),
+        Some([0, 0, 0, 0].as_slice())
+    );
+
+    // Explicitly passing pixel-edit Image cel via set_cel is ignored when guide hidden for canvas too.
+    sprite.set_layer_visible(guide, false).unwrap();
+    let hidden_canvas = sprite.render_with_reference(0, None, false, true).unwrap();
+    assert_eq!(hidden_canvas.pixel(1, 0), Some([0, 0, 0, 0].as_slice()));
+    let _ = pixel;
 }

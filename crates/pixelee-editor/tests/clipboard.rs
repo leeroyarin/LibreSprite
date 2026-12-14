@@ -15,6 +15,7 @@ use pixelee_editor::commands::clipboard::{
     Clipboard, ClipboardContent, ClipboardImage, MemoryClipboard, PasteTarget,
 };
 use pixelee_editor::commands::select::SelectCommand;
+use pixelee_editor::tools::{Brush, FillReference, PaintBucket, Picker};
 
 const CLEAR: Rgba = [0, 0, 0, 0];
 const BLACK: Rgba = [0, 0, 0, 255];
@@ -445,4 +446,133 @@ fn copy_cel_copies_the_current_cel() {
     // The copy replaces the whole cel.
     let cel = Cel::image(Image::from_bytes(1, 1, Depth::Rgba, RED.to_vec()).unwrap());
     assert_eq!(target.sprite().cel(0, ids[0]), Some(&cel));
+}
+
+#[test]
+fn reference_layer_flag_and_paste_special() {
+    let (mut src, layers) = make(4, 2, &[&[((0, 0), RED), ((1, 0), GREEN)]]);
+    src.set_selection(pixelee_core::Selection {
+        mask: Mask::from_rect(Rect {
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 1,
+        }),
+        visible: true,
+    });
+    let src_doc = open(src, layers[0]);
+    let mut clipboard = MemoryClipboard::default();
+    src_doc.copy_to(&mut clipboard).unwrap();
+
+    let (mut dst_sprite, dst_layers) = make(4, 2, &[&[((3, 1), BLUE)]]);
+    let base = dst_layers[0];
+    let mut dst = open(dst_sprite.clone(), base);
+    dst.paste_from(&mut clipboard, PasteTarget::ReferenceLayer)
+        .unwrap()
+        .unwrap();
+
+    let ref_id = dst.layer().unwrap();
+    assert_ne!(ref_id, base);
+    let ref_info = dst.sprite().layer(ref_id).unwrap();
+    assert!(ref_info.is_reference());
+    assert_eq!(ref_info.flags().bits() & LayerFlag::Reference as u16, 64);
+    assert_eq!(ref_info.opacity(), 255);
+    assert!(ref_info.visible() && ref_info.editable());
+
+    // Reference cel pixels are visible to eyedropper / canvas render, excluded from export render.
+    let cels_x = dst.sprite().cel(0, ref_id).unwrap().x as u16;
+    let cels_y = dst.sprite().cel(0, ref_id).unwrap().y as u16;
+    let mut picker = Picker;
+    assert_eq!(
+        dst.press(&mut picker, (cels_x, cels_y), BLACK)
+            .unwrap()
+            .picked,
+        Some(RED)
+    );
+    dst.release(&mut picker, BLACK).unwrap();
+    assert_eq!(
+        dst.sprite()
+            .render(0, None, false)
+            .unwrap()
+            .pixel(cels_x, cels_y),
+        Some(CLEAR.as_slice())
+    );
+
+    // Undo removes the pasted reference layer cleanly, Redo restores it.
+    dst.undo().unwrap();
+    assert_eq!(dst.sprite().layers().len(), 1);
+    assert_eq!(dst.sprite(), &dst_sprite);
+    dst.redo().unwrap();
+    assert_eq!(dst.sprite().layers().len(), 2);
+    assert!(dst.sprite().layers()[1].is_reference());
+    let _ = &mut dst_sprite;
+}
+
+#[test]
+fn reference_layer_exclusions() {
+    let (mut sprite, layers) = make(4, 2, &[&[((0, 0), BLUE)]]);
+    let base = layers[0];
+    let ref_id = sprite.add_reference_layer().unwrap();
+    sprite
+        .init_reference_pixels(0, ref_id, &[((1, 0), RED), ((2, 0), GREEN)])
+        .unwrap();
+
+    let mut doc = open(sprite, ref_id);
+
+    // Drawing, cut, and Paste InPlace are refused on reference layers.
+    let mut pencil = Brush::pencil();
+    assert!(doc.press(&mut pencil, (0, 0), GREEN).is_err());
+    doc.session_mut().select(SelectCommand::All).unwrap();
+    assert!(doc.session_mut().cut(0, ref_id, CLEAR).unwrap().is_none());
+    let copied = ClipboardImage::copy(doc.sprite(), 0, Some(base), false)
+        .unwrap()
+        .unwrap();
+    assert!(
+        doc.session_mut()
+            .paste_image(
+                0,
+                Some(ref_id),
+                &copied,
+                PasteTarget::InPlace,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 4,
+                    h: 2,
+                },
+            )
+            .is_err()
+    );
+
+    // Eyedropper picks from visible reference layer; PaintBucket(AllLayers) & copy_merged ignore it.
+    let mut picker = Picker;
+    let picked = doc.press(&mut picker, (1, 0), BLACK).unwrap().picked;
+    assert_eq!(picked, Some(RED));
+    doc.release(&mut picker, BLACK).unwrap();
+
+    doc.set_layer(base);
+    let mut bucket = PaintBucket::default();
+    bucket.set_reference(FillReference::AllLayers);
+    doc.press(&mut bucket, (1, 0), GREEN).unwrap();
+    doc.release(&mut bucket, GREEN).unwrap();
+    // Since reference pixel at (1,0) is excluded from AllLayers fill reference, fill at (1,0)
+    // treats (1,0)..(3,1) as contiguous transparent region and fills (2,0) too!
+    assert_eq!(
+        doc.sprite().image(0, base).unwrap().pixel(2, 0),
+        Some(GREEN.as_slice())
+    );
+    let merged = ClipboardImage::copy(doc.sprite(), 0, Some(base), true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(merged.image.pixel(1, 0), Some(GREEN.as_slice()));
+
+    // Moving a reference cel is allowed so artists can reposition their guide.
+    let before_x = doc.sprite().cel(0, ref_id).unwrap().x;
+    assert!(
+        doc.session_mut()
+            .move_cel(0, ref_id, 1, 0)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(doc.sprite().cel(0, ref_id).unwrap().x, before_x + 1);
 }

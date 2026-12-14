@@ -834,6 +834,17 @@ impl Sprite {
     }
 
     pub fn visible_layers(&self, selected: Option<LayerId>, show_all: bool) -> Vec<bool> {
+        self.visible_layers_with_reference(selected, show_all, false)
+    }
+
+    /// Resolves per-layer visibility for rendering, optionally including [`LayerFlag::Reference`]
+    /// layers (used for interactive canvas preview and eyedropper, excluded from export/flatten).
+    pub fn visible_layers_with_reference(
+        &self,
+        selected: Option<LayerId>,
+        show_all: bool,
+        include_reference: bool,
+    ) -> Vec<bool> {
         let mut groups = Vec::new();
         let mut visible = Vec::with_capacity(self.layers.len());
         for layer in &self.layers {
@@ -847,8 +858,9 @@ impl Sprite {
             let parent_selected = groups.last().is_some_and(|(_, _, selected)| *selected);
             let is_selected = selected == Some(layer.id());
             let in_selection = selected.is_none() || parent_selected || is_selected;
+            let allowed = include_reference || !layer.is_reference();
             let is_visible = show_all || (parent_visible && layer.visible()) || is_selected;
-            visible.push(in_selection && is_visible);
+            visible.push(allowed && in_selection && is_visible);
             if layer.is_group() {
                 groups.push((layer.level(), is_visible, parent_selected || is_selected));
             }
@@ -1066,6 +1078,13 @@ impl Sprite {
         self.add_layer(Layer::image(format!("Layer {}", self.layers.len() + 1)), 0)
     }
 
+    pub fn add_reference_layer(&mut self) -> Result<LayerId> {
+        self.add_layer(
+            Layer::reference(format!("Reference {}", self.layers.len() + 1)),
+            0,
+        )
+    }
+
     /// `color` in the sprite's pixel format. Indexed sprites use the closest
     /// opaque palette entry of `frame`, or the transparent index.
     pub fn native_color(&self, frame: u16, color: Rgba) -> Result<Vec<u8>> {
@@ -1130,10 +1149,33 @@ impl Sprite {
         self.write_pixels(frame, layer, &points, |index| pixels[index].1)
     }
 
+    /// Populates a newly created reference layer cel during Paste Special.
+    pub fn init_reference_pixels(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        pixels: &[((u16, u16), ink::Pixel)],
+    ) -> Result<bool> {
+        let layer_info = self.layer(layer).ok_or(Error::Invalid("missing layer"))?;
+        if !layer_info.is_reference()
+            || layer_info.is_group()
+            || layer_info.is_tilemap()
+            || !self.layer_effectively_editable(layer)
+        {
+            return Err(Error::Invalid("choose an editable reference layer"));
+        }
+        if self.cel(frame, layer).is_some() {
+            return Err(Error::Invalid("cannot draw on a reference layer"));
+        }
+        let points: Vec<_> = pixels.iter().map(|(point, _)| *point).collect();
+        self.write_pixels(frame, layer, &points, |index| pixels[index].1)
+    }
+
     fn paint_layer(&self, layer: LayerId) -> Result<()> {
         let layer_info = self.layer(layer).ok_or(Error::Invalid("missing layer"))?;
         if layer_info.is_group()
             || layer_info.is_tilemap()
+            || layer_info.is_reference()
             || !self.layer_effectively_editable(layer)
         {
             return Err(Error::Invalid("choose an editable image layer"));

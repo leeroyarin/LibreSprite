@@ -141,6 +141,13 @@ impl Layer {
         layer
     }
 
+    /// An image layer flagged as a non-exported reference guide (`LayerFlag::Reference`).
+    pub fn reference(name: impl Into<String>) -> Self {
+        let mut layer = Self::image(name);
+        layer.flags.set(LayerFlag::Reference, true);
+        layer
+    }
+
     pub fn group(name: impl Into<String>) -> Self {
         Self {
             group: true,
@@ -230,6 +237,10 @@ impl Layer {
 
     pub fn is_smart_object(&self) -> bool {
         self.smart_object.is_some()
+    }
+
+    pub fn is_reference(&self) -> bool {
+        self.flags.contains(LayerFlag::Reference)
     }
 
     pub fn level(&self) -> u16 {

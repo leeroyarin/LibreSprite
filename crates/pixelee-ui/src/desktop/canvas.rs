@@ -42,7 +42,7 @@ impl Canvas {
             self.invalidate_all();
         }
         self.revision = Some(revision);
-        let current = self.current.refresh(ctx, sprite, frame, "sprite");
+        let current = self.current.refresh(ctx, sprite, frame, "sprite", true);
         self.visible_onion.clear();
         self.visible_onion
             .extend(onion.frames(frame, (sprite.frames().len() - 1) as u16));
@@ -58,7 +58,7 @@ impl Canvas {
                     .onion
                     .entry(frame)
                     .or_default()
-                    .refresh(ctx, sprite, frame, "onion");
+                    .refresh(ctx, sprite, frame, "onion", false);
             }
         }
         current
@@ -144,7 +144,14 @@ impl FrameCache {
         };
     }
 
-    fn refresh(&mut self, ctx: &Context, sprite: &Sprite, frame: u16, label: &str) -> Result<()> {
+    fn refresh(
+        &mut self,
+        ctx: &Context,
+        sprite: &Sprite,
+        frame: u16,
+        label: &str,
+        include_reference: bool,
+    ) -> Result<()> {
         if self.frame != Some(frame) {
             self.frame = Some(frame);
             self.damage = Damage::Full;
@@ -154,7 +161,7 @@ impl FrameCache {
             return Ok(());
         }
 
-        let result = self.render(ctx, sprite, frame, label, damage);
+        let result = self.render(ctx, sprite, frame, label, damage, include_reference);
         if result.is_err() {
             self.rendered = None;
         }
@@ -168,11 +175,13 @@ impl FrameCache {
         frame: u16,
         label: &str,
         damage: Damage,
+        include_reference: bool,
     ) -> Result<()> {
         if let Damage::Area(area) = damage
             && let Some(rendered) = &mut self.rendered
         {
-            let patch = sprite.render_region(frame, None, false, area)?;
+            let patch =
+                sprite.render_region_with_reference(frame, None, false, area, include_reference)?;
             rendered.image.blit(&patch, area.x, area.y)?;
             rendered.texture.set_partial(
                 [area.x as usize, area.y as usize],
@@ -180,7 +189,7 @@ impl FrameCache {
                 TextureOptions::NEAREST,
             );
         } else {
-            let image = sprite.render(frame, None, false)?;
+            let image = sprite.render_with_reference(frame, None, false, include_reference)?;
             let pixels = color_image(&image);
             match &mut self.rendered {
                 Some(rendered) => {

@@ -238,7 +238,7 @@ impl MovingPixels {
             None => {
                 let layer = layer.ok_or(Error::Invalid("missing layer"))?;
                 let info = sprite.layer(layer).ok_or(Error::Invalid("missing layer"))?;
-                if info.is_group() || info.is_tilemap() {
+                if info.is_group() || info.is_tilemap() || info.is_reference() {
                     return Err(Error::Invalid("choose an image layer"));
                 }
                 if !sprite.layer_effectively_visible(layer) {
@@ -844,7 +844,13 @@ pub(crate) fn cel_movement_error(
 fn editable_layer(sprite: &Sprite, layer: LayerId) -> Result<&Layer> {
     crate::smart_object::refuse_pixels(sprite, layer)?;
     match sprite.layer(layer) {
-        Some(info) if !info.is_group() && sprite.layer_effectively_editable(layer) => Ok(info),
+        Some(info)
+            if !info.is_group()
+                && !info.is_reference()
+                && sprite.layer_effectively_editable(layer) =>
+        {
+            Ok(info)
+        }
         _ => Err(Error::Invalid("choose an editable image layer")),
     }
 }

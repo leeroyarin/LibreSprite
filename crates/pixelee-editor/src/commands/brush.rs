@@ -140,7 +140,11 @@ impl Document {
         };
         // Painting refuses locked layers, which LibreSprite would clear, and
         // Smart Objects.
-        if info.is_group() || !sprite.layer_effectively_editable(layer) || info.is_smart_object() {
+        if info.is_group()
+            || !sprite.layer_effectively_editable(layer)
+            || info.is_smart_object()
+            || info.is_reference()
+        {
             return Ok(None);
         }
         let mut value = [0; 4];

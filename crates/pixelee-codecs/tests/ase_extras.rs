@@ -1234,3 +1234,37 @@ fn cel_z_index_round_trips() {
     let reopened_raw = ase::decode(raw_buf.into_inner()).unwrap().sprite;
     assert_eq!(reopened_raw, sprite);
 }
+
+#[test]
+fn reference_layer_flag_round_trips() {
+    let mut sprite = Sprite::blank(2, 2, Depth::Rgba).unwrap();
+    let base = sprite.layer_id_at(0).unwrap();
+    sprite.paint(0, base, &[(0, 0)], [10, 20, 30, 255]).unwrap();
+    let ref_id = sprite.add_reference_layer().unwrap();
+    sprite
+        .init_reference_pixels(0, ref_id, &[((1, 1), [255, 0, 0, 255])])
+        .unwrap();
+
+    let bytes = Project::new(sprite.clone())
+        .to_bytes("ase")
+        .unwrap()
+        .primary;
+    let reopened = Project::from_bytes("ase", bytes).unwrap().sprite;
+    assert_eq!(reopened, sprite);
+    let guide = reopened.layer(ref_id).unwrap();
+    assert!(guide.is_reference());
+    assert_eq!(guide.flags().bits() & LayerFlag::Reference as u16, 64);
+    assert_eq!(guide.opacity(), 255);
+    // Exported render excludes the reference layer even after ASE reopen.
+    assert_eq!(
+        reopened.render(0, None, false).unwrap().pixel(1, 1),
+        Some([0, 0, 0, 0].as_slice())
+    );
+    assert_eq!(
+        reopened
+            .render_with_reference(0, None, false, true)
+            .unwrap()
+            .pixel(1, 1),
+        Some([255, 0, 0, 255].as_slice())
+    );
+}
