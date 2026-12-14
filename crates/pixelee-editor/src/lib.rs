@@ -9,6 +9,7 @@ pub mod commands;
 mod document;
 pub mod filters;
 mod geometry;
+pub mod recovery;
 mod session;
 pub mod smart_object;
 pub mod state_json;

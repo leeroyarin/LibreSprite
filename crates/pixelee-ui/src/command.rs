@@ -16,6 +16,7 @@ pub enum Command {
     OpenWithApp,
     OpenInFolder,
     RepeatLastExport,
+    ReopenClosedFile,
     CloseAll,
     Redo,
     Undo,
@@ -291,6 +292,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         group: Group::File,
         toolbar: false,
         shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::ReopenClosedFile,
+        legacy_id: "ReopenClosedFile",
+        label: "Reopen Closed File",
+        group: Group::File,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::PrimaryShift,
+            key: "T",
+        }],
     },
     CommandSpec {
         command: Command::CloseAll,

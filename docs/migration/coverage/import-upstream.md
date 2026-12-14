@@ -193,5 +193,5 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 | Transactions | A script transaction is one undo step, and an error inside it rolls everything back. | `script_transaction_is_one_undo_step` | P35 | Ignored (awaiting P35) |
 | Layouts | Default and mirrored layouts, a saved user layout, and the timeline on each edge. | `workspace_layouts` | P36 | Ignored (awaiting P36) |
 | Run Command | Running a command by name, a math expression and an inline script. | `run_command_window` | P36 | Ignored (awaiting P36) |
-| Recovery | Reopen the last closed file; keep edited sprites between sessions for the set number of days; recover after a crash mid-stroke. | `data_recovery_options` | P37 | Ignored (awaiting P37) |
-| Recovery timing | Retention and the timing for keeping closed sprites in memory. | `data_recovery_retention_timing` | P37 | Observe first (14) |
+| Recovery | Reopen the last closed file; keep edited sprites between sessions for the set number of days; recover after a crash mid-stroke. | `data_recovery_options` | P37 | Covered (`pixelee-editor/tests/recovery.rs`, `pixelee-ui/src/desktop.rs`) |
+| Recovery timing | Retention and the timing for keeping closed sprites in memory. | `data_recovery_retention_timing` | P37 | Covered (`pixelee-editor/tests/recovery.rs`, `pixelee-ui/src/profile.rs`) |

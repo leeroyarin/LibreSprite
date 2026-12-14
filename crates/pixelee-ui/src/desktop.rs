@@ -1197,6 +1197,7 @@ struct Editor {
     /// The Timeline was clicked after the canvas, so Esc and Cut act on its range.
     timeline_focus: bool,
     handles: handles::HandleState,
+    closed_cache: pixelee_editor::recovery::ClosedSpriteCache,
     frame_hook: Option<Box<dyn crate::FrameHook>>,
 }
 
@@ -1291,6 +1292,7 @@ impl Editor {
             pending_fullscreen: None,
             timeline_focus: false,
             handles: handles::HandleState::default(),
+            closed_cache: pixelee_editor::recovery::ClosedSpriteCache::default(),
             frame_hook: None,
         };
         if let Some(error) = layout_error {
@@ -1462,6 +1464,36 @@ impl Editor {
         self.create_sprite(self.new_sprite_defaults());
     }
 
+    fn reopen_closed_file(&mut self) {
+        let now = pixelee_editor::recovery::unix_now_secs();
+        match self
+            .closed_cache
+            .reopen_last(now, &self.preferences.recovery)
+        {
+            Ok(Some(reopened)) => {
+                let path = reopened.path;
+                let mut doc = Document::new(
+                    Project::new(reopened.document.sprite().clone()),
+                    path.clone(),
+                );
+                doc.editor = reopened.document;
+                doc.site = (doc.editor.frame(), doc.editor.layer());
+                self.push_document(doc);
+                self.home_open = false;
+                if let Some(ref opened) = path {
+                    self.record_recent(opened);
+                }
+                self.status = if reopened.from_memory {
+                    format!("Reopened {} from memory", reopened.title)
+                } else {
+                    format!("Reopened {}", reopened.title)
+                };
+            }
+            Ok(None) => self.status = String::from("No closed file to reopen"),
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
     fn create_sprite(&mut self, draft: crate::dialogs::NewSprite) {
         let mut sprite = match draft.sprite() {
             Ok(sprite) => sprite,
@@ -1586,9 +1618,19 @@ impl Editor {
         let removed = self.views.remove(view_index);
         if self.view_count_for_doc(removed.doc_id) == 0 {
             let doc_idx = self.doc_index(removed.doc_id);
-            self.documents.remove(doc_idx);
+            let entry = self.documents.remove(doc_idx);
             self.layers.forget_document(removed.doc_id);
             self.colors.forget_document(removed.doc_id);
+            if entry.doc.path.is_some() || entry.doc.dirty() {
+                let title = entry.doc.name();
+                self.closed_cache.record_close(
+                    entry.doc.editor,
+                    entry.doc.path,
+                    title,
+                    pixelee_editor::recovery::unix_now_secs(),
+                    &self.preferences.recovery,
+                );
+            }
         }
         if self.views.is_empty() {
             self.new_document();
@@ -2209,6 +2251,7 @@ impl Editor {
             Command::OpenWithApp => self.show_associated(false),
             Command::OpenInFolder => self.show_associated(true),
             Command::RepeatLastExport => self.repeat_last_export(window),
+            Command::ReopenClosedFile => self.reopen_closed_file(),
             Command::CloseAll => self.request_close_documents(false),
             Command::Undo => self.undo(false),
             Command::Redo => self.undo(true),
@@ -5486,6 +5529,77 @@ mod tests {
         assert_eq!(
             editor.doc().editor.sprite().grid(),
             pixelee_core::SpriteGrid::new(-4, 3, 6, 8)
+        );
+    }
+
+    #[test]
+    fn reopen_closed_file_restores_memory_history_and_disk_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("saved.png");
+        let mut sprite = pixelee_core::Sprite::blank(2, 2, pixelee_core::Depth::Rgba).unwrap();
+        let layer = sprite.layers()[0].id();
+        sprite
+            .paint_native(0, layer, &[((0, 0), [255, 0, 0, 255])])
+            .unwrap();
+        pixelee_codecs::save_frame(&sprite, 0, &file).unwrap();
+
+        let mut editor = test_editor(Vec::new());
+        assert!(editor.open(file.clone()));
+        assert!(editor.documents.len() == 2);
+        let active_id = editor.views[editor.active_view].id;
+        let doc_layer = editor.doc().editor.layer().unwrap();
+        editor
+            .doc_mut()
+            .editor
+            .session_mut()
+            .paint(0, doc_layer, &[(1, 1)], [0, 255, 0, 255])
+            .unwrap();
+        editor.force_close_view_by_id(active_id);
+        assert_eq!(editor.documents.len(), 1);
+
+        // Reopen from memory preserves unsaved edit and undo history.
+        editor.dispatch(Command::ReopenClosedFile, None);
+        assert_eq!(editor.documents.len(), 2);
+        assert_eq!(editor.doc().path.as_deref(), Some(file.as_path()));
+        assert!(editor.doc().dirty());
+        assert_eq!(
+            editor
+                .doc()
+                .editor
+                .sprite()
+                .render(0, None, false)
+                .unwrap()
+                .pixel(1, 1),
+            Some([0, 255, 0, 255].as_slice())
+        );
+        editor.undo(false);
+        assert_eq!(
+            editor
+                .doc()
+                .editor
+                .sprite()
+                .render(0, None, false)
+                .unwrap()
+                .pixel(1, 1),
+            Some([0, 0, 0, 0].as_slice())
+        );
+
+        // With memory caching disabled, closing and reopening reads the file back from disk.
+        editor.preferences.recovery.keep_closed_in_memory = false;
+        let view_id = editor.views[editor.active_view].id;
+        editor.force_close_view_by_id(view_id);
+        editor.dispatch(Command::ReopenClosedFile, None);
+        assert_eq!(editor.documents.len(), 2);
+        assert!(!editor.doc().dirty());
+        assert_eq!(
+            editor
+                .doc()
+                .editor
+                .sprite()
+                .render(0, None, false)
+                .unwrap()
+                .pixel(0, 0),
+            Some([255, 0, 0, 255].as_slice())
         );
     }
 }

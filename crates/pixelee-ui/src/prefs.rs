@@ -64,6 +64,7 @@ pub(crate) struct Preferences {
     pub(crate) theme: Theme,
     pub(crate) timeline: crate::timeline::DisplayOptions,
     pub(crate) playback: crate::timeline::PlaybackOptions,
+    pub(crate) recovery: pixelee_editor::recovery::RecoveryConfig,
 }
 
 impl Default for Preferences {
@@ -76,6 +77,7 @@ impl Default for Preferences {
             theme: Theme::Pixelee,
             timeline: Default::default(),
             playback: Default::default(),
+            recovery: Default::default(),
         }
     }
 }
@@ -166,6 +168,52 @@ fn general(ui: &mut egui::Ui, draft: &mut Preferences, imported_skin: bool) {
         .on_hover_text(
             "Apply flips, rotations and other transforms to the selected timeline range.",
         );
+    ui.separator();
+    ui.checkbox(
+        &mut draft.recovery.enabled,
+        "Automatically save recovery data",
+    )
+    .on_hover_text("Periodically snapshot edited sprites for crash recovery.");
+    ui.add_enabled_ui(draft.recovery.enabled, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Save every");
+            let mut mins = (draft.recovery.period_seconds / 60).max(1) as u16;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut mins)
+                        .range(1..=1440)
+                        .suffix(" min"),
+                )
+                .changed()
+            {
+                draft.recovery.period_seconds = u64::from(mins) * 60;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.checkbox(
+                &mut draft.recovery.keep_edited_sprite_data,
+                "Keep edited sprite data for",
+            );
+            ui.add_enabled(
+                draft.recovery.keep_edited_sprite_data,
+                egui::DragValue::new(&mut draft.recovery.keep_edited_days)
+                    .range(0..=365)
+                    .suffix(" days"),
+            );
+        });
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(
+            &mut draft.recovery.keep_closed_in_memory,
+            "Keep closed sprites in memory for",
+        );
+        ui.add_enabled(
+            draft.recovery.keep_closed_in_memory,
+            egui::DragValue::new(&mut draft.recovery.keep_closed_minutes)
+                .range(0..=1440)
+                .suffix(" min"),
+        );
+    });
 }
 
 fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft) {

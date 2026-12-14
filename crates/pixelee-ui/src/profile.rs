@@ -130,6 +130,24 @@ impl Profile {
                     rewind: settings["playback_rewind"].as_bool().unwrap_or(false),
                     subtags: settings["playback_subtags"].as_bool().unwrap_or(false),
                 },
+                recovery: pixelee_editor::recovery::RecoveryConfig {
+                    enabled: settings["data_recovery"].as_bool().unwrap_or(true),
+                    period_seconds: settings["data_recovery_period"].as_u64().unwrap_or(120),
+                    keep_edited_sprite_data: settings["keep_edited_sprite_data"]
+                        .as_bool()
+                        .unwrap_or(true),
+                    keep_edited_days: settings["keep_edited_sprite_data_for"]
+                        .as_u64()
+                        .and_then(|v| u16::try_from(v).ok())
+                        .unwrap_or(7),
+                    keep_closed_in_memory: settings["keep_closed_sprite_on_memory"]
+                        .as_bool()
+                        .unwrap_or(true),
+                    keep_closed_minutes: settings["keep_closed_sprite_on_memory_for"]
+                        .as_u64()
+                        .and_then(|v| u32::try_from(v).ok())
+                        .unwrap_or(15),
+                },
             },
         })
     }
@@ -203,6 +221,12 @@ fn merge_preferences(settings: &mut Value, prefs: Preferences) {
     settings["playback_all"] = json!(prefs.playback.all);
     settings["playback_rewind"] = json!(prefs.playback.rewind);
     settings["playback_subtags"] = json!(prefs.playback.subtags);
+    settings["data_recovery"] = json!(prefs.recovery.enabled);
+    settings["data_recovery_period"] = json!(prefs.recovery.period_seconds);
+    settings["keep_edited_sprite_data"] = json!(prefs.recovery.keep_edited_sprite_data);
+    settings["keep_edited_sprite_data_for"] = json!(prefs.recovery.keep_edited_days);
+    settings["keep_closed_sprite_on_memory"] = json!(prefs.recovery.keep_closed_in_memory);
+    settings["keep_closed_sprite_on_memory_for"] = json!(prefs.recovery.keep_closed_minutes);
 }
 
 fn write(path: &Path, value: &Value) -> Result<()> {
@@ -395,6 +419,14 @@ fn preferences_round_trip_without_losing_unrelated_profile_data() {
             rewind: true,
             subtags: true,
         },
+        recovery: pixelee_editor::recovery::RecoveryConfig {
+            enabled: false,
+            period_seconds: 300,
+            keep_edited_sprite_data: false,
+            keep_edited_days: 3,
+            keep_closed_in_memory: false,
+            keep_closed_minutes: 30,
+        },
     };
     let bindings = crate::prefs::Bindings::from([
         ("Undo".into(), Some("Ctrl+Z".into())),
@@ -405,6 +437,7 @@ fn preferences_round_trip_without_losing_unrelated_profile_data() {
     let loaded = Profile::load_at(path.path().to_owned(), legacy.path()).unwrap();
     assert!(loaded.preferences.timeline == prefs.timeline);
     assert!(loaded.preferences.playback == prefs.playback);
+    assert_eq!(loaded.preferences.recovery, prefs.recovery);
     let settings: Value =
         serde_json::from_slice(&read(&path.path().join("settings.json")).unwrap()).unwrap();
     assert_eq!(settings["width"], 96);

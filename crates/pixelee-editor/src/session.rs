@@ -137,6 +137,11 @@ impl Session {
         self.saved_revision = self.state_revision;
     }
 
+    /// Marks the session dirty (used when reopening unsaved recovery snapshots).
+    pub fn mark_unsaved(&mut self) {
+        self.saved_revision = u64::MAX;
+    }
+
     pub fn save_ase(&mut self, path: &Path) -> Result<()> {
         self.project.save_ase(&self.history.sprite, path)?;
         self.mark_saved();
