@@ -29,6 +29,7 @@ use pixelee_codecs::{
 };
 use pixelee_core::{CelRange, Image, LayerId, PickMode, RangePick, Rgba, Sprite, TiledMode};
 use pixelee_editor::commands::clipboard::MemoryClipboard;
+use pixelee_editor::commands::frame::{CelAddress, FrameCommand, TimelineImport};
 use pixelee_editor::commands::layer::LayerCommand;
 use pixelee_editor::commands::palette::{PaletteCommand, palette_remap, remap_is_for_8bit};
 use pixelee_editor::{Button as ToolButton, Feedback, Point, Tool, tools::Symmetry};
@@ -133,6 +134,15 @@ pub fn run_with_hook(
     }
 
     let mut event_pump = sdl.event_pump().map_err(|error| error.to_string())?;
+    let drop_position = match pixelee_platform::FileDropPosition::watch(&window) {
+        Ok(watcher) => Some(watcher),
+        Err(error) => {
+            editor.append_status(&format!(
+                "Could not track native file drop targets. {error}"
+            ));
+            None
+        }
+    };
     let start = Instant::now();
     let mut modifiers = Modifiers::NONE;
     let mut raw_input = egui::RawInput::default();
@@ -204,6 +214,17 @@ pub fn run_with_hook(
         }
 
         let pixels_per_point = window.display_scale().max(1.0);
+        editor.drop_position = if raw_input.dropped_files.is_empty() {
+            None
+        } else {
+            drop_position
+                .as_ref()
+                .and_then(|watcher| watcher.take())
+                .map(|(x, y)| {
+                    let scale = window.pixel_density() / pixels_per_point;
+                    Pos2::new(x * scale, y * scale)
+                })
+        };
         let (w_px, h_px) = window.size_in_pixels();
         let w_px = w_px.max(1);
         let h_px = h_px.max(1);
@@ -1062,6 +1083,7 @@ struct Document {
     range: Option<CelRange>,
     /// Where Shift spans start: the last plain or Ctrl pick.
     anchor: Option<RangePick>,
+    tag_focus: Option<usize>,
     /// The active frame and layer the range was last checked against.
     site: (u16, Option<LayerId>),
 }
@@ -1083,6 +1105,7 @@ impl Document {
             editor,
             range: None,
             anchor: None,
+            tag_focus: None,
             site,
         }
     }
@@ -1145,6 +1168,7 @@ struct Editor {
     space_panned: bool,
     preview: PreviewState,
     preview_playback: Option<Playback>,
+    drop_position: Option<Pos2>,
     fullscreen_preview: FullscreenPreviewState,
     about_open: bool,
     preferences: crate::prefs::Preferences,
@@ -1239,6 +1263,7 @@ impl Editor {
             space_panned: false,
             preview: PreviewState::default(),
             preview_playback: None,
+            drop_position: None,
             fullscreen_preview: FullscreenPreviewState::default(),
             about_open: false,
             preferences,
@@ -2493,17 +2518,27 @@ impl Editor {
     fn toggle_play(&mut self) {
         self.finish_gesture();
         self.preview_playback = None;
-        self.playback = if self.playback.is_some() {
-            None
+        if let Some(playback) = self.playback.take() {
+            playback.stop(&mut self.doc_mut().editor);
         } else {
-            Some(Playback::start(&self.doc().editor, Instant::now()))
-        };
+            let options = self.preferences.playback;
+            let doc = self.doc_mut();
+            let focus = doc.tag_focus;
+            self.playback = Some(Playback::begin(
+                &mut doc.editor,
+                Instant::now(),
+                options,
+                focus,
+            ));
+        }
     }
 
     fn advance(&mut self, ctx: &egui::Context) {
         let index = self.doc_index(self.views[self.active_view].doc_id);
-        if let Some(playback) = &mut self.playback {
-            playback.tick(&mut self.documents[index].doc.editor, ctx, Instant::now());
+        if let Some(playback) = &mut self.playback
+            && !playback.tick(&mut self.documents[index].doc.editor, ctx, Instant::now())
+        {
+            self.playback = None;
         }
     }
 
@@ -2854,17 +2889,24 @@ impl Editor {
         }
     }
 
-    fn timeline(&mut self, ui: &mut egui::Ui) {
+    fn timeline(&mut self, ui: &mut egui::Ui, files: &mut Vec<PathBuf>) {
+        let old_playback = self.preferences.playback;
         ui.horizontal_wrapped(|ui| {
             ui.heading("Timeline");
-            let label = if self.playback.is_some() {
-                "Pause"
-            } else {
-                "Play"
-            };
-            if ui.button(label).clicked() {
+            let playing = self.playback.is_some();
+            if crate::dialogs::icon_button(
+                ui,
+                if playing { "■" } else { "▶" },
+                if playing { "Stop" } else { "Play" },
+                "Start or stop timeline playback",
+            )
+            .clicked()
+            {
                 self.dispatch(Command::Playback, None);
             }
+            ui.menu_button("…", |ui| self.preferences.playback.controls(ui))
+                .response
+                .on_hover_text("Playback options");
             if ui.button("+ Frame").clicked() {
                 self.dispatch(Command::AddFrame, None);
             }
@@ -2904,8 +2946,75 @@ impl Editor {
             self.timeline_focus = true;
         }
         let doc = self.doc();
-        if let Some(action) = timeline::grid(ui, doc_id, &doc.editor, doc.range.as_ref()) {
-            self.apply_timeline_action(action);
+        let display = self.preferences.timeline;
+        let mut options = timeline::GridOptions {
+            display,
+            focus: doc.tag_focus,
+            drop_position: (!files.is_empty()).then_some(self.drop_position).flatten(),
+        };
+        let action = timeline::grid(ui, doc_id, &doc.editor, doc.range.as_ref(), &mut options);
+        if display != options.display || old_playback != self.preferences.playback {
+            self.preferences.timeline = options.display;
+            if let Some(profile) = &mut self.profile {
+                match profile.save_preferences(self.preferences, &self.bindings) {
+                    Ok(()) => profile.preferences = self.preferences,
+                    Err(error) => {
+                        self.status = format!("Could not save timeline preferences. {error}")
+                    }
+                }
+            }
+        }
+        match action {
+            Some(timeline::Action::Drop(target)) => {
+                self.import_timeline(target, std::mem::take(files))
+            }
+            Some(action) => self.apply_timeline_action(action),
+            None => {}
+        }
+    }
+
+    fn import_timeline(&mut self, target: timeline::DropTarget, paths: Vec<PathBuf>) {
+        if self.dragging() {
+            self.status = "Finish the current drag before importing files.".to_owned();
+            return;
+        }
+        let doc = &self.doc().editor;
+        let target = match target {
+            timeline::DropTarget::Cel(at) => TimelineImport::Cels(at),
+            timeline::DropTarget::Frames(frame) => {
+                let Some(layer) = doc.layer() else {
+                    self.status =
+                        "Select an editable image layer before dropping files on a frame."
+                            .to_owned();
+                    return;
+                };
+                TimelineImport::Frames(CelAddress { frame, layer })
+            }
+            timeline::DropTarget::Layer(layer) => TimelineImport::Layers(CelAddress {
+                frame: doc.frame(),
+                layer,
+            }),
+        };
+        let projects = paths
+            .iter()
+            .map(|path| {
+                let project = Project::open(path)
+                    .map_err(|error| format!("Could not import {}. {error}", path.display()))?;
+                Ok((
+                    path.file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    project,
+                ))
+            })
+            .collect::<std::result::Result<Vec<_>, String>>();
+        match projects {
+            Ok(files) => self.apply_timeline_action(timeline::Action::Edit(FrameCommand::Import {
+                target,
+                files,
+            })),
+            Err(error) => self.status = error,
         }
     }
 
@@ -2940,6 +3049,12 @@ impl Editor {
                 let draft = TagDraft::edit(index, &self.doc().editor.sprite().tags()[index]);
                 self.open_tag_dialog(draft);
             }
+            timeline::Action::NewTag(frame) => self.open_tag_dialog(TagDraft::new(frame)),
+            timeline::Action::Focus(band) => {
+                let focused = &mut self.doc_mut().tag_focus;
+                *focused = (*focused != Some(band)).then_some(band);
+            }
+            timeline::Action::Drop(_) => {}
         }
     }
 
@@ -3536,10 +3651,21 @@ impl Editor {
         }
         let now = Instant::now();
         let index = self.doc_index(self.views[self.active_view].doc_id);
-        let editor = &mut self.documents[index].doc.editor;
-        self.preview_playback
-            .get_or_insert_with(|| Playback::start(editor, now))
-            .tick(editor, ctx, now);
+        let doc = &mut self.documents[index].doc;
+        let focus = doc.tag_focus;
+        let options = timeline::PlaybackOptions {
+            all: false,
+            ..self.preferences.playback
+        };
+        let editor = &mut doc.editor;
+        if !self
+            .preview_playback
+            .get_or_insert_with(|| Playback::begin(editor, now, options, focus))
+            .tick(editor, ctx, now)
+        {
+            self.preview_playback = None;
+            self.preview.playing = false;
+        }
     }
 
     fn preview_window(&mut self, ctx: &egui::Context) {
@@ -3623,7 +3749,11 @@ impl Editor {
         self.preview.open = open;
         if !open {
             self.preview.playing = false;
-            self.preview_playback = None;
+        }
+        if !self.preview.playing
+            && let Some(playback) = self.preview_playback.take()
+        {
+            playback.stop(&mut self.doc_mut().editor);
         }
     }
 
@@ -3892,6 +4022,7 @@ impl Editor {
     fn ui(&mut self, ui: &mut egui::Ui, window: Option<&Window>) {
         let ctx = ui.ctx().clone();
         self.run_frame_hook(&ctx);
+        let mut files = Vec::new();
         if std::mem::take(&mut self.close_requested) {
             self.request_close_documents(true);
         }
@@ -3920,8 +4051,14 @@ impl Editor {
                 self.shortcuts(&ctx, window);
                 self.advance(&ctx);
                 self.advance_preview(&ctx);
-                let files = ctx.input(|input| input.raw.dropped_files.clone());
-                self.open_paths(files.iter().map(|file| file.path().to_path_buf()));
+                files = ctx.input(|input| {
+                    input
+                        .raw
+                        .dropped_files
+                        .iter()
+                        .map(|file| file.path().to_path_buf())
+                        .collect()
+                });
             }
         }
         let chrome = self.layout_mode.shows_chrome() || self.home_open;
@@ -3970,7 +4107,10 @@ impl Editor {
         if self.timeline_visible && self.layout_mode.shows_context() {
             self.layout
                 .timeline_panel()
-                .show(ui, |ui| self.timeline(ui));
+                .show(ui, |ui| self.timeline(ui, &mut files));
+        }
+        if !files.is_empty() {
+            self.open_paths(files);
         }
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
         if self.pending_close_document().is_none()

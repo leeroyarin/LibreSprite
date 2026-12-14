@@ -110,6 +110,26 @@ impl Profile {
                     .unwrap_or(8.0) as f32,
                 onion: settings["onion"].as_bool().unwrap_or(false),
                 range_transforms: settings["range_transforms"].as_bool().unwrap_or(true),
+                timeline: crate::timeline::DisplayOptions {
+                    thumbnails: crate::timeline::ThumbnailSize::from_label(
+                        settings["timeline_thumbnail_size"]
+                            .as_str()
+                            .unwrap_or_default(),
+                    ),
+                    overlay: settings["timeline_thumbnail_overlay"]
+                        .as_bool()
+                        .unwrap_or(false),
+                    first_number: settings["timeline_first_frame"]
+                        .as_u64()
+                        .and_then(|number| u16::try_from(number).ok())
+                        .unwrap_or(1),
+                },
+                playback: crate::timeline::PlaybackOptions {
+                    once: settings["playback_once"].as_bool().unwrap_or(false),
+                    all: settings["playback_all"].as_bool().unwrap_or(false),
+                    rewind: settings["playback_rewind"].as_bool().unwrap_or(false),
+                    subtags: settings["playback_subtags"].as_bool().unwrap_or(false),
+                },
             },
         })
     }
@@ -176,6 +196,13 @@ fn merge_preferences(settings: &mut Value, prefs: Preferences) {
     settings["onion"] = json!(prefs.onion);
     settings["range_transforms"] = json!(prefs.range_transforms);
     settings["theme"] = json!(prefs.theme.name());
+    settings["timeline_thumbnail_size"] = json!(prefs.timeline.thumbnails.label());
+    settings["timeline_thumbnail_overlay"] = json!(prefs.timeline.overlay);
+    settings["timeline_first_frame"] = json!(prefs.timeline.first_number);
+    settings["playback_once"] = json!(prefs.playback.once);
+    settings["playback_all"] = json!(prefs.playback.all);
+    settings["playback_rewind"] = json!(prefs.playback.rewind);
+    settings["playback_subtags"] = json!(prefs.playback.subtags);
 }
 
 fn write(path: &Path, value: &Value) -> Result<()> {
@@ -357,12 +384,27 @@ fn preferences_round_trip_without_losing_unrelated_profile_data() {
         onion: true,
         range_transforms: false,
         theme: Theme::Light,
+        timeline: crate::timeline::DisplayOptions {
+            thumbnails: crate::timeline::ThumbnailSize::Large,
+            overlay: true,
+            first_number: 12,
+        },
+        playback: crate::timeline::PlaybackOptions {
+            once: true,
+            all: true,
+            rewind: true,
+            subtags: true,
+        },
     };
     let bindings = crate::prefs::Bindings::from([
         ("Undo".into(), Some("Ctrl+Z".into())),
         ("Redo".into(), None),
     ]);
     profile.save_preferences(prefs, &bindings).unwrap();
+    let legacy = tempfile::tempdir().unwrap();
+    let loaded = Profile::load_at(path.path().to_owned(), legacy.path()).unwrap();
+    assert!(loaded.preferences.timeline == prefs.timeline);
+    assert!(loaded.preferences.playback == prefs.playback);
     let settings: Value =
         serde_json::from_slice(&read(&path.path().join("settings.json")).unwrap()).unwrap();
     assert_eq!(settings["width"], 96);

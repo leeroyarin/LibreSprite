@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Platform FFI isolation for OpenGL loading and SDL3 clipboard access.
+//! Platform FFI isolation for OpenGL and SDL3 desktop integration.
 
 #![deny(unsafe_code)]
 
@@ -13,7 +13,73 @@ use sdl3::sys::clipboard::{
 use sdl3::sys::stdinc::SDL_free;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+/// Observes SDL file-drop coordinates, which the Rust event wrapper omits.
+pub struct FileDropPosition {
+    state: Box<DropPositionState>,
+}
+
+struct DropPositionState {
+    window: u32,
+    position: Mutex<Option<(f32, f32)>>,
+}
+
+#[allow(unsafe_code)]
+impl FileDropPosition {
+    pub fn watch(window: &sdl3::video::Window) -> Result<Self, String> {
+        let watcher = Self {
+            state: Box::new(DropPositionState {
+                window: window.id(),
+                position: Mutex::new(None),
+            }),
+        };
+        // SAFETY: The callback state lives at a stable address until the watch is removed.
+        if unsafe { sdl3::sys::events::SDL_AddEventWatch(Some(Self::capture), watcher.userdata()) }
+        {
+            Ok(watcher)
+        } else {
+            Err(sdl3::get_error().to_string())
+        }
+    }
+
+    pub fn take(&self) -> Option<(f32, f32)> {
+        self.state.position.lock().ok()?.take()
+    }
+
+    fn userdata(&self) -> *mut c_void {
+        std::ptr::from_ref(self.state.as_ref()).cast_mut().cast()
+    }
+
+    unsafe extern "C" fn capture(
+        userdata: *mut c_void,
+        event: *mut sdl3::sys::events::SDL_Event,
+    ) -> bool {
+        use sdl3::sys::events::SDL_EVENT_DROP_FILE;
+
+        // SAFETY: SDL provides a valid event and the registered watcher state.
+        let event = unsafe { &*event };
+        if unsafe { event.r#type } == SDL_EVENT_DROP_FILE.0 {
+            // SAFETY: The checked event type selects the drop member of the union.
+            let drop = unsafe { event.drop };
+            let state = unsafe { &*userdata.cast::<DropPositionState>() };
+            if drop.windowID.0 == state.window
+                && let Ok(mut position) = state.position.lock()
+            {
+                *position = Some((drop.x, drop.y));
+            }
+        }
+        true
+    }
+}
+
+#[allow(unsafe_code)]
+impl Drop for FileDropPosition {
+    fn drop(&mut self) {
+        // SAFETY: SDL removes the callback before the boxed state is dropped.
+        unsafe { sdl3::sys::events::SDL_RemoveEventWatch(Some(Self::capture), self.userdata()) };
+    }
+}
 
 /// Creates a `glow::Context` using SDL3's active OpenGL procedure loader.
 #[allow(unsafe_code)]

@@ -62,6 +62,8 @@ pub(crate) struct Preferences {
     pub(crate) onion: bool,
     pub(crate) range_transforms: bool,
     pub(crate) theme: Theme,
+    pub(crate) timeline: crate::timeline::DisplayOptions,
+    pub(crate) playback: crate::timeline::PlaybackOptions,
 }
 
 impl Default for Preferences {
@@ -72,6 +74,8 @@ impl Default for Preferences {
             onion: false,
             range_transforms: true,
             theme: Theme::Pixelee,
+            timeline: Default::default(),
+            playback: Default::default(),
         }
     }
 }

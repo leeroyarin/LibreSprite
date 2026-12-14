@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
+use std::{cmp::Reverse, collections::HashMap};
 
 use egui::{
     Align2, Color32, ComboBox, Context, DragValue, FontId, Modifiers, Pos2, Rect, Sense,
@@ -9,8 +9,8 @@ use egui::{
 };
 use pixelee_codecs::Result;
 use pixelee_core::{
-    CelData, CelRange, CelRef, PickMode, RangeKind, RangePick, Sprite, Tag, TagDirection,
-    TagPlayer, UserData,
+    CelData, CelRange, CelRef, PickMode, PlaybackIter, PlaybackMode, RangeKind, RangePick, Sprite,
+    Tag, TagDirection, TagPlayer, UserData,
 };
 use pixelee_editor::{
     Document,
@@ -22,7 +22,7 @@ const ROW_HEIGHT: f32 = 22.0;
 const THUMBNAIL_CACHE_LIMIT: usize = 512;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum ThumbnailSize {
+pub(crate) enum ThumbnailSize {
     #[default]
     Off,
     Small,
@@ -31,6 +31,28 @@ enum ThumbnailSize {
 }
 
 impl ThumbnailSize {
+    pub(crate) const CHOICES: [(Self, &'static str); 4] = [
+        (Self::Off, "Off"),
+        (Self::Small, "Small"),
+        (Self::Medium, "Medium"),
+        (Self::Large, "Large"),
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        Self::CHOICES
+            .iter()
+            .find(|(size, _)| *size == self)
+            .unwrap()
+            .1
+    }
+
+    pub(crate) fn from_label(label: &str) -> Self {
+        Self::CHOICES
+            .iter()
+            .find(|(_, name)| *name == label)
+            .map_or(Self::Off, |(size, _)| *size)
+    }
+
     fn pixels(self) -> Option<usize> {
         match self {
             Self::Off => None,
@@ -39,6 +61,57 @@ impl ThumbnailSize {
             Self::Large => Some(48),
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DisplayOptions {
+    pub(crate) thumbnails: ThumbnailSize,
+    pub(crate) overlay: bool,
+    pub(crate) first_number: u16,
+}
+
+impl Default for DisplayOptions {
+    fn default() -> Self {
+        Self {
+            thumbnails: ThumbnailSize::Off,
+            overlay: false,
+            first_number: 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PlaybackOptions {
+    pub(crate) once: bool,
+    pub(crate) all: bool,
+    pub(crate) rewind: bool,
+    pub(crate) subtags: bool,
+}
+
+impl PlaybackOptions {
+    pub(crate) fn controls(&mut self, ui: &mut Ui) {
+        ui.checkbox(&mut self.once, "Play once");
+        ui.checkbox(&mut self.all, "Play all frames")
+            .on_hover_text("Ignore the current tag and play the entire sprite");
+        ui.checkbox(&mut self.rewind, "Rewind on stop")
+            .on_hover_text("Return to the frame where playback started");
+        ui.checkbox(&mut self.subtags, "Play subtags")
+            .on_hover_text("Follow the direction and repeats of nested tags");
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DropTarget {
+    Cel(CelAddress),
+    Frames(u16),
+    Layer(pixelee_core::LayerId),
+}
+
+#[derive(Default)]
+pub(crate) struct GridOptions {
+    pub(crate) display: DisplayOptions,
+    pub(crate) focus: Option<usize>,
+    pub(crate) drop_position: Option<Pos2>,
 }
 
 #[derive(Clone, Default)]
@@ -109,6 +182,9 @@ pub(crate) enum Action {
     Pick(RangePick, PickMode),
     Edit(FrameCommand),
     Tag(usize),
+    NewTag(u16),
+    Focus(usize),
+    Drop(DropTarget),
 }
 
 #[derive(Clone, Copy)]
@@ -179,23 +255,45 @@ fn in_range(
     }
 }
 
+fn tag_bands(tags: &[Tag]) -> Vec<Vec<usize>> {
+    let mut order = (0..tags.len()).collect::<Vec<_>>();
+    order.sort_by_key(|&index| (tags[index].from(), Reverse(tags[index].to()), index));
+    let mut bands: Vec<Vec<usize>> = Vec::new();
+    for index in order {
+        if let Some(band) = bands
+            .iter_mut()
+            .find(|band| tags[*band.last().unwrap()].to() < tags[index].from())
+        {
+            band.push(index);
+        } else {
+            bands.push(vec![index]);
+        }
+    }
+    bands
+}
+
 pub(crate) fn grid(
     ui: &mut Ui,
     document: usize,
     doc: &Document,
     range: Option<&CelRange>,
+    options: &mut GridOptions,
 ) -> Option<Action> {
     let mut action = None;
     let sprite = doc.sprite();
     let modifiers = ui.input(|input| input.modifiers);
-    let tag_count = sprite.tags().len();
+    let bands = tag_bands(sprite.tags());
+    let visible_bands = if let Some(focused) = options.focus.filter(|&index| index < bands.len()) {
+        focused..focused + 1
+    } else {
+        0..bands.len()
+    };
+    let tag_count = visible_bands.len();
     let layer_count = sprite.layers().len();
     let frame_count = sprite.frames().len();
 
     let options_id = ui.scope_id().with("thumbnail_options");
-    let size = ui
-        .data(|data| data.get_temp::<ThumbnailSize>(options_id))
-        .unwrap_or_default();
+    let size = options.display.thumbnails;
     let cache_id = options_id.with("cache");
     let mut thumbnails = ui
         .data_mut(|data| data.remove_temp::<ThumbnailCache>(cache_id))
@@ -207,8 +305,7 @@ pub(crate) fn grid(
     }
     let cell_width = CELL_WIDTH.max(size.pixels().unwrap_or(0) as f32 + 8.0);
     let row_height = ROW_HEIGHT.max(size.pixels().unwrap_or(0) as f32 + 6.0);
-    let number_id = ui.scope_id().with("first_frame_number");
-    let mut first_number = ui.data(|data| data.get_temp::<u16>(number_id)).unwrap_or(1);
+    let first_number = options.display.first_number;
     egui::ScrollArea::both().id_salt("cel_grid").show(ui, |ui| {
         let (_, rect) = ui.allocate_space(Vec2::new(
             LABEL_WIDTH + cell_width * frame_count as f32,
@@ -242,25 +339,16 @@ pub(crate) fn grid(
                     ui.scope_builder(egui::UiBuilder::new().max_rect(header.shrink(1.0)), |ui| {
                         ui.menu_button("Display", |ui| {
                             ui.label("Cel thumbnails");
-                            for (choice, label) in [
-                                (ThumbnailSize::Off, "Off"),
-                                (ThumbnailSize::Small, "Small"),
-                                (ThumbnailSize::Medium, "Medium"),
-                                (ThumbnailSize::Large, "Large"),
-                            ] {
-                                if ui.selectable_label(size == choice, label).clicked() {
-                                    ui.data_mut(|data| data.insert_temp(options_id, choice));
-                                    ui.ctx().request_repaint();
-                                }
+                            for (choice, label) in ThumbnailSize::CHOICES {
+                                ui.selectable_value(&mut options.display.thumbnails, choice, label);
                             }
+                            ui.checkbox(&mut options.display.overlay, "Cel marker overlay");
                             ui.separator();
                             ui.label("First frame number");
-                            if ui
-                                .add(DragValue::new(&mut first_number).range(0..=u16::MAX))
-                                .changed()
-                            {
-                                ui.data_mut(|data| data.insert_temp(number_id, first_number));
-                            }
+                            ui.add(
+                                DragValue::new(&mut options.display.first_number)
+                                    .range(0..=u16::MAX),
+                            );
                         });
                     });
                 }
@@ -272,6 +360,12 @@ pub(crate) fn grid(
                         ui.scope_id().with(("frame", frame)),
                         Sense::click_and_drag(),
                     );
+                    if options
+                        .drop_position
+                        .is_some_and(|p| clip.contains(p) && cell.contains(p))
+                    {
+                        action = Some(Action::Drop(DropTarget::Frames(frame)));
+                    }
                     let revision = doc.session().revision();
                     response.dnd_set_drag_payload(FrameDrag {
                         document,
@@ -299,77 +393,152 @@ pub(crate) fn grid(
                         response.hovered(),
                         &display_frame(first_number, frame).to_string(),
                     );
-                }
-            } else if row <= tag_count {
-                let index = row - 1;
-                let tag = &sprite.tags()[index];
-                let cell = slot(usize::from(tag.from()))
-                    .union(slot(usize::from(tag.to())))
-                    .shrink(1.0);
-                if cell.intersects(clip) {
-                    let tag_id = ui.scope_id().with(("tag", index));
-                    let handle = 6.0;
-                    let body = cell.shrink2(Vec2::new(handle, 0.0));
-                    let response = ui.interact(body, tag_id, Sense::click());
-                    let revision = doc.session().revision();
-                    for (edge, start) in [(TagEdge::Start, true), (TagEdge::End, false)] {
-                        let (left, right) = if start {
-                            (cell.left(), body.left())
-                        } else {
-                            (body.right(), cell.right())
-                        };
-                        let hit = Rect::from_min_max(
-                            Pos2::new(left, cell.top()),
-                            Pos2::new(right, cell.bottom()),
+                    let menu_id = response.id.with("tags");
+                    if response.secondary_clicked() {
+                        egui::Popup::open_id(ui.ctx(), menu_id);
+                    }
+                    let menu_rect = Rect::from_min_max(
+                        Pos2::new(cell.right() - 12.0, cell.top()),
+                        cell.right_bottom(),
+                    );
+                    let menu = ui
+                        .interact(menu_rect, menu_id.with("button"), Sense::click())
+                        .on_hover_text("Tags on this frame");
+                    if response.hovered()
+                        || menu.hovered()
+                        || egui::Popup::is_id_open(ui.ctx(), menu_id)
+                    {
+                        ui.painter().with_clip_rect(clip).text(
+                            menu_rect.center(),
+                            Align2::CENTER_CENTER,
+                            "+",
+                            FontId::proportional(12.0),
+                            ui.visuals().text_color(),
                         );
-                        let drag_id = tag_id.with(start);
-                        let handle_response = ui
-                            .interact(hit, drag_id, Sense::drag())
-                            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-                            .on_hover_text(if start {
-                                "Resize tag start"
-                            } else {
-                                "Resize tag end"
-                            });
-                        if handle_response.drag_started() {
-                            ui.data_mut(|data| {
-                                data.insert_temp(drag_id, TagDrag { document, revision })
-                            });
-                        }
-                        if handle_response.drag_stopped() {
-                            let drag = ui.data_mut(|data| {
-                                let drag = data.get_temp::<TagDrag>(drag_id);
-                                data.remove::<TagDrag>(drag_id);
-                                drag
-                            });
-                            if drag.is_some_and(|drag| {
-                                drag.document == document && drag.revision == revision
-                            }) && let Some(pointer) = handle_response.interact_pointer_pos()
-                            {
-                                let frame = ((pointer.x - rect.left() - LABEL_WIDTH) / cell_width)
-                                    .floor()
-                                    .clamp(0.0, (frame_count - 1) as f32)
-                                    as u16;
-                                action = resize_tag(index, tag, edge, frame).map(Action::Edit);
+                    }
+                    egui::Popup::menu(&menu).id(menu_id).show(|ui| {
+                        for tag in sprite
+                            .tags()
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, tag)| tag.from() <= frame && frame <= tag.to())
+                        {
+                            if ui.button(tag.1.name()).clicked() {
+                                action = Some(Action::Tag(tag.0));
+                                ui.close();
                             }
                         }
+                        if ui.button("New tag").clicked() {
+                            action = Some(Action::NewTag(frame));
+                            ui.close();
+                        }
+                    });
+                }
+            } else if row <= tag_count {
+                let band = visible_bands.start + row - 1;
+                let header = Rect::from_min_size(
+                    Pos2::new(rect.left(), y),
+                    Vec2::new(LABEL_WIDTH, row_height),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(header.shrink(1.0)), |ui| {
+                    let focused = options.focus == Some(band);
+                    let glyph = if focused { "↔" } else { "⊙" };
+                    let font = egui::TextStyle::Button.resolve(ui.style());
+                    let label = if ui.fonts_mut(|fonts| fonts.has_glyphs(&font, glyph)) {
+                        glyph
+                    } else if focused {
+                        "All"
+                    } else {
+                        "Focus"
+                    };
+                    if ui
+                        .small_button(label)
+                        .on_hover_text(if focused {
+                            "Show all tag bands"
+                        } else {
+                            "Focus this tag band"
+                        })
+                        .clicked()
+                    {
+                        action = Some(Action::Focus(band));
                     }
-                    let [r, g, b] = tag.color();
-                    ui.painter().rect_filled(
-                        cell,
-                        3.0,
-                        Color32::from_rgb(r, g, b).gamma_multiply(0.48),
-                    );
-                    let label_clip = cell.intersect(clip);
-                    ui.painter().with_clip_rect(label_clip).text(
-                        label_clip.left_center() + Vec2::new(4.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        tag.name(),
-                        FontId::proportional(12.0),
-                        Color32::WHITE,
-                    );
-                    if response.on_hover_text("Edit animation tag").clicked() {
-                        action = Some(Action::Tag(index));
+                });
+                for &index in &bands[band] {
+                    let tag = &sprite.tags()[index];
+                    let cell = slot(usize::from(tag.from()))
+                        .union(slot(usize::from(tag.to())))
+                        .shrink(1.0);
+                    if cell.intersects(clip) {
+                        let tag_id = ui.scope_id().with(("tag", index));
+                        let handle = 6.0;
+                        let body = cell.shrink2(Vec2::new(handle, 0.0));
+                        let response = ui.interact(body, tag_id, Sense::click());
+                        let revision = doc.session().revision();
+                        for (edge, start) in [(TagEdge::Start, true), (TagEdge::End, false)] {
+                            let (left, right) = if start {
+                                (cell.left(), body.left())
+                            } else {
+                                (body.right(), cell.right())
+                            };
+                            let hit = Rect::from_min_max(
+                                Pos2::new(left, cell.top()),
+                                Pos2::new(right, cell.bottom()),
+                            );
+                            let drag_id = tag_id.with(start);
+                            let handle_response = ui
+                                .interact(hit, drag_id, Sense::drag())
+                                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                                .on_hover_text(if start {
+                                    "Resize tag start"
+                                } else {
+                                    "Resize tag end"
+                                });
+                            if handle_response.drag_started() {
+                                ui.data_mut(|data| {
+                                    data.insert_temp(drag_id, TagDrag { document, revision })
+                                });
+                            }
+                            if handle_response.drag_stopped() {
+                                let drag = ui.data_mut(|data| {
+                                    let drag = data.get_temp::<TagDrag>(drag_id);
+                                    data.remove::<TagDrag>(drag_id);
+                                    drag
+                                });
+                                if drag.is_some_and(|drag| {
+                                    drag.document == document && drag.revision == revision
+                                }) && let Some(pointer) = handle_response.interact_pointer_pos()
+                                {
+                                    let frame = ((pointer.x - rect.left() - LABEL_WIDTH)
+                                        / cell_width)
+                                        .floor()
+                                        .clamp(0.0, (frame_count - 1) as f32)
+                                        as u16;
+                                    action = resize_tag(index, tag, edge, frame).map(Action::Edit);
+                                }
+                            }
+                        }
+                        let [r, g, b] = tag.color();
+                        ui.painter().rect_filled(
+                            cell,
+                            3.0,
+                            Color32::from_rgb(r, g, b).gamma_multiply(0.48),
+                        );
+                        let label_clip = cell.intersect(clip);
+                        ui.painter().with_clip_rect(label_clip).text(
+                            label_clip.left_center() + Vec2::new(4.0, 0.0),
+                            Align2::LEFT_CENTER,
+                            tag.name(),
+                            FontId::proportional(12.0),
+                            Color32::WHITE,
+                        );
+                        let response = response.on_hover_text(
+                            "Double-click to focus this band. Right-click to edit the tag.",
+                        );
+                        if response.double_clicked() {
+                            action = Some(Action::Focus(band));
+                        } else if response.secondary_clicked() {
+                            action = Some(Action::Tag(index));
+                        }
                     }
                 }
             } else {
@@ -408,12 +577,24 @@ pub(crate) fn grid(
                 if layer.is_group() {
                     continue;
                 }
+                if options
+                    .drop_position
+                    .is_some_and(|p| clip.contains(p) && layer_label.contains(p))
+                {
+                    action = Some(Action::Drop(DropTarget::Layer(layer.id())));
+                }
                 for frame in first_frame..last_frame {
                     let cell = slot(frame);
                     let at = CelAddress {
                         frame: frame as u16,
                         layer: layer.id(),
                     };
+                    if options
+                        .drop_position
+                        .is_some_and(|p| clip.contains(p) && cell.contains(p))
+                    {
+                        action = Some(Action::Drop(DropTarget::Cel(at)));
+                    }
                     let cel = sprite.cel(at.frame, at.layer);
                     let response = ui.interact(
                         cell,
@@ -443,7 +624,11 @@ pub(crate) fn grid(
                         in_range(range, Some(at.layer), Some(at.frame)),
                         doc.frame() == at.frame && doc.layer() == Some(at.layer),
                         response.hovered(),
-                        label,
+                        if size == ThumbnailSize::Off {
+                            label
+                        } else {
+                            ""
+                        },
                     );
                     if let Some(pixels) = size.pixels()
                         && cel.is_some()
@@ -465,6 +650,15 @@ pub(crate) fn grid(
                                 texture.id(),
                                 Rect::from_center_size(cell.center(), texture.resolution_vec2()),
                                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        }
+                        if options.display.overlay {
+                            ui.painter().text(
+                                cell.right_bottom() - Vec2::splat(2.0),
+                                Align2::RIGHT_BOTTOM,
+                                label,
+                                FontId::proportional(12.0),
                                 Color32::WHITE,
                             );
                         }
@@ -701,25 +895,107 @@ fn direction_label(direction: TagDirection) -> &'static str {
 
 pub(crate) struct Playback {
     player: TagPlayer,
+    sequence: Option<PlaybackIter>,
+    tag: Option<usize>,
+    cycle: bool,
+    origin: u16,
+    rewind: bool,
     due: Instant,
 }
 
 impl Playback {
+    fn tag(doc: &Document, focus: Option<usize>, all: bool) -> Option<usize> {
+        if all {
+            return None;
+        }
+        let tags = doc.sprite().tags();
+        let focused = focus.and_then(|index| tag_bands(tags).into_iter().nth(index));
+        let allowed = |index| focused.as_ref().is_none_or(|band| band.contains(&index));
+        tags.iter()
+            .enumerate()
+            .filter(|(index, tag)| {
+                allowed(*index) && tag.from() <= doc.frame() && doc.frame() <= tag.to()
+            })
+            .min_by_key(|(_, tag)| tag.to() - tag.from())
+            .or_else(|| {
+                tags.iter()
+                    .enumerate()
+                    .find(|(index, tag)| allowed(*index) && tag.name() == "Loop")
+            })
+            .map(|(index, _)| index)
+            .or_else(|| focused.and_then(|band| band.first().copied()))
+    }
+
+    #[cfg(test)]
     pub(crate) fn start(doc: &Document, now: Instant) -> Self {
-        let frame = doc.frame();
+        Self::new(doc, now, PlaybackOptions::default(), None)
+    }
+
+    pub(crate) fn begin(
+        doc: &mut Document,
+        now: Instant,
+        options: PlaybackOptions,
+        focus: Option<usize>,
+    ) -> Self {
+        let mut playback = Self::new(doc, now, options, focus);
+        if let Some(sequence) = &mut playback.sequence
+            && let Some(first) = sequence.next()
+        {
+            doc.set_frame(first);
+        } else if options.once {
+            doc.set_frame(if playback.player.direction().starts_descending() {
+                playback.player.to()
+            } else {
+                playback.player.from()
+            });
+        }
+        playback.due = now + frame_delay(doc);
+        playback
+    }
+
+    fn new(doc: &Document, now: Instant, options: PlaybackOptions, focus: Option<usize>) -> Self {
+        let origin = doc.frame();
         let sprite = doc.sprite();
-        let tag = sprite
-            .tags()
-            .iter()
-            .filter(|tag| tag.from() <= frame && frame <= tag.to())
-            .min_by_key(|tag| tag.to() - tag.from())
-            .or_else(|| sprite.tags().iter().find(|tag| tag.name() == "Loop"));
-        let player = match tag {
-            Some(tag) => TagPlayer::from_tag(tag, frame),
-            None => TagPlayer::new(0, last_frame(sprite), TagDirection::Forward, 0, frame),
+        let tag = Self::tag(doc, focus, options.all);
+        let (from, to, direction, repeat) =
+            tag.map_or((0, last_frame(sprite), TagDirection::Forward, 0), |index| {
+                let tag = &sprite.tags()[index];
+                (tag.from(), tag.to(), tag.direction(), tag.repeat())
+            });
+        let starting_frame = if options.once {
+            if direction.starts_descending() {
+                to
+            } else {
+                from
+            }
+        } else {
+            origin
         };
+        let player = TagPlayer::new(
+            from,
+            to,
+            direction,
+            if options.once && repeat == 0 {
+                if direction.is_ping_pong() { 2 } else { 1 }
+            } else {
+                repeat
+            },
+            starting_frame,
+        );
+        let sequence = (options.subtags && !options.all)
+            .then(|| {
+                sprite
+                    .playback_frames(tag, PlaybackMode::Export { play_subtags: true })
+                    .ok()
+            })
+            .flatten();
         Self {
             player,
+            sequence,
+            tag,
+            cycle: !options.once && repeat == 0,
+            origin,
+            rewind: options.rewind,
             due: now + frame_delay(doc),
         }
     }
@@ -729,21 +1005,40 @@ impl Playback {
         self.player.next_frame(frame, last).unwrap_or(frame)
     }
 
-    pub(crate) fn tick(&mut self, doc: &mut Document, ctx: &Context, now: Instant) {
-        if self.player.is_finished() {
-            return;
+    pub(crate) fn stop(self, doc: &mut Document) {
+        if self.rewind {
+            doc.set_frame(self.origin);
         }
+    }
+
+    pub(crate) fn tick(&mut self, doc: &mut Document, ctx: &Context, now: Instant) -> bool {
         if now >= self.due {
-            let current = doc.frame();
-            let last = last_frame(doc.sprite());
-            if let Some(next) = self.player.next_frame(current, last) {
-                doc.set_frame(next);
-                self.due = now + frame_delay(doc);
+            let next = if let Some(sequence) = &mut self.sequence {
+                sequence.next().or_else(|| {
+                    if !self.cycle {
+                        return None;
+                    }
+                    *sequence = doc
+                        .sprite()
+                        .playback_frames(self.tag, PlaybackMode::Export { play_subtags: true })
+                        .ok()?;
+                    sequence.next()
+                })
             } else {
-                return;
-            }
+                self.player
+                    .next_frame(doc.frame(), last_frame(doc.sprite()))
+            };
+            let Some(next) = next else {
+                if self.rewind {
+                    doc.set_frame(self.origin);
+                }
+                return false;
+            };
+            doc.set_frame(next);
+            self.due = now + frame_delay(doc);
         }
         ctx.request_repaint_after(self.due.saturating_duration_since(now));
+        true
     }
 }
 
@@ -905,6 +1200,150 @@ mod tests {
     }
 
     #[test]
+    fn playback_options() {
+        let now = Instant::now();
+        let ctx = Context::default();
+        for (direction, expected) in [
+            (TagDirection::Forward, vec![1, 2, 3]),
+            (TagDirection::Reverse, vec![3, 2, 1]),
+            (TagDirection::PingPong, vec![1, 2, 3, 2, 1]),
+            (TagDirection::PingPongReverse, vec![3, 2, 1, 2, 3]),
+        ] {
+            let mut doc = document(direction);
+            let options = PlaybackOptions {
+                once: true,
+                rewind: true,
+                ..Default::default()
+            };
+            let mut playback = Playback::begin(&mut doc, now, options, None);
+            assert_eq!(doc.frame(), expected[0]);
+            for (index, frame) in expected.iter().enumerate().skip(1) {
+                assert!(playback.tick(
+                    &mut doc,
+                    &ctx,
+                    now + Duration::from_millis(200 * index as u64)
+                ));
+                assert_eq!(doc.frame(), *frame);
+            }
+            assert!(!playback.tick(
+                &mut doc,
+                &ctx,
+                now + Duration::from_millis(200 * expected.len() as u64)
+            ));
+            assert_eq!(doc.frame(), 2);
+        }
+
+        let mut doc = document(TagDirection::Reverse);
+        let options = PlaybackOptions {
+            once: true,
+            all: true,
+            subtags: true,
+            ..Default::default()
+        };
+        let mut playback = Playback::begin(&mut doc, now, options, None);
+        assert_eq!(doc.frame(), 0);
+        for frame in 1..=4 {
+            assert!(playback.tick(
+                &mut doc,
+                &ctx,
+                now + Duration::from_millis(200 * u64::from(frame))
+            ));
+            assert_eq!(doc.frame(), frame);
+        }
+        assert!(!playback.tick(&mut doc, &ctx, now + Duration::from_millis(1000)));
+        assert_eq!(doc.frame(), 4);
+
+        let mut doc = document(TagDirection::Forward);
+        doc.edit_frame(FrameCommand::AddTag(
+            Tag::new("Nested", 2, 3, TagDirection::Reverse, 2, [100; 3]).unwrap(),
+        ))
+        .unwrap();
+        doc.set_frame(1);
+        let mut playback = Playback::begin(
+            &mut doc,
+            now,
+            PlaybackOptions {
+                once: true,
+                subtags: true,
+                ..Default::default()
+            },
+            None,
+        );
+        let mut seen = vec![doc.frame()];
+        for step in 1..=10 {
+            if !playback.tick(&mut doc, &ctx, now + Duration::from_millis(200 * step)) {
+                break;
+            }
+            seen.push(doc.frame());
+        }
+        assert_eq!(seen, [1, 3, 2, 3, 2]);
+    }
+
+    #[test]
+    fn timeline_tag_groups() {
+        let mut doc = document(TagDirection::Forward);
+        doc.edit_frame(FrameCommand::AddTag(
+            Tag::new("Nested", 2, 2, TagDirection::Reverse, 0, [60; 3]).unwrap(),
+        ))
+        .unwrap();
+        doc.edit_frame(FrameCommand::AddTag(
+            Tag::new("Outro", 4, 4, TagDirection::Forward, 0, [60; 3]).unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(tag_bands(doc.sprite().tags()), [vec![0, 2], vec![1]]);
+        assert_eq!(Playback::tag(&doc, None, false), Some(1));
+        assert_eq!(Playback::tag(&doc, Some(0), false), Some(0));
+        assert_eq!(Playback::tag(&doc, Some(0), true), None);
+    }
+
+    #[test]
+    fn timeline_grid_dispatches_the_drop_position() {
+        let doc = document(TagDirection::Forward);
+        let layer = doc.sprite().layers()[0].id();
+        for (point, target) in [
+            (Pos2::new(160.0, 18.0), DropTarget::Frames(0)),
+            (Pos2::new(20.0, 62.0), DropTarget::Layer(layer)),
+            (
+                Pos2::new(196.0, 62.0),
+                DropTarget::Cel(CelAddress { frame: 1, layer }),
+            ),
+        ] {
+            let ctx = Context::default();
+            let mut action = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 300.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        action = grid(
+                            ui,
+                            1,
+                            &doc,
+                            None,
+                            &mut GridOptions {
+                                drop_position: Some(point),
+                                ..Default::default()
+                            },
+                        );
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            let Some(Action::Drop(actual)) = action else {
+                panic!("unrouted drop at {point:?}");
+            };
+            assert!(match (actual, target) {
+                (DropTarget::Frames(a), DropTarget::Frames(b)) => a == b,
+                (DropTarget::Layer(a), DropTarget::Layer(b)) => a == b,
+                (DropTarget::Cel(a), DropTarget::Cel(b)) => a == b,
+                _ => false,
+            });
+        }
+    }
+
+    #[test]
     fn playback_stops_after_finite_tag_repeat() {
         let mut sprite = Sprite::blank(4, 4, Depth::Rgba).unwrap();
         for _ in 0..3 {
@@ -1027,6 +1466,27 @@ mod tests {
     }
 
     #[test]
+    fn timeline_move_frames_across_overlapping_tags() {
+        let mut doc = document(TagDirection::Forward);
+        doc.edit_frame(FrameCommand::AddTag(
+            Tag::new("Overlap", 2, 4, TagDirection::Reverse, 3, [80; 3]).unwrap(),
+        ))
+        .unwrap();
+        let original = doc.sprite().tags().to_vec();
+        doc.edit_frame(FrameCommand::Move { from: 0, to: 2 })
+            .unwrap();
+        let tags = doc.sprite().tags();
+        assert_eq!((tags[0].from(), tags[0].to()), (0, 3));
+        assert_eq!((tags[1].from(), tags[1].to()), (1, 4));
+        assert_eq!(
+            (tags[1].direction(), tags[1].repeat()),
+            (TagDirection::Reverse, 3)
+        );
+        doc.undo().unwrap();
+        assert_eq!(doc.sprite().tags(), &original);
+    }
+
+    #[test]
     fn timeline_tag_resize_preserves_metadata_and_clamps_edges() {
         let mut doc = document(TagDirection::Reverse);
         let tag = doc.sprite().tags()[0].clone();
@@ -1067,7 +1527,13 @@ mod tests {
                 },
                 |ui| {
                     origin.set(ui.cursor().min);
-                    action = grid(ui, document_id.get(), &doc, None);
+                    action = grid(
+                        ui,
+                        document_id.get(),
+                        &doc,
+                        None,
+                        &mut GridOptions::default(),
+                    );
                 },
             );
             output.textures_delta.clear();
@@ -1133,7 +1599,7 @@ mod tests {
                 },
                 |ui| {
                     origin.set(ui.cursor().min);
-                    action = grid(ui, document.get(), &doc, None);
+                    action = grid(ui, document.get(), &doc, None, &mut GridOptions::default());
                 },
             );
             output.textures_delta.clear();
@@ -1199,7 +1665,7 @@ mod tests {
                 },
                 |ui| {
                     origin.set(ui.cursor().min);
-                    action = grid(ui, 1, &doc, None);
+                    action = grid(ui, 1, &doc, None, &mut GridOptions::default());
                 },
             );
             output.textures_delta.clear();

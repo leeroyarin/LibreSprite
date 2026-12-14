@@ -161,12 +161,12 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
 | Non-adjacent selection | Ctrl-click toggles layers and frames, Shift-click extends, and each range command acts on exactly the selected items. | core `range_pick::timeline_non_adjacent_selection`, with `timeline_pick_kind_change_starts_a_new_range`, `timeline_shift_extends_from_the_anchor` and `timeline_span_takes_missing_coordinates_from_the_pick`; the clicks in ui `timeline::tests::cel_grid_picks_ranges_with_modifiers_and_drags` and a non-adjacent Cut in ui `desktop::timeline_range::cel_range_timeline_focus_routes_cut_to_range_or_canvas` | P31 | Covered |
-| Thumbnails | Thumbnails show at each size and hide when off. | `timeline_thumbnails` | P32 | Partial. Off and three sizes implemented. Thumbnail overlay options and live comparison pending. |
-| First frame number | 0, 1 and another value change only the displayed numbers. | `timeline_first_frame_number` | P32 | Partial. Display changes leave frame IDs intact. Profile persistence and live comparison pending. |
-| Tag dragging | Resizing a tag from either edge and moving frames into and out of it, with overlapping tags. | `timeline_tag_resize_and_move` | P32 | Partial. Both handles, overlapping rows and stale drags tested. Moving frames across tags and focus pending. |
-| Playback options | Play once, play all, rewind on stop and play subtags, crossed with tag direction and repeat. | `playback_options` | P32 | Ignored (awaiting P32) |
-| Tag groups | Tag groups and the "+" popup on frames. | `timeline_tag_groups` | P32 | Observe first (10) |
-| Dropped files | Dropping an image or a sequence onto a layer and frame. | `timeline_file_drop` | P32 | Ignored (awaiting P32) |
+| Thumbnails | Off and three sizes, plus an optional marker overlay. | `timeline_thumbnails`, `preferences_round_trip_without_losing_unrelated_profile_data` | P32 | Covered. Cached thumbnails preserve aspect and alpha. Size and marker setting round-trip through the desktop profile. |
+| First frame number | 0, 1 and another value change only the displayed numbers. | `timeline_first_frame_number`, `preferences_round_trip_without_losing_unrelated_profile_data` | P32 | Covered. Display numbering is independent of the frame ID and persists across restarts. |
+| Tag dragging | Resize both tag edges and move frames across overlapping tags. | `timeline_routes_tag_edge_drags_to_the_selected_row`, `timeline_move_frames_across_overlapping_tags` | P32 | Covered. Right and left handles, stale drags, frame move, tag metadata, and undo. |
+| Playback options | Play once, play all, rewind on stop and play subtags, with direction and repeat. | `playback_options`, `playback_stops_after_finite_tag_repeat` | P32 | Covered for desktop playback. Play all ignores tags; the preview uses the current tag. |
+| Tag groups | Non-overlapping tags share a band. Focus limits playback to the selected band. The frame + menu exposes its tags. | `timeline_tag_groups` | P32 | Covered for band grouping and playback selection. Frame menu uses the frame intersection. Direct upstream UI comparison pending. |
+| Dropped files | One image or an ordered batch dropped on a cel, frame header, or layer label. | `timeline_file_drop`, `timeline_grid_dispatches_the_drop_position` | P32 | Covered with Windows SDL/OLE smoke for all three targets and undo for each target. Native Linux and macOS smoke pending. |
 
 ## Export, sprite sheets and CLI
 
