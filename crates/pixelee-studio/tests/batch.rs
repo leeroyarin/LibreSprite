@@ -326,6 +326,124 @@ fn scripts_receive_storage_and_edit_native_sprite_pixels() {
     assert!(!dir.join("failed.ase").exists());
 }
 
+#[cfg(feature = "scripting")]
+#[test]
+fn batch_scripts_are_granted_what_they_ask_for_and_settle() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let profile = dir.join("profile");
+    fixture(&dir.join("source.ase"));
+    std::fs::create_dir(dir.join("scripts")).unwrap();
+    std::fs::write(dir.join("scripts").join("name.txt"), "From file").unwrap();
+    std::fs::write(
+        dir.join("scripts").join("rename.js"),
+        r#"/// Renames the layer from a file next to the script.
+/// permission fs.read
+/// permission fs.write
+fs.readFile("name.txt").then((name) => {
+    setTimeout(() => {
+        sprite.layer(0).name = name;
+        fs.writeFile("done.txt", "ok");
+    }, 5);
+});
+"#,
+    )
+    .unwrap();
+    let run = || {
+        studio()
+            .current_dir(dir)
+            .env("APPDATA", &profile)
+            .env("XDG_CONFIG_HOME", &profile)
+            .env("HOME", &profile)
+            .args([
+                "-b",
+                "source.ase",
+                "--script",
+                "scripts/rename.js",
+                "--save-as",
+                "renamed.ase",
+            ])
+            .output()
+            .unwrap()
+    };
+    let output = run();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(
+            "Warning: no UI to prompt for permissions; auto-granted fs.read fs.write for "
+        ),
+        "{stdout}"
+    );
+    let result = Project::open(&dir.join("renamed.ase")).unwrap();
+    assert_eq!(result.sprite.layers()[0].name(), "From file");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("scripts").join("done.txt")).unwrap(),
+        "ok"
+    );
+    let grants = std::fs::read_dir(&profile)
+        .unwrap()
+        .flatten()
+        .flat_map(|entry| {
+            std::fs::read_dir(entry.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .find(|entry| entry.file_name() == "script_permissions.json")
+        .expect("the grants are saved in the profile");
+    let saved: Value = serde_json::from_slice(&std::fs::read(grants.path()).unwrap()).unwrap();
+    let entry = saved.as_object().unwrap().values().next().unwrap();
+    assert_eq!(entry["granted"], serde_json::json!(["fs.read", "fs.write"]));
+
+    // The grant is kept, so a second run needs no warning.
+    let output = run();
+    assert!(output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("auto-granted"));
+
+    // A script that asks for nothing is granted nothing.
+    std::fs::write(
+        dir.join("scripts").join("sneak.js"),
+        r#"const denied = (error) => { sprite.layer(0).name = String(error.message || error); };
+try {
+    fs.writeFile("sneak.txt", "x").then(() => { sprite.layer(0).name = "wrote"; }, denied);
+} catch (error) {
+    denied(error);
+}
+"#,
+    )
+    .unwrap();
+    let output = studio()
+        .current_dir(dir)
+        .env("APPDATA", &profile)
+        .env("XDG_CONFIG_HOME", &profile)
+        .env("HOME", &profile)
+        .args([
+            "-b",
+            "source.ase",
+            "--script",
+            "scripts/sneak.js",
+            "--save-as",
+            "sneaked.ase",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let result = Project::open(&dir.join("sneaked.ase")).unwrap();
+    assert!(
+        result.sprite.layers()[0]
+            .name()
+            .contains("Permission denied: 'fs.write' permission not granted to this script"),
+        "{}",
+        result.sprite.layers()[0].name()
+    );
+    assert!(!dir.join("scripts").join("sneak.txt").exists());
+}
+
 #[cfg(feature = "extensions")]
 #[test]
 fn archive_extraction_only_publishes_safe_complete_extensions() {

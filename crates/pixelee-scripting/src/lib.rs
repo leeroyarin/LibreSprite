@@ -3,7 +3,11 @@
 #![forbid(unsafe_code)]
 
 mod command;
+mod host_api;
+mod permissions;
+mod platform;
 mod range;
+mod runtime;
 mod sprite;
 mod storage;
 
@@ -20,8 +24,17 @@ use boa_engine::{
     vm::RuntimeLimits,
 };
 use pixelee_core::{CelRange, Depth, Layer, LayerId, Sprite};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
+pub use host_api::USER_AGENT;
+pub use permissions::{Access, Permission, Permissions, requested};
+pub use platform::{
+    Abort, Child, ExecOutput, FetchRequest, FetchResponse, Handler, NoPlatform, Platform,
+    ProcessRequest, Reply, Respond, ServeOptions, Server, ServerRequest, ServerResponse,
+};
 pub use range::{EditHost, RangeEdit, RangeRequest, SmartFields};
 
 /// Receives a script's console lines.
@@ -36,6 +49,15 @@ pub struct Hooks {
     pub edits: Option<Box<dyn EditHost>>,
     /// Receives each `console` line; without it lines go to standard output.
     pub console: Option<Console>,
+    /// Threads, network, processes and the like; without it a run has no
+    /// such capabilities.
+    pub platform: Option<Box<dyn Platform>>,
+    /// What the script may do with them.
+    pub access: Access,
+    /// The script file, against whose folder relative paths resolve.
+    pub script: Option<PathBuf>,
+    /// Set from another thread to stop the run.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
@@ -55,7 +77,16 @@ pub(crate) struct Host {
     pub(crate) range: Option<CelRange>,
     pub(crate) edits: Option<Box<dyn EditHost>>,
     pub(crate) console: Option<Console>,
+    pub(crate) platform: Rc<dyn Platform>,
+    pub(crate) access: Access,
+    pub(crate) script: Option<PathBuf>,
+    pub(crate) runtime: runtime::Runtime,
+    /// Snapshots of asynchronous transactions still open, by id.
+    pub(crate) open_transactions: BTreeMap<u64, Snapshot>,
 }
+
+/// What a transaction restores when it fails.
+pub(crate) type Snapshot = (Option<Sprite>, Option<LayerId>, u16, String);
 
 pub struct Input<'a> {
     pub source: &'a [u8],
@@ -102,7 +133,12 @@ pub fn run_with_hooks(
         range,
         edits,
         console,
+        platform,
+        access,
+        script,
+        cancel,
     } = hooks;
+    let (sender, tasks) = std::sync::mpsc::channel();
     if input.source.len() > MAX_SCRIPT_BYTES {
         return Err(Error("script exceeds the size limit".into()));
     }
@@ -143,36 +179,63 @@ pub fn run_with_hooks(
         range: range.filter(|range| input.sprite.is_some() && !range.is_empty()),
         edits,
         console,
+        platform: platform.map_or_else(|| Rc::new(NoPlatform) as Rc<dyn Platform>, Rc::from),
+        access,
+        script,
+        runtime: runtime::Runtime::new(sender, cancel),
+        open_transactions: BTreeMap::new(),
     };
     context.insert_data(RefCell::new(host_state));
     install_api(&mut context).map_err(js_error)?;
+    runtime::install(&mut context).map_err(js_error)?;
+    install_transactions(&mut context).map_err(js_error)?;
+    host_api::install(&mut context, input.version).map_err(js_error)?;
 
-    let value = context
-        .eval(Source::from_bytes(input.source))
-        .map_err(js_error)?;
+    let outcome = execute(
+        &mut context,
+        input.source,
+        events,
+        &event_handler_sym,
+        &tasks,
+    );
+    if let Ok(state) = host(&context) {
+        state.borrow_mut().runtime.shut_down();
+    }
+    outcome?;
+    Ok(context
+        .remove_data::<RefCell<Host>>()
+        .and_then(|state| state.into_inner().sprite))
+}
+
+/// Runs the script, its `"init"` and `events`, then the event loop.
+fn execute(
+    context: &mut Context,
+    source: &[u8],
+    events: &[&[EventArg<'_>]],
+    event_handler_sym: &JsSymbol,
+    tasks: &std::sync::mpsc::Receiver<runtime::Task>,
+) -> Result<(), Error> {
+    let value = context.eval(Source::from_bytes(source)).map_err(js_error)?;
     context
         .eval(Source::from_bytes(
             br#"if (typeof onEvent === "function") setEventHandler(onEvent, true);"#,
         ))
         .map_err(js_error)?;
 
-    let mut pending = Vec::with_capacity(1 + events.len());
+    let mut pending = Vec::with_capacity(2 + events.len());
     pending.push(value);
     pending.push(
-        dispatch_event(&mut context, &event_handler_sym, &[EventArg::Str("init")])
-            .map_err(js_error)?,
+        dispatch_event(context, event_handler_sym, &[EventArg::Str("init")]).map_err(js_error)?,
     );
     for event in events {
-        pending.push(dispatch_event(&mut context, &event_handler_sym, event).map_err(js_error)?);
+        pending.push(dispatch_event(context, event_handler_sym, event).map_err(js_error)?);
     }
 
-    context.run_jobs().map_err(js_error)?;
+    runtime::settle(context, tasks)?;
     for item in pending {
         check_settled_promise(&item)?;
     }
-    Ok(context
-        .remove_data::<RefCell<Host>>()
-        .and_then(|state| state.into_inner().sprite))
+    Ok(())
 }
 
 fn check_settled_promise(value: &JsValue) -> Result<(), Error> {
@@ -192,7 +255,7 @@ fn check_settled_promise(value: &JsValue) -> Result<(), Error> {
     Ok(())
 }
 
-fn dispatch_event(
+pub(crate) fn dispatch_event(
     context: &mut Context,
     handler_sym: &JsSymbol,
     args: &[EventArg<'_>],
@@ -324,21 +387,68 @@ pub(crate) fn transaction(
             state.filename.clone(),
         )
     };
-    let result = callback
-        .call(&JsValue::undefined(), &[], context)
-        .and_then(|value| {
-            if value.is_promise() {
-                Err(script_error("asynchronous transactions require the full script host").into())
-            } else {
-                Ok(value)
-            }
-        });
+    let result = callback.call(&JsValue::undefined(), &[], context);
+    if let Ok(value) = &result
+        && value.is_promise()
+    {
+        // An asynchronous transaction stays open until its promise settles.
+        let id = {
+            let mut state = host(context)?.borrow_mut();
+            let id = state.runtime.next_id();
+            state.open_transactions.insert(id, before);
+            id
+        };
+        let settle = context
+            .global_object()
+            .get(js_string!("__transactionSettle"), context)?;
+        let settle = settle
+            .as_callable()
+            .ok_or_else(|| script_error("the transaction helper is missing"))?;
+        return settle.call(
+            &JsValue::undefined(),
+            &[value.clone(), (id as f64).into()],
+            context,
+        );
+    }
     let mut state = host(context)?.borrow_mut();
     state.transaction_depth = state.transaction_depth.saturating_sub(1);
     if result.is_err() {
         (state.sprite, state.layer, state.frame, state.filename) = before;
     }
     result
+}
+
+/// `__transactionEnd(id, ok)`: closes an asynchronous transaction, rolling
+/// it back unless it succeeded.
+fn transaction_end(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let id = args.first().and_then(JsValue::as_number).unwrap_or(0.0) as u64;
+    let ok = args.get(1).and_then(JsValue::as_boolean) == Some(true);
+    let mut state = host(context)?.borrow_mut();
+    let Some(before) = state.open_transactions.remove(&id) else {
+        return Ok(JsValue::undefined());
+    };
+    state.transaction_depth = state.transaction_depth.saturating_sub(1);
+    if !ok {
+        (state.sprite, state.layer, state.frame, state.filename) = before;
+    }
+    Ok(JsValue::undefined())
+}
+
+/// Registers the asynchronous transaction helpers.
+fn install_transactions(context: &mut Context) -> JsResult<()> {
+    context.register_global_callable(
+        js_string!("__transactionEnd"),
+        2,
+        NativeFunction::from_fn_ptr(transaction_end),
+    )?;
+    context.eval(Source::from_bytes(
+        br#"globalThis.__transactionSettle = function(promise, id) {
+  return promise.then(
+    (value) => { __transactionEnd(id, true); return value; },
+    (error) => { __transactionEnd(id, false); throw error; });
+};"#,
+    ))?;
+    Ok(())
 }
 
 pub(crate) fn critical(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -379,11 +489,20 @@ fn log(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue
         })
         .collect::<JsResult<Vec<_>>>()?
         .join(" ");
-    match host(context)?.borrow_mut().console.as_mut() {
-        Some(console) => console(&text),
+    print(context, &text);
+    Ok(JsValue::undefined())
+}
+
+/// Prints a line to the script's console.
+pub(crate) fn print(context: &Context, text: &str) {
+    let Ok(state) = host(context) else {
+        println!("{text}");
+        return;
+    };
+    match state.borrow_mut().console.as_mut() {
+        Some(console) => console(text),
         None => println!("{text}"),
     }
-    Ok(JsValue::undefined())
 }
 
 pub(crate) fn as_string(
@@ -447,6 +566,6 @@ pub(crate) fn core_error(error: pixelee_core::Error) -> JsNativeError {
     script_error(&error.to_string())
 }
 
-fn js_error(error: boa_engine::JsError) -> Error {
+pub(crate) fn js_error(error: boa_engine::JsError) -> Error {
     Error(error.to_string())
 }

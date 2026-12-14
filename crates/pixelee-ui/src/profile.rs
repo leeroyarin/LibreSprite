@@ -6,7 +6,6 @@ use crate::{
 };
 use egui::{Key, Modifiers};
 use serde_json::{Value, json};
-use std::env;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -188,27 +187,7 @@ fn write(path: &Path, value: &Value) -> Result<()> {
 }
 
 fn paths() -> Option<(PathBuf, PathBuf)> {
-    if cfg!(target_os = "windows") {
-        let root = env::var_os("APPDATA")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)?;
-        Some((root.join("Pixelee Studio"), root.join("LibreSprite")))
-    } else if cfg!(target_os = "macos") {
-        let root = home()?.join("Library").join("Application Support");
-        Some((root.join("Pixelee Studio"), root.join("LibreSprite")))
-    } else {
-        let root = env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| home().map(|path| path.join(".config")))?;
-        Some((root.join("pixelee-studio"), root.join("libresprite")))
-    }
-}
-
-fn home() -> Option<PathBuf> {
-    env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
+    crate::user_dir::profile_dirs()
 }
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {

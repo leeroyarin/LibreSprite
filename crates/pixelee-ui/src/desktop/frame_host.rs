@@ -61,6 +61,7 @@ impl Editor {
             || self.grid_dialog.is_some()
             || self.tag_dialog.is_some()
             || self.about_open
+            || self.script_run.is_some()
             || self.layers.properties_open()
             || self.colors.editor_open()
     }
@@ -138,7 +139,7 @@ mod tests {
             .unwrap();
         Project::new(sprite).save(&path).unwrap();
         type Open = fn(&mut Editor);
-        let opens: [(&str, Open); 12] = [
+        let opens: [(&str, Open); 13] = [
             ("new sprite", |editor| editor.dispatch(Command::New, None)),
             ("preferences", |editor| {
                 editor.dispatch(Command::Preferences, None)
@@ -157,6 +158,13 @@ mod tests {
                 editor.open_tag_dialog(TagDraft::new(frame));
             }),
             ("about", |editor| editor.about_open = true),
+            ("script prompt", |editor| {
+                editor.script_run = Some(super::super::script_run::ScriptRun::Asking {
+                    path: PathBuf::from("a.js"),
+                    doc_id: editor.views[editor.active_view].doc_id,
+                    choices: vec![("fs.read", true)],
+                });
+            }),
             ("layer properties", |editor| {
                 let index = editor.doc_index(editor.views[editor.active_view].doc_id);
                 let entry = &editor.documents[index];

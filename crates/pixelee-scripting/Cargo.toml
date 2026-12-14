@@ -9,3 +9,6 @@ license.workspace = true
 pixelee-core.workspace = true
 thiserror.workspace = true
 boa_engine = { version = "0.22", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"

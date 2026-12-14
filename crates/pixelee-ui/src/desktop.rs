@@ -3,6 +3,7 @@
 mod canvas;
 mod frame_host;
 mod handles;
+mod script_run;
 #[cfg(test)]
 mod timeline_range;
 
@@ -64,9 +65,7 @@ impl DroppedFile for SdlDroppedFile {
     }
 }
 
-/// Runs a script using the studio host and returns any editor change.
-pub type ScriptRunner =
-    fn(&Path, Option<&Path>, &mut pixelee_editor::Document) -> Result<Option<pixelee_editor::Edit>>;
+pub use script_run::{ScriptRunner, ScriptTask};
 
 pub enum SheetOperation {
     Import(SheetSettings),
@@ -1154,6 +1153,7 @@ struct Editor {
     clipboard: Option<Image>,
     video: Option<VideoSubsystem>,
     script_runner: Option<ScriptRunner>,
+    script_run: Option<script_run::ScriptRun>,
     timeline_visible: bool,
     /// The Timeline was clicked after the canvas, so Esc and Cut act on its range.
     timeline_focus: bool,
@@ -1236,6 +1236,7 @@ impl Editor {
             clipboard: None,
             video,
             script_runner,
+            script_run: None,
             timeline_visible: true,
             timeline_focus: false,
             handles: handles::HandleState::default(),
@@ -1683,9 +1684,9 @@ impl Editor {
     }
 
     fn run_script(&mut self, window: Option<&Window>) {
-        let Some(run) = self.script_runner else {
+        if self.script_runner.is_none() || self.script_run.is_some() {
             return;
-        };
+        }
         self.finish_gesture();
         let mut dialog = rfd::FileDialog::new().add_filter("JavaScript", &["js"]);
         if let Some(window) = window {
@@ -1697,24 +1698,7 @@ impl Editor {
         let Some(path) = dialog.pick_file() else {
             return;
         };
-        let doc_id = self.views[self.active_view].doc_id;
-        let doc_idx = self.doc_index(doc_id);
-        let result = {
-            let doc = &mut self.documents[doc_idx].doc;
-            run(&path, doc.path.as_deref(), &mut doc.editor)
-        };
-        match result {
-            Ok(edit) => {
-                if let Some(edit) = edit {
-                    self.record_doc_edit(doc_id, edit);
-                }
-                self.status = format!(
-                    "Ran {}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                );
-            }
-            Err(error) => self.status = error.to_string(),
-        }
+        self.start_script(path);
     }
 
     fn apply_output(&mut self, action: Output, window: Option<&Window>) {
@@ -3783,6 +3767,7 @@ impl Editor {
                 self.pending_close_view = None;
             }
             if self.fullscreen_preview.active
+                || self.script_run.is_some()
                 || self.preferences_dialog.is_some()
                 || self.new_sprite.is_some()
                 || self.sprite_dialog.is_some()
@@ -3878,6 +3863,7 @@ impl Editor {
             }
         }
         crate::dialogs::about(&ctx, &mut self.about_open);
+        self.script_run_ui(&ctx);
         self.grid_settings_dialog(&ctx);
         self.tag_editor(&ctx);
         self.layer_properties(&ctx);

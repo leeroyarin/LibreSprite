@@ -47,9 +47,7 @@ pub fn run(args: Vec<OsString>) -> Result<()> {
 #[cfg(feature = "desktop")]
 fn launch(files: Vec<PathBuf>) -> Result<()> {
     #[cfg(feature = "scripting")]
-    let runner: Option<pixelee_ui::ScriptRunner> = Some(|path, filename, editor| {
-        scripting::run(path, filename, Some(editor), false, Default::default())
-    });
+    let runner = Some(scripting::runner());
     #[cfg(not(feature = "scripting"))]
     let runner = None;
     let hook = uitest::from_env()?.map(|server| Box::new(server) as Box<dyn pixelee_ui::FrameHook>);

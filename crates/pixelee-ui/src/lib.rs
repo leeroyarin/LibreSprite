@@ -29,10 +29,13 @@ pub mod smart_object_watch;
 mod timeline;
 #[cfg(feature = "desktop")]
 mod toolbox;
+pub mod user_dir;
 pub mod view;
 
 #[cfg(feature = "desktop")]
-pub use desktop::{ScriptRunner, SheetOperation, SheetRunner, run, run_with_hook, run_with_sheets};
+pub use desktop::{
+    ScriptRunner, ScriptTask, SheetOperation, SheetRunner, run, run_with_hook, run_with_sheets,
+};
 #[cfg(feature = "desktop")]
 pub use dialogs::output::{SheetLayout, SheetSettings};
 #[cfg(feature = "desktop")]

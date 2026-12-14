@@ -244,15 +244,20 @@ fn step(job: &Job, started: Instant, now: Instant, host: &mut dyn UiHost) -> Ste
     }
 }
 
-/// The `js` op: runs `code` on the active document as one undo step.
+/// The `js` op: runs `code` on the active document as one undo step, with
+/// every host capability, as LibreSprite's console does.
 #[cfg(feature = "scripting")]
 fn script(code: &str, host: &mut dyn UiHost) -> Step {
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
 
-    let output = Rc::new(RefCell::new(Vec::<String>::new()));
+    let output = Arc::new(Mutex::new(Vec::<String>::new()));
     let lines = output.clone();
-    let console = Box::new(move |line: &str| lines.borrow_mut().push(line.to_owned()));
+    let console = Box::new(move |line: &str| {
+        lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(line.to_owned());
+    });
     let result = match host.active_document() {
         Some((document, path)) => {
             let path = path.map(Path::to_path_buf);
@@ -277,7 +282,11 @@ fn script(code: &str, host: &mut dyn UiHost) -> Step {
         ),
     };
     let mut fields = Map::new();
-    fields.insert("output".into(), output.borrow().join("\n").into());
+    let output = output
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .join("\n");
+    fields.insert("output".into(), output.into());
     let error = match result {
         Ok(edit) => {
             if let Some(edit) = edit {

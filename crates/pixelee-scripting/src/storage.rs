@@ -4,7 +4,7 @@ use boa_engine::{
     Context, JsResult, JsString, JsValue, NativeFunction, js_string,
     object::{ObjectInitializer, builtins::JsArray},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum StorageValue {
@@ -83,7 +83,7 @@ impl StorageValue {
         })
     }
 
-    fn as_text(&self) -> String {
+    pub(crate) fn as_text(&self) -> String {
         match self {
             Self::Null => "null".to_owned(),
             Self::Bool(b) => b.to_string(),
@@ -109,11 +109,15 @@ impl StorageValue {
 pub(crate) struct StorageStore {
     default_domain: String,
     domains: BTreeMap<String, BTreeMap<String, StorageValue>>,
+    /// Keys of the default domain set with `--set`, until the script
+    /// changes them. `load` leaves them alone.
+    seeded: BTreeSet<String>,
 }
 
 impl StorageStore {
     pub(crate) fn new(filename: &str, seeded: BTreeMap<String, String>) -> Self {
         let default_domain = default_domain(filename);
+        let seeded_keys = seeded.keys().cloned().collect();
         let mut domains = BTreeMap::new();
         if !seeded.is_empty() {
             let map = seeded
@@ -125,7 +129,22 @@ impl StorageStore {
         Self {
             default_domain,
             domains,
+            seeded: seeded_keys,
         }
+    }
+
+    pub(crate) fn domain(&self, domain: &str) -> String {
+        self.normalize_domain(domain).to_owned()
+    }
+
+    fn unseed(&mut self, key: &str, domain: &str) {
+        if self.normalize_domain(domain) == self.default_domain {
+            self.seeded.remove(key);
+        }
+    }
+
+    pub(crate) fn is_seeded(&self, key: &str, domain: &str) -> bool {
+        self.normalize_domain(domain) == self.default_domain && self.seeded.contains(key)
     }
 
     fn normalize_domain<'a>(&'a self, domain: &'a str) -> &'a str {
@@ -142,11 +161,13 @@ impl StorageStore {
     }
 
     pub(crate) fn set(&mut self, value: StorageValue, key: String, domain: &str) {
+        self.unseed(&key, domain);
         let domain = self.normalize_domain(domain).to_owned();
         self.domains.entry(domain).or_default().insert(key, value);
     }
 
     pub(crate) fn unload(&mut self, key: &str, domain: &str) {
+        self.unseed(key, domain);
         let domain = self.normalize_domain(domain).to_owned();
         if let Some(entries) = self.domains.get_mut(&domain) {
             entries.remove(key);
@@ -242,7 +263,81 @@ pub(crate) fn build_storage_object(context: &mut Context) -> boa_engine::JsObjec
             js_string!("decodeBase64"),
             2,
         )
+        .function(NativeFunction::from_fn_ptr(save), js_string!("save"), 2)
+        .function(NativeFunction::from_fn_ptr(load), js_string!("load"), 2)
         .build()
+}
+
+/// The file `storage.save` and `storage.load` use for `key`, or `None`
+/// when there is no storage folder or a name would leave it.
+fn storage_file(
+    key: &str,
+    domain: &str,
+    context: &mut Context,
+) -> JsResult<Option<std::path::PathBuf>> {
+    let state = crate::host(context)?.borrow();
+    let domain = state.storage.domain(domain);
+    let unsafe_name = |name: &str| {
+        name.is_empty() || name.contains(['/', '\\', '\0']) || name == ".." || name == "."
+    };
+    if unsafe_name(key) || unsafe_name(&domain) {
+        return Ok(None);
+    }
+    Ok(state
+        .platform
+        .storage_dir()
+        .map(|dir| dir.join(format!("{domain}.{key}"))))
+}
+
+/// `storage.save(key, domain?)`: writes the value as text to the user's
+/// storage folder and returns the file, or "" when it could not.
+fn save(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let key = crate::as_string(args, 0, context)?;
+    let domain = optional_domain(args, 1, context)?;
+    let text = {
+        let state = crate::host(context)?.borrow();
+        match state.storage.get(&key, &domain) {
+            Some(StorageValue::Null) | None => return Ok(js_string!("").into()),
+            Some(value) => value.as_text(),
+        }
+    };
+    let Some(path) = storage_file(&key, &domain, context)? else {
+        return Ok(js_string!("").into());
+    };
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&path, text));
+    Ok(match written {
+        Ok(()) => JsString::from(path.display().to_string()).into(),
+        Err(_) => js_string!("").into(),
+    })
+}
+
+/// `storage.load(key, domain?)`: reads the value back as text. A key set
+/// with `--set` keeps its value.
+fn load(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let key = crate::as_string(args, 0, context)?;
+    let domain = optional_domain(args, 1, context)?;
+    if crate::host(context)?
+        .borrow()
+        .storage
+        .is_seeded(&key, &domain)
+    {
+        return Ok(true.into());
+    }
+    let Some(path) = storage_file(&key, &domain, context)? else {
+        return Ok(false.into());
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return Ok(false.into());
+    };
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    crate::host(context)?
+        .borrow_mut()
+        .storage
+        .set(StorageValue::String(text), key, &domain);
+    Ok(true.into())
 }
 
 fn optional_domain(args: &[JsValue], pos: usize, context: &mut Context) -> JsResult<String> {
@@ -254,7 +349,7 @@ fn optional_domain(args: &[JsValue], pos: usize, context: &mut Context) -> JsRes
     }
 }
 
-fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut quad = [0_u8; 4];
     let mut count = 0usize;

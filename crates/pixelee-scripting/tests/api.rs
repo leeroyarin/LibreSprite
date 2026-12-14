@@ -447,16 +447,43 @@ fn nested_transactions_critical_and_rollback() {
     assert_eq!(img.pixel(1, 0), Some([0, 0, 0, 0].as_slice()));
     assert_eq!(img.pixel(2, 0), Some([30, 0, 0, 255].as_slice()));
 
-    // Async function inside transaction rejects clearly without committing.
-    assert!(
-        run(input_for(
-            br#"app.transaction(async () => { app.activeImage.putPixel(0, 0, 1); });"#,
-            Some(&sprite),
-            "async_tx.js",
-            BTreeMap::new(),
-        ))
-        .is_err()
-    );
+    // An async transaction stays open until its promise settles: it
+    // commits on success and rolls back on rejection.
+    let edited = run(input_for(
+        br#"
+        (async () => {
+            await app.transaction(async () => {
+                app.activeImage.putPixel(0, 0, pixelColor.rgba(40, 0, 0, 255));
+                await app.yield();
+                app.activeImage.putPixel(1, 0, pixelColor.rgba(50, 0, 0, 255));
+            });
+            await app.transaction(async () => {
+                app.activeImage.putPixel(2, 0, pixelColor.rgba(60, 0, 0, 255));
+                await app.yield();
+                throw new Error("late abort");
+            }).catch(() => {});
+        })();
+        "#,
+        Some(&sprite),
+        "async_tx.js",
+        BTreeMap::new(),
+    ))
+    .unwrap()
+    .unwrap();
+    let img = edited.image(0, edited.layers()[0].id()).unwrap();
+    assert_eq!(img.pixel(0, 0), Some([40, 0, 0, 255].as_slice()));
+    assert_eq!(img.pixel(1, 0), Some([50, 0, 0, 255].as_slice()));
+    assert_eq!(img.pixel(2, 0), Some([0, 0, 0, 0].as_slice()));
+
+    // A rejected async transaction the script returns fails the run.
+    let err = run(input_for(
+        br#"app.transaction(async () => { await app.yield(); throw new Error("async abort"); });"#,
+        Some(&sprite),
+        "async_tx.js",
+        BTreeMap::new(),
+    ))
+    .unwrap_err();
+    assert!(err.to_string().contains("async abort"));
 }
 
 #[test]

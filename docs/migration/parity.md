@@ -165,13 +165,13 @@ Count public `addClass` names, `globalThis` assignments, the four timer function
 | Legacy IDs | Rust source status | Task |
 | --- | --- | --- |
 | `App`, `Cel`, `Command`, `Document`, `Image`, `Layer`, `Palette`, `PixelColor`, `Sprite` | Partial. Rust provides some equivalent instances through the current-document API. The legacy constructors and full members are pending. | [A07](tasks/A07.md), [F12](tasks/F12.md) |
-| `app`, `ColorMode`, `command`, `storage` | Partial. Rust has an app facade, mode constants, one command and storage with a narrower API, including host-dependent gaps tracked in A09. | [A07](tasks/A07.md) |
+| `app`, `ColorMode`, `command`, `storage` | Partial. Rust has an app facade, mode constants, one command and storage with a narrower API. A09 added `app.launch`, `app.yield`, `storage.save`, `storage.load` and `storage.fetch`. | [A07](tasks/A07.md), [A09](tasks/A09.md) |
 | `pixelColor`, `sprite` | Partial. Equivalent objects are exposed through `app.pixelColor` and `app.activeSprite`. Global aliases are pending. | [A07](tasks/A07.md) |
 | `Selection`, `setEventHandler` | Missing. Selection object and script event registration are pending. | [A07](tasks/A07.md) |
 | `Button`, `CheckBox`, `Color`, `Dialog`, `Dropdown`, `Entry`, `ImageView`, `IntEntry`, `Label`, `LinkLabel`, `ListBox`, `PaletteListBox`, `Slider`, `TextBox` | Missing. Dialog and widget API objects are pending. | [A08](tasks/A08.md) |
 | `File`, `file`, `Tools`, `tools` | Missing. Script format registration and scripted tools are pending. | [A08](tasks/A08.md) |
-| `console` | Partial. Basic Rust logging exists. The C++ verbose and assert methods are pending. | [A09](tasks/A09.md) |
-| `fs`, `fetch`, `Headers`, `HTTPServer`, `Process`, `child_process`, `LS`, `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval` | Missing. Platform host, timer and bootstrap APIs are pending. The legacy `Process` constructor is native and non-Android. Legacy browser `HTTPServer` and browser/Android `child_process` are stubs. | [A09](tasks/A09.md) |
+| `console` | Present. `log`, `verbose` and `assert` as in LibreSprite. | [A09](tasks/A09.md) |
+| `fs`, `fetch`, `Headers`, `HTTPServer`, `Process`, `child_process`, `LS`, `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval` | Present on the desktop and in batch, behind LibreSprite's per-script permissions. Desktop `fetch` runs the system `curl` program. `Process` exists only where the host runs processes. The browser and Android builds do not include scripting; a host without a capability gives LibreSprite's "not supported on this platform" errors. | [A09](tasks/A09.md) |
 
 ## CLI options
 
@@ -180,7 +180,7 @@ Names and aliases come from `m_po.add`, `.mnemonic` and `.alias` in [app_options
 | Legacy IDs | Rust source status | Task |
 | --- | --- | --- |
 | `--palette` | Missing. Legacy default palette option has no Rust flag. | [A03](tasks/A03.md), [A05](tasks/A05.md) |
-| `--shell` | Missing. Legacy interactive script console has no Rust flag. | [A05](tasks/A05.md), [A09](tasks/A09.md) |
+| `--shell` | Missing. Legacy interactive script console has no Rust flag. A09 left it out: the host APIs are ready for it, and the entry point belongs to A05. | [A05](tasks/A05.md), [A09](tasks/A09.md) |
 | `--debug` | Partial. Rust handles this like `--verbose`; the extra verbosity and desktop log behavior are pending. | [A05](tasks/A05.md) |
 | `--script`, `--set` | Partial. Requires scripting for evaluation and has a narrower scripting and storage contract. | [A05](tasks/A05.md), [A07](tasks/A07.md), [F12](tasks/F12.md) |
 | `--batch`, `--save-as`, `--scale`, `--shrink-to`, `--crop`, `--list-layers`, `--list-tags`, `--verbose`, `--help`, `--version` | Present in the parser. Verify ordering, output and exit behavior against LibreSprite. | [A05](tasks/A05.md), [A06](tasks/A06.md) |

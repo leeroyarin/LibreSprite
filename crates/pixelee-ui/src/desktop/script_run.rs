@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+//! Running a script from the editor: the permission prompt, then a running
+//! indicator with Cancel while the script works away from the UI thread.
+
+use super::Editor;
+use pixelee_core::Sprite;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Starts a script on a copy of a document; the second path is the
+/// document's file.
+pub type StartScript =
+    fn(&Path, Option<&Path>, &pixelee_editor::Document) -> crate::Result<Box<dyn ScriptTask>>;
+
+/// Runs scripts using the studio host.
+#[derive(Clone, Copy)]
+pub struct ScriptRunner {
+    /// The permissions, by name, the script asks for and has not been
+    /// granted.
+    pub missing: fn(&Path) -> crate::Result<Vec<&'static str>>,
+    /// Grants the named permissions to the script for its later runs too.
+    pub grant: fn(&Path, &[&'static str]) -> crate::Result<()>,
+    /// Starts the script on a copy of the document.
+    pub start: StartScript,
+}
+
+/// A script running away from the UI thread.
+pub trait ScriptTask {
+    /// The result once the run has ended: the sprite the script left when it
+    /// changed it, or the error.
+    fn poll(&mut self) -> Option<Result<Option<Sprite>, String>>;
+    /// Asks the run to stop.
+    fn cancel(&mut self);
+}
+
+/// LibreSprite's prompt text for each permission.
+pub(super) fn permission_label(name: &str) -> &str {
+    match name {
+        "fs.read" => "Read files (fs.read)",
+        "fs.write" => "Write and delete files (fs.write)",
+        "net.fetch" => "Make network requests (net.fetch)",
+        "net.serve" => "Serve HTTP (net.serve)",
+        "app.launch" => "Open files/URLs or launch processes with the OS (app.launch)",
+        other => other,
+    }
+}
+
+pub(super) enum ScriptRun {
+    /// Asking which of the missing permissions to grant; each is checked
+    /// at first.
+    Asking {
+        path: PathBuf,
+        doc_id: usize,
+        choices: Vec<(&'static str, bool)>,
+    },
+    Running {
+        path: PathBuf,
+        doc_id: usize,
+        task: Box<dyn ScriptTask>,
+        cancelled: bool,
+    },
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+impl Editor {
+    /// Runs the script at `path` on the active document, asking first for
+    /// the permissions it has not been granted.
+    pub(super) fn start_script(&mut self, path: PathBuf) {
+        let Some(runner) = self.script_runner else {
+            return;
+        };
+        let doc_id = self.views[self.active_view].doc_id;
+        match (runner.missing)(&path) {
+            Ok(missing) if missing.is_empty() => self.launch_script(path, doc_id),
+            Ok(missing) => {
+                self.script_run = Some(ScriptRun::Asking {
+                    path,
+                    doc_id,
+                    choices: missing.into_iter().map(|name| (name, true)).collect(),
+                });
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    fn launch_script(&mut self, path: PathBuf, doc_id: usize) {
+        let Some(runner) = self.script_runner else {
+            return;
+        };
+        let Some(index) = self.documents.iter().position(|entry| entry.id == doc_id) else {
+            return;
+        };
+        let doc = &self.documents[index].doc;
+        match (runner.start)(&path, doc.path.as_deref(), &doc.editor) {
+            Ok(task) => {
+                self.script_run = Some(ScriptRun::Running {
+                    path,
+                    doc_id,
+                    task,
+                    cancelled: false,
+                });
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    /// Shows the prompt or the running indicator, and applies a finished
+    /// run as one undo step.
+    pub(super) fn script_run_ui(&mut self, ctx: &egui::Context) {
+        match self.script_run.take() {
+            None => {}
+            Some(ScriptRun::Asking {
+                path,
+                doc_id,
+                mut choices,
+            }) => {
+                let response =
+                    egui::Modal::new(egui::Id::unique("script_permissions")).show(ctx, |ui| {
+                        ui.heading("Script Permissions");
+                        ui.label(file_name(&path));
+                        ui.label("requests the following permissions:");
+                        for (name, checked) in &mut choices {
+                            ui.checkbox(checked, permission_label(name));
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("OK").clicked() {
+                                Some(true)
+                            } else if ui.button("Cancel").clicked() {
+                                Some(false)
+                            } else {
+                                None
+                            }
+                        })
+                        .inner
+                    });
+                match response.inner {
+                    Some(true) => self.grant_and_launch(path, doc_id, &choices),
+                    Some(false) => {}
+                    None if response.should_close() => {}
+                    None => {
+                        self.script_run = Some(ScriptRun::Asking {
+                            path,
+                            doc_id,
+                            choices,
+                        });
+                    }
+                }
+            }
+            Some(ScriptRun::Running {
+                path,
+                doc_id,
+                mut task,
+                mut cancelled,
+            }) => {
+                if let Some(result) = task.poll() {
+                    self.finish_script(&path, doc_id, result);
+                    return;
+                }
+                egui::Modal::new(egui::Id::unique("script_running")).show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(format!("Running {}", file_name(&path)));
+                    });
+                    let cancel = ui.add_enabled(!cancelled, egui::Button::new("Cancel"));
+                    if cancel.clicked() {
+                        task.cancel();
+                        cancelled = true;
+                    }
+                });
+                ctx.request_repaint_after(Duration::from_millis(30));
+                self.script_run = Some(ScriptRun::Running {
+                    path,
+                    doc_id,
+                    task,
+                    cancelled,
+                });
+            }
+        }
+    }
+
+    fn grant_and_launch(&mut self, path: PathBuf, doc_id: usize, choices: &[(&'static str, bool)]) {
+        let chosen: Vec<&'static str> = choices
+            .iter()
+            .filter(|(_, checked)| *checked)
+            .map(|(name, _)| *name)
+            .collect();
+        if let Some(runner) = self.script_runner
+            && !chosen.is_empty()
+            && let Err(error) = (runner.grant)(&path, &chosen)
+        {
+            self.status = format!("Could not save the script permissions. {error}");
+        }
+        self.launch_script(path, doc_id);
+    }
+
+    fn finish_script(
+        &mut self,
+        path: &Path,
+        doc_id: usize,
+        result: Result<Option<Sprite>, String>,
+    ) {
+        let sprite = match result {
+            Ok(sprite) => sprite,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+        // The document may have closed while the script ran.
+        if let Some(sprite) = sprite
+            && let Some(index) = self.documents.iter().position(|entry| entry.id == doc_id)
+        {
+            match self.documents[index].doc.editor.replace_sprite(sprite) {
+                Ok(Some(edit)) => self.record_doc_edit(doc_id, edit),
+                Ok(None) => {}
+                Err(error) => {
+                    self.status = error.to_string();
+                    return;
+                }
+            }
+        }
+        self.status = format!("Ran {}", file_name(path));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static GRANTED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn name(path: &Path) -> String {
+        file_name(path)
+    }
+
+    fn missing(path: &Path) -> crate::Result<Vec<&'static str>> {
+        match name(path).as_str() {
+            "ask.js" => Ok(vec!["fs.read", "net.fetch"]),
+            "unreadable.js" => Err("unreadable.js: not found".into()),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn grant(_: &Path, names: &[&'static str]) -> crate::Result<()> {
+        GRANTED.with(|granted| granted.borrow_mut().extend_from_slice(names));
+        Ok(())
+    }
+
+    /// Finishes after a few polls with a frame added, an error, or, for
+    /// `slow.js`, only once cancelled.
+    struct Fake {
+        script: String,
+        sprite: Sprite,
+        polls: usize,
+        cancelled: bool,
+    }
+
+    impl ScriptTask for Fake {
+        fn poll(&mut self) -> Option<Result<Option<Sprite>, String>> {
+            self.polls += 1;
+            match self.script.as_str() {
+                "slow.js" if self.cancelled => Some(Err("slow.js: script cancelled".into())),
+                "slow.js" => None,
+                "fail.js" => Some(Err("fail.js: boom".into())),
+                _ if self.polls < 3 => None,
+                _ => {
+                    let mut sprite = self.sprite.clone();
+                    sprite.append_frame(100).unwrap();
+                    Some(Ok(Some(sprite)))
+                }
+            }
+        }
+
+        fn cancel(&mut self) {
+            self.cancelled = true;
+        }
+    }
+
+    fn start(
+        path: &Path,
+        _: Option<&Path>,
+        document: &pixelee_editor::Document,
+    ) -> crate::Result<Box<dyn ScriptTask>> {
+        Ok(Box::new(Fake {
+            script: name(path),
+            sprite: document.sprite().clone(),
+            polls: 0,
+            cancelled: false,
+        }))
+    }
+
+    fn editor() -> Editor {
+        let runner = ScriptRunner {
+            missing,
+            grant,
+            start,
+        };
+        Editor::with_profile(Vec::new(), None, Some(runner), None, String::new())
+    }
+
+    fn frame(editor: &mut Editor, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(960.0, 624.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| editor.ui(ui, None))
+            .textures_delta
+            .clear();
+    }
+
+    fn frames(editor: &Editor) -> usize {
+        editor.doc().editor.sprite().frames().len()
+    }
+
+    #[test]
+    fn runs_ask_for_missing_permissions_then_apply_as_one_undo_step() {
+        let ctx = egui::Context::default();
+        let mut editor = editor();
+        let before = frames(&editor);
+
+        editor.start_script(PathBuf::from("ask.js"));
+        let Some(ScriptRun::Asking { choices, .. }) = &mut editor.script_run else {
+            panic!("expected the permission prompt");
+        };
+        assert_eq!(choices, &vec![("fs.read", true), ("net.fetch", true)]);
+        assert_eq!(
+            permission_label("net.fetch"),
+            "Make network requests (net.fetch)"
+        );
+        assert!(editor.modal_open());
+        frame(&mut editor, &ctx, Vec::new());
+        assert!(matches!(editor.script_run, Some(ScriptRun::Asking { .. })));
+
+        // OK with one permission unchecked grants only the other.
+        let Some(ScriptRun::Asking { path, doc_id, .. }) = editor.script_run.take() else {
+            unreachable!()
+        };
+        editor.grant_and_launch(path, doc_id, &[("fs.read", true), ("net.fetch", false)]);
+        GRANTED.with(|granted| assert_eq!(*granted.borrow(), vec!["fs.read"]));
+        assert!(matches!(editor.script_run, Some(ScriptRun::Running { .. })));
+        assert!(editor.modal_open());
+
+        // The run is polled each frame and its result applied when done.
+        frame(&mut editor, &ctx, Vec::new());
+        assert!(editor.script_run.is_some());
+        assert_eq!(frames(&editor), before);
+        frame(&mut editor, &ctx, Vec::new());
+        frame(&mut editor, &ctx, Vec::new());
+        assert!(editor.script_run.is_none());
+        assert!(!editor.modal_open());
+        assert_eq!(frames(&editor), before + 1);
+        assert_eq!(editor.status, "Ran ask.js");
+        assert!(editor.doc_mut().editor.undo().is_some());
+        assert_eq!(frames(&editor), before);
+    }
+
+    #[test]
+    fn granted_scripts_start_at_once_and_errors_and_cancels_reach_the_status() {
+        let ctx = egui::Context::default();
+        let mut editor = editor();
+        let before = frames(&editor);
+
+        editor.start_script(PathBuf::from("unreadable.js"));
+        assert!(editor.script_run.is_none());
+        assert_eq!(editor.status, "unreadable.js: not found");
+
+        editor.start_script(PathBuf::from("fail.js"));
+        assert!(matches!(editor.script_run, Some(ScriptRun::Running { .. })));
+        frame(&mut editor, &ctx, Vec::new());
+        assert!(editor.script_run.is_none());
+        assert_eq!(editor.status, "fail.js: boom");
+
+        editor.start_script(PathBuf::from("slow.js"));
+        for _ in 0..3 {
+            frame(&mut editor, &ctx, Vec::new());
+        }
+        // A second run waits for the first.
+        editor.run_script(None);
+        let Some(ScriptRun::Running { task, .. }) = &mut editor.script_run else {
+            panic!("expected the running indicator");
+        };
+        task.cancel();
+        frame(&mut editor, &ctx, Vec::new());
+        assert!(editor.script_run.is_none());
+        assert_eq!(editor.status, "slow.js: script cancelled");
+        assert_eq!(frames(&editor), before);
+        GRANTED.with(|granted| assert!(granted.borrow().is_empty()));
+    }
+
+    #[test]
+    fn the_cancel_button_stops_the_run() {
+        let ctx = egui::Context::default();
+        let mut editor = editor();
+        editor.start_script(PathBuf::from("slow.js"));
+        frame(&mut editor, &ctx, Vec::new());
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Cancel is the only control, so Tab focuses it and Enter presses it.
+        frame(&mut editor, &ctx, vec![key(egui::Key::Tab)]);
+        frame(&mut editor, &ctx, vec![key(egui::Key::Enter)]);
+        frame(&mut editor, &ctx, Vec::new());
+        assert!(editor.script_run.is_none());
+        assert_eq!(editor.status, "slow.js: script cancelled");
+    }
+
+    #[test]
+    fn escape_dismisses_the_prompt_without_running() {
+        let ctx = egui::Context::default();
+        let mut editor = editor();
+        editor.start_script(PathBuf::from("ask.js"));
+        frame(&mut editor, &ctx, Vec::new());
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut editor, &ctx, vec![escape]);
+        assert!(editor.script_run.is_none());
+        GRANTED.with(|granted| assert!(granted.borrow().is_empty()));
+    }
+}
