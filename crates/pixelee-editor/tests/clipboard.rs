@@ -12,7 +12,7 @@ use pixelee_core::{
 };
 use pixelee_editor::Document;
 use pixelee_editor::commands::clipboard::{
-    Clipboard, ClipboardContent, ClipboardImage, MemoryClipboard, PasteTarget,
+    Clipboard, ClipboardCels, ClipboardContent, ClipboardImage, MemoryClipboard, PasteTarget,
 };
 use pixelee_editor::commands::select::SelectCommand;
 use pixelee_editor::tools::{Brush, FillReference, PaintBucket, Picker};
@@ -575,4 +575,48 @@ fn reference_layer_exclusions() {
             .is_some()
     );
     assert_eq!(doc.sprite().cel(0, ref_id).unwrap().x, before_x + 1);
+
+    // Even when a caller supplies a reference-inclusive canvas render (like desktop FrameCache),
+    // PaintBucket(AllLayers) must ignore reference pixels, while Eyedropper uses them.
+    doc.undo().unwrap();
+    doc.undo().unwrap();
+    let canvas_with_ref = doc
+        .sprite()
+        .render_with_reference(0, None, false, true)
+        .unwrap();
+    assert_eq!(
+        doc.drag_with_render(&mut picker, (1, 0), BLACK, Some(&canvas_with_ref))
+            .unwrap()
+            .picked,
+        Some(RED)
+    );
+    doc.release(&mut picker, BLACK).unwrap();
+    doc.set_layer(base);
+    doc.drag_with_render(&mut bucket, (1, 0), GREEN, Some(&canvas_with_ref))
+        .unwrap();
+    doc.release(&mut bucket, GREEN).unwrap();
+    assert_eq!(
+        doc.sprite().image(0, base).unwrap().pixel(2, 0),
+        Some(GREEN.as_slice())
+    );
+
+    // Timeline cel paste (paste_cels) must skip reference layers so their pixels cannot be overwritten.
+    doc.set_selection(None);
+    let base_idx = doc
+        .sprite()
+        .layers()
+        .iter()
+        .position(|l| l.id() == base)
+        .unwrap();
+    let copied_cels = ClipboardCels::copy(doc.sprite(), 0..=0, base_idx..=base_idx).unwrap();
+    assert!(
+        doc.session_mut()
+            .paste_cels(0, ref_id, &copied_cels)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        doc.sprite().image(0, ref_id).unwrap().pixel(0, 0),
+        Some(RED.as_slice())
+    );
 }

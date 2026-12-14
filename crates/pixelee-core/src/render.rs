@@ -119,24 +119,35 @@ impl Sprite {
         let can_keep_indexed = self.depth == Depth::Indexed
             && !self.frames.get(usize::from(frame)).is_some_and(|f| {
                 self.layers.iter().any(|layer| {
-                    if layer.is_group()
-                        || layer.is_reference()
-                        || !self.layer_effectively_visible(layer.id())
-                    {
+                    if layer.is_reference() || !self.layer_effectively_visible(layer.id()) {
                         return false;
+                    }
+                    if layer.is_group() {
+                        return self.effective_layer_opacity(layer) < 255
+                            || self.effective_layer_blend(layer) != BlendMode::Normal;
                     }
                     let Some(cel) = f.cels.get(&layer.id()) else {
                         return false;
                     };
                     cel.opacity < 255
                         || self.effective_layer_blend(layer) != BlendMode::Normal
-                        || layer.opacity() < 255
+                        || self.effective_layer_opacity(layer) < 255
                 })
             });
         let image = if can_keep_indexed {
             self.render_indexed(frame, None, false)?
         } else {
-            self.render(frame, None, false)?
+            let rgba = self.render(frame, None, false)?;
+            if self.depth == Depth::Grayscale {
+                let bytes = rgba
+                    .to_bytes()
+                    .chunks_exact(4)
+                    .flat_map(|px| [px[0], px[3]])
+                    .collect();
+                Image::from_bytes(rgba.width(), rgba.height(), Depth::Grayscale, bytes)?
+            } else {
+                rgba
+            }
         };
         let mut out = Sprite::from_image(image)?;
         out.transparent = self.transparent;

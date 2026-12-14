@@ -295,7 +295,8 @@ impl SessionRecovery {
         }
     }
 
-    /// Snapshots `document` immediately if `should_snapshot` is `true`.
+    /// Snapshots `document` immediately if `should_snapshot` is `true`, and
+    /// clears any previously written snapshot once `document` is saved cleanly.
     pub fn snapshot_if_due(
         &mut self,
         doc_id: u64,
@@ -305,6 +306,13 @@ impl SessionRecovery {
         now_secs: u64,
         config: &RecoveryConfig,
     ) -> Result<bool> {
+        if !document.session().dirty()
+            && !document.in_tool_gesture()
+            && self.last_snapshots.contains_key(&doc_id)
+        {
+            self.remove_document(doc_id)?;
+            return Ok(false);
+        }
         if !self.should_snapshot(doc_id, document, now_secs, config) {
             return Ok(false);
         }

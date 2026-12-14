@@ -251,7 +251,7 @@ fn gradient_honors_selection_button_alpha_undo_and_guards() {
     assert_eq!(pixel(&doc, 1, 0), CLEAR);
     assert_eq!(pixel(&doc, 0, 0), GREEN);
 
-    // Angle snapping with Shift snaps diagonal drag to 45° or axis.
+    // Angle snapping with Shift snaps diagonal drag to 2:1 / 45° / axis.
     let mut snap_doc = document(4, 4);
     snap_doc.set_background_color(WHITE);
     snap_doc.set_modifiers(Modifiers {
@@ -261,7 +261,8 @@ fn gradient_honors_selection_button_alpha_undo_and_guards() {
     snap_doc.press(&mut tool, (0, 0), BLACK).unwrap();
     snap_doc.drag(&mut tool, (3, 1), BLACK).unwrap();
     snap_doc.release(&mut tool, BLACK).unwrap();
-    // Angle atan(1/3) ~ 18.4° falls in 2:1 snap -> (3, 1); wait with (3, 0.2) i.e. (3, 0) vs (3, 1):
+    // Angle atan(1/3) ~ 18.4° falls in 2:1 snap -> endpoint snaps to (3, 1) (dx=3, dy=1), not (3, 0).
+    assert_ne!(pixel(&snap_doc, 2, 0), pixel(&snap_doc, 2, 2));
     // With (4, 1) -> angle 14° < 18° snaps strictly horizontal to y = 0 so vertical pixels stay constant.
     let mut snap_horiz = document(5, 3);
     snap_horiz.set_background_color(WHITE);
@@ -273,6 +274,37 @@ fn gradient_honors_selection_button_alpha_undo_and_guards() {
     snap_horiz.drag(&mut tool, (4, 1), BLACK).unwrap();
     snap_horiz.release(&mut tool, BLACK).unwrap();
     assert_eq!(pixel(&snap_horiz, 2, 0), pixel(&snap_horiz, 2, 2));
+
+    // Empty selection mask is a clean no-op and LockAlpha preserves destination alpha.
+    let mut empty_mask_doc = document(4, 4);
+    empty_mask_doc.set_background_color(WHITE);
+    empty_mask_doc
+        .select(SelectCommand::Set(Mask::from_spans(&[])))
+        .unwrap();
+    let mut lock_tool = Gradient::new(GradientOptions {
+        ink: InkOptions {
+            ink: InkType::LockAlpha,
+            opacity: 255,
+        },
+        ..GradientOptions::default()
+    });
+    empty_mask_doc.press(&mut lock_tool, (0, 0), BLACK).unwrap();
+    empty_mask_doc.drag(&mut lock_tool, (3, 0), BLACK).unwrap();
+    empty_mask_doc.release(&mut lock_tool, BLACK).unwrap();
+    assert_eq!(pixel(&empty_mask_doc, 1, 1), CLEAR);
+
+    let mut lock_doc = document(3, 1);
+    let lock_layer = lock_doc.layer().unwrap();
+    lock_doc
+        .session_mut()
+        .paint(0, lock_layer, &[(0, 0), (1, 0)], [0, 0, 0, 128])
+        .unwrap();
+    lock_doc.set_background_color(WHITE);
+    lock_doc.press(&mut lock_tool, (0, 0), RED).unwrap();
+    lock_doc.drag(&mut lock_tool, (2, 0), RED).unwrap();
+    lock_doc.release(&mut lock_tool, RED).unwrap();
+    assert_eq!(pixel(&lock_doc, 0, 0)[3], 128);
+    assert_eq!(pixel(&lock_doc, 2, 0), CLEAR);
 
     // Semi-transparent gradient composites over backdrop with Simple ink instead of erasing it.
     let mut alpha_doc = document(3, 1);

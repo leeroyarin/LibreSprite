@@ -404,7 +404,7 @@ impl Session {
                     break;
                 };
                 let target = &sprite.layers()[index];
-                if target.is_group() {
+                if target.is_group() || target.is_reference() {
                     continue;
                 }
                 let (id, linked) = (

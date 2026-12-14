@@ -1097,6 +1097,10 @@ impl Document {
             y: i32::from(height) / 2,
             ..Symmetry::default()
         });
+        Self::from_editor(editor, path)
+    }
+
+    fn from_editor(editor: pixelee_editor::Document, path: Option<PathBuf>) -> Self {
         let site = (editor.frame(), editor.layer());
         Self {
             path,
@@ -1198,6 +1202,8 @@ struct Editor {
     timeline_focus: bool,
     handles: handles::HandleState,
     closed_cache: pixelee_editor::recovery::ClosedSpriteCache,
+    recovery: Option<pixelee_editor::recovery::SessionRecovery>,
+    recoverable_sessions: Vec<pixelee_editor::recovery::RecoverableSession>,
     frame_hook: Option<Box<dyn crate::FrameHook>>,
 }
 
@@ -1243,6 +1249,41 @@ impl Editor {
         if let Some(profile) = &profile {
             profile.legacy.apply_onion(&mut onion);
         }
+        let (recoverable_sessions, recovery, recovery_error) = match profile.as_ref() {
+            Some(profile) if preferences.recovery.enabled => {
+                let root = profile.path.join("recovery");
+                let now = pixelee_editor::recovery::unix_now_secs();
+                let (found, scan_err) = match pixelee_editor::recovery::scan_recoverable_sessions(
+                    &root,
+                    now,
+                    &preferences.recovery,
+                ) {
+                    Ok(sessions) => (sessions, None),
+                    Err(error) => (
+                        Vec::new(),
+                        Some(format!("Could not scan recovery sessions. {error}")),
+                    ),
+                };
+                static NEXT_SESSION: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(1);
+                let seq = NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let session_id = format!("sess-{}-{now}-{seq}", std::process::id());
+                match pixelee_editor::recovery::SessionRecovery::begin(&root, session_id, now) {
+                    Ok(session) => (found, Some(session), scan_err),
+                    Err(error) => (
+                        found,
+                        None,
+                        Some(match scan_err {
+                            Some(prev) => {
+                                format!("{prev} | Could not start recovery session. {error}")
+                            }
+                            None => format!("Could not start recovery session. {error}"),
+                        }),
+                    ),
+                }
+            }
+            _ => (Vec::new(), None, None),
+        };
         let mut app = Self {
             documents: Vec::new(),
             next_doc_id: 1,
@@ -1293,8 +1334,13 @@ impl Editor {
             timeline_focus: false,
             handles: handles::HandleState::default(),
             closed_cache: pixelee_editor::recovery::ClosedSpriteCache::default(),
+            recovery,
+            recoverable_sessions,
             frame_hook: None,
         };
+        if let Some(error) = recovery_error {
+            app.append_status(&error);
+        }
         if let Some(error) = layout_error {
             app.append_status(&format!("Could not load workspace layout. {error}"));
         }
@@ -1472,12 +1518,7 @@ impl Editor {
         {
             Ok(Some(reopened)) => {
                 let path = reopened.path;
-                let mut doc = Document::new(
-                    Project::new(reopened.document.sprite().clone()),
-                    path.clone(),
-                );
-                doc.editor = reopened.document;
-                doc.site = (doc.editor.frame(), doc.editor.layer());
+                let doc = Document::from_editor(reopened.document, path.clone());
                 self.push_document(doc);
                 self.home_open = false;
                 if let Some(ref opened) = path {
@@ -1491,6 +1532,84 @@ impl Editor {
             }
             Ok(None) => self.status = String::from("No closed file to reopen"),
             Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    fn tick_recovery(&mut self) {
+        let now = pixelee_editor::recovery::unix_now_secs();
+        if !self.preferences.recovery.enabled {
+            if let Some(recovery) = self.recovery.take() {
+                let _ = recovery.finish_clean(&[], now, &self.preferences.recovery);
+            }
+            return;
+        }
+        if self.recovery.is_none()
+            && let Some(profile) = &self.profile
+        {
+            static NEXT_SESSION: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(1);
+            let seq = NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let session_id = format!("sess-{}-{now}-{seq}", std::process::id());
+            if let Ok(session) = pixelee_editor::recovery::SessionRecovery::begin(
+                profile.path.join("recovery"),
+                session_id,
+                now,
+            ) {
+                self.recovery = Some(session);
+            }
+        }
+        let Some(recovery) = &mut self.recovery else {
+            return;
+        };
+        for entry in &self.documents {
+            let title = entry.doc.name();
+            let _ = recovery.snapshot_if_due(
+                entry.id as u64,
+                &entry.doc.editor,
+                entry.doc.path.as_deref(),
+                &title,
+                now,
+                &self.preferences.recovery,
+            );
+        }
+    }
+
+    fn recover_pending_sessions(&mut self) {
+        let sessions = std::mem::take(&mut self.recoverable_sessions);
+        let mut recovered_count = 0usize;
+        let mut last_error = None;
+        for session in sessions {
+            let mut all_ok = true;
+            for entry in &session.documents {
+                match session.open_document(entry) {
+                    Ok(editor) => {
+                        let doc = Document::from_editor(editor, entry.source_path.clone());
+                        self.push_document(doc);
+                        self.home_open = false;
+                        recovered_count += 1;
+                    }
+                    Err(error) => {
+                        all_ok = false;
+                        last_error = Some(error.to_string());
+                    }
+                }
+            }
+            if all_ok {
+                let _ = pixelee_editor::recovery::discard_session(&session.session_dir);
+            } else {
+                self.recoverable_sessions.push(session);
+            }
+        }
+        if let Some(error) = last_error {
+            self.status = error;
+        } else if recovered_count > 0 {
+            self.status = format!("Recovered {recovered_count} document(s)");
+        }
+    }
+
+    fn dismiss_pending_sessions(&mut self) {
+        for session in self.recoverable_sessions.drain(..) {
+            let _ = pixelee_editor::recovery::discard_session(&session.session_dir);
         }
     }
 
@@ -1621,6 +1740,9 @@ impl Editor {
             let entry = self.documents.remove(doc_idx);
             self.layers.forget_document(removed.doc_id);
             self.colors.forget_document(removed.doc_id);
+            if let Some(recovery) = &mut self.recovery {
+                let _ = recovery.remove_document(removed.doc_id as u64);
+            }
             if entry.doc.path.is_some() || entry.doc.dirty() {
                 let title = entry.doc.name();
                 self.closed_cache.record_close(
@@ -1735,7 +1857,11 @@ impl Editor {
         match doc.editor.session_mut().save_ase(path) {
             Ok(()) => {
                 doc.path = Some(path.to_owned());
-                self.status = format!("Saved {}", doc.name());
+                let name = doc.name();
+                self.status = format!("Saved {name}");
+                if let Some(recovery) = &mut self.recovery {
+                    let _ = recovery.remove_document(id as u64);
+                }
                 self.record_recent(path);
                 true
             }
@@ -2144,6 +2270,7 @@ impl Editor {
                 command,
                 Command::New
                     | Command::Open
+                    | Command::ReopenClosedFile
                     | Command::Home
                     | Command::NextTab
                     | Command::PrevTab
@@ -4126,6 +4253,27 @@ impl Editor {
                 });
             }
         }
+        self.tick_recovery();
+        if !self.recoverable_sessions.is_empty() {
+            let count: usize = self
+                .recoverable_sessions
+                .iter()
+                .map(|session| session.documents.len())
+                .sum();
+            egui::Panel::top("recovery_banner").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "Recovery data available for {count} document(s) from a previous session."
+                    ));
+                    if ui.button("Recover").clicked() {
+                        self.recover_pending_sessions();
+                    }
+                    if ui.button("Dismiss").clicked() {
+                        self.dismiss_pending_sessions();
+                    }
+                });
+            });
+        }
         let chrome = self.layout_mode.shows_chrome() || self.home_open;
         if chrome {
             egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, window));
@@ -4247,6 +4395,28 @@ impl Editor {
 
 impl Drop for Editor {
     fn drop(&mut self) {
+        if let Some(recovery) = self.recovery.take() {
+            let now = pixelee_editor::recovery::unix_now_secs();
+            let owned: Vec<(u64, &pixelee_editor::Document, Option<&Path>, String)> = self
+                .documents
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.id as u64,
+                        &entry.doc.editor,
+                        entry.doc.path.as_deref(),
+                        entry.doc.name(),
+                    )
+                })
+                .collect();
+            let refs: Vec<(u64, &pixelee_editor::Document, Option<&Path>, &str)> = owned
+                .iter()
+                .map(|(id, doc, path, title)| (*id, *doc, *path, title.as_str()))
+                .collect();
+            if let Err(error) = recovery.finish_clean(&refs, now, &self.preferences.recovery) {
+                eprintln!("pixelee-studio: could not save recovery data: {error}");
+            }
+        }
         if let Some(profile) = &self.profile
             && let Err(error) = profile.save_view(
                 self.views
@@ -5601,5 +5771,70 @@ mod tests {
                 .pixel(0, 0),
             Some([255, 0, 0, 255].as_slice())
         );
+
+        // Closing all open documents lands on Home screen, and ReopenClosedFile remains available there.
+        while editor.views.len() > 1 {
+            let vid = editor.views[editor.active_view].id;
+            editor.force_close_view_by_id(vid);
+        }
+        let last_vid = editor.views[editor.active_view].id;
+        editor.force_close_view_by_id(last_vid);
+        assert!(editor.home_open);
+        assert!(editor.command_available(Command::ReopenClosedFile));
+        editor.dispatch(Command::ReopenClosedFile, None);
+        assert!(!editor.home_open);
+        assert_eq!(editor.doc().path.as_deref(), Some(file.as_path()));
+    }
+
+    #[test]
+    fn desktop_session_recovery_snapshots_cleans_and_restores_across_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile_path = dir.path().join("profile");
+        let legacy_path = dir.path().join("legacy");
+
+        {
+            let profile =
+                crate::profile::Profile::load_at(profile_path.clone(), &legacy_path).unwrap();
+            let mut editor =
+                Editor::with_profile(Vec::new(), None, None, Some(profile), String::new());
+            let layer = editor.doc().editor.layer().unwrap();
+            editor
+                .doc_mut()
+                .editor
+                .session_mut()
+                .paint(0, layer, &[(2, 3)], [255, 0, 0, 255])
+                .unwrap();
+            editor.tick_recovery();
+            // On Drop, finish_clean retains dirty edited document because keep_edited_sprite_data is true.
+        }
+
+        let profile = crate::profile::Profile::load_at(profile_path.clone(), &legacy_path).unwrap();
+        let mut restarted =
+            Editor::with_profile(Vec::new(), None, None, Some(profile), String::new());
+        assert_eq!(restarted.recoverable_sessions.len(), 1);
+        restarted.recover_pending_sessions();
+        assert!(restarted.recoverable_sessions.is_empty());
+        assert!(restarted.doc().dirty());
+        assert_eq!(
+            restarted
+                .doc()
+                .editor
+                .sprite()
+                .render(0, None, false)
+                .unwrap()
+                .pixel(2, 3),
+            Some([255, 0, 0, 255].as_slice())
+        );
+
+        // Saving the recovered document clears its active snapshot so closing cleanly keeps nothing.
+        let save_path = dir.path().join("recovered.ase");
+        let active_doc_id = restarted.views[restarted.active_view].doc_id;
+        assert!(restarted.save_document_to(active_doc_id, &save_path));
+        restarted.tick_recovery();
+        drop(restarted);
+
+        let profile = crate::profile::Profile::load_at(profile_path, &legacy_path).unwrap();
+        let clean = Editor::with_profile(Vec::new(), None, None, Some(profile), String::new());
+        assert!(clean.recoverable_sessions.is_empty());
     }
 }

@@ -115,10 +115,16 @@ impl Source<'_> {
 fn source<'a>(context: &ToolContext<'a>, reference: FillReference) -> Option<Source<'a>> {
     let sprite = context.sprite;
     match reference {
-        FillReference::AllLayers => Some(match context.rendered {
-            Some(image) => Source::Rendered(image),
-            None => Source::Frame(sprite.render(context.frame, None, false).ok()?),
-        }),
+        FillReference::AllLayers => {
+            let has_visible_reference = sprite
+                .layers()
+                .iter()
+                .any(|layer| layer.is_reference() && sprite.layer_effectively_visible(layer.id()));
+            Some(match context.rendered.filter(|_| !has_visible_reference) {
+                Some(image) => Source::Rendered(image),
+                None => Source::Frame(sprite.render(context.frame, None, false).ok()?),
+            })
+        }
         FillReference::ActiveLayer => {
             let layer = context.layer?;
             let transparent = match sprite.depth {

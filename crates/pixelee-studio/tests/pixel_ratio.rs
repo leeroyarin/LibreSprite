@@ -86,4 +86,61 @@ fn export_applies_pixel_ratio_when_asked() {
     let mut huge = Sprite::blank(MAX_IMAGE_DIMENSION, 1, Depth::Rgba).unwrap();
     huge.set_pixel_ratio(PixelRatio::new(2, 1).unwrap());
     assert!(huge.export_sprite_with_pixel_ratio(0, true).is_err());
+
+    // 2:1 Grayscale sprite preserves Depth::Grayscale on PNG export.
+    let mut gray = Sprite::blank(2, 1, Depth::Grayscale).unwrap();
+    gray.set_pixel_ratio(PixelRatio::new(2, 1).unwrap());
+    let glayer = gray.layers()[0].id();
+    gray.paint_native(0, glayer, &[((0, 0), [120, 200, 0, 0])])
+        .unwrap();
+    let gray_scaled = gray.export_sprite_with_pixel_ratio(0, true).unwrap();
+    assert_eq!(gray_scaled.depth, Depth::Grayscale);
+    assert_eq!((gray_scaled.width, gray_scaled.height), (4, 1));
+    let gray_path = dir.path().join("gray_2_1.png");
+    save_frame_with_options(&gray_scaled, 0, &gray_path, &ExportOptions::None).unwrap();
+    let gray_decoded = png_codec::decode(&std::fs::read(&gray_path).unwrap()).unwrap();
+    assert_eq!(gray_decoded.depth, Depth::Grayscale);
+    assert_eq!((gray_decoded.width, gray_decoded.height), (4, 1));
+    let gray_rendered = gray_decoded.render(0, None, false).unwrap();
+    assert_eq!(
+        gray_rendered.pixel(0, 0),
+        Some([120, 120, 120, 200].as_slice())
+    );
+    assert_eq!(
+        gray_rendered.pixel(1, 0),
+        Some([120, 120, 120, 200].as_slice())
+    );
+
+    // Indexed sprite with an isolated group opacity (< 255) renders group opacity accurately.
+    let mut idx_group = Sprite::blank(1, 1, Depth::Indexed).unwrap();
+    idx_group.set_pixel_ratio(PixelRatio::new(2, 1).unwrap());
+    idx_group.group_opacity_valid = true;
+    idx_group.set_palette(
+        0,
+        vec![
+            PaletteEntry {
+                color: [0, 0, 0, 0],
+                name: None,
+            },
+            PaletteEntry {
+                color: [255, 0, 0, 255],
+                name: None,
+            },
+        ],
+    );
+    let grp = idx_group
+        .add_layer(pixelee_core::Layer::group("G"), 0)
+        .unwrap();
+    idx_group.edit_layer(grp, |l| l.set_opacity(128)).unwrap();
+    let child = idx_group
+        .add_layer(pixelee_core::Layer::image("C"), 1)
+        .unwrap();
+    idx_group
+        .paint_native(0, child, &[((0, 0), [1, 0, 0, 0])])
+        .unwrap();
+    let grp_scaled = idx_group.export_sprite_with_pixel_ratio(0, true).unwrap();
+    assert_eq!((grp_scaled.width, grp_scaled.height), (2, 1));
+    let grp_rendered = grp_scaled.render(0, None, false).unwrap();
+    assert_eq!(grp_rendered.pixel(0, 0), Some([255, 0, 0, 128].as_slice()));
+    assert_eq!(grp_rendered.pixel(1, 0), Some([255, 0, 0, 128].as_slice()));
 }

@@ -310,5 +310,14 @@ fn data_recovery_retention_timing() {
             .snapshot_if_due(1, &doc, None, "dirty.ase", 10_300, &defaults)
             .unwrap()
     );
+    // Saving cleanly clears any previously written snapshot so a later crash won't restore stale data.
+    doc.session_mut().mark_saved();
+    assert!(
+        !session
+            .snapshot_if_due(1, &doc, None, "dirty.ase", 10_301, &defaults)
+            .unwrap()
+    );
+    assert!(!session.session_dir().join("doc-1.ase").exists());
+    assert!(!session.session_dir().join("doc-1.meta").exists());
     session.remove_document(1).unwrap();
 }

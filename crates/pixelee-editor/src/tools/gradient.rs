@@ -129,11 +129,25 @@ impl Gradient {
         let mask = context.sprite.selection().active();
         let w = context.sprite.width;
         let h = context.sprite.height;
-        let mut pixels = Vec::with_capacity(usize::from(w) * usize::from(h));
-        let mut points = Vec::with_capacity(usize::from(w) * usize::from(h));
+        let (x0, y0, x1, y1) = match mask {
+            Some(mask) => {
+                let Some(bounds) = mask.bounds() else {
+                    return commands;
+                };
+                let x0 = bounds.x.max(0).min(i32::from(w)) as u16;
+                let y0 = bounds.y.max(0).min(i32::from(h)) as u16;
+                let x1 = (bounds.x + i32::from(bounds.w)).max(0).min(i32::from(w)) as u16;
+                let y1 = (bounds.y + i32::from(bounds.h)).max(0).min(i32::from(h)) as u16;
+                (x0, y0, x1, y1)
+            }
+            None => (0, 0, w, h),
+        };
+        let area = usize::from(x1.saturating_sub(x0)) * usize::from(y1.saturating_sub(y0));
+        let mut pixels = Vec::with_capacity(area);
+        let mut points = Vec::with_capacity(area);
 
-        for y in 0..h {
-            for x in 0..w {
+        for y in y0..y1 {
+            for x in x0..x1 {
                 if let Some(mask) = mask
                     && !mask.contains(x.into(), y.into())
                 {
