@@ -3,6 +3,12 @@
 //! Running a script from the editor: the permission prompt, then a running
 //! indicator with Cancel while the script works away from the UI thread.
 
+#[cfg(feature = "scripting")]
+mod dialog;
+
+#[cfg(feature = "scripting")]
+pub(super) use dialog::ScriptDialogs;
+
 use super::Editor;
 use pixelee_core::Sprite;
 use std::path::{Path, PathBuf};
@@ -23,7 +29,23 @@ pub struct ScriptRunner {
     pub grant: fn(&Path, &[&'static str]) -> crate::Result<()>,
     /// Starts the script on a copy of the document.
     pub start: StartScript,
+    /// The dialog changes scripts handed over since the last call, with
+    /// the script that owns each dialog.
+    #[cfg(feature = "scripting")]
+    pub dialog_changes: fn() -> Vec<(PathBuf, Vec<pixelee_scripting::DialogChange>)>,
+    /// Sends user input on a dialog to the script that owns it, against a
+    /// copy of a document and its file.
+    #[cfg(feature = "scripting")]
+    pub dialog_input: DialogInputFn,
 }
+
+/// Sends dialog input to a script; see [`ScriptRunner::dialog_input`].
+#[cfg(feature = "scripting")]
+pub type DialogInputFn = fn(
+    &Path,
+    pixelee_scripting::DialogInput,
+    Option<(&pixelee_editor::Document, Option<&Path>)>,
+) -> Box<dyn ScriptTask>;
 
 /// A script running away from the UI thread.
 pub trait ScriptTask {
@@ -76,6 +98,12 @@ impl Editor {
         let Some(runner) = self.script_runner else {
             return;
         };
+        #[cfg(feature = "scripting")]
+        if self.script_dialogs.busy() {
+            // A dialog's script is still working on the document.
+            self.status = "A script dialog is still working. Try again in a moment.".into();
+            return;
+        }
         let doc_id = self.views[self.active_view].doc_id;
         match (runner.missing)(&path) {
             Ok(missing) if missing.is_empty() => self.launch_script(path, doc_id),
@@ -114,6 +142,8 @@ impl Editor {
     /// Shows the prompt or the running indicator, and applies a finished
     /// run as one undo step.
     pub(super) fn script_run_ui(&mut self, ctx: &egui::Context) {
+        #[cfg(feature = "scripting")]
+        self.script_dialogs_ui(ctx);
         match self.script_run.take() {
             None => {}
             Some(ScriptRun::Asking {
@@ -304,6 +334,10 @@ mod tests {
             missing,
             grant,
             start,
+            #[cfg(feature = "scripting")]
+            dialog_changes: Vec::new,
+            #[cfg(feature = "scripting")]
+            dialog_input: |_, _, _| unreachable!("no dialogs in these tests"),
         };
         Editor::with_profile(Vec::new(), None, Some(runner), None, String::new())
     }

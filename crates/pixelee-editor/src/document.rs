@@ -976,6 +976,20 @@ impl Document {
         Ok(edit)
     }
 
+    /// Replaces the document with a script result. During a control gesture,
+    /// such as dragging a script dialog's slider, the result joins that
+    /// gesture's undo step; otherwise it is one undo step of its own.
+    pub fn replace_sprite_in_control(&mut self, sprite: Sprite) -> Result<Option<Edit>> {
+        if !matches!(self.gesture, Some(Gesture::Control)) {
+            return self.replace_sprite(sprite);
+        }
+        let edit = self.session.replace_sprite(sprite)?;
+        if edit.is_some() {
+            self.clamp_cursor();
+        }
+        Ok(edit)
+    }
+
     /// Whether selected pixels float, waiting to be dropped.
     pub fn moving_pixels(&self) -> bool {
         matches!(self.gesture, Some(Gesture::Pixels(_)))

@@ -47,7 +47,7 @@ fn text_arg(args: &[JsValue], position: usize) -> String {
 }
 
 /// The bytes of a `Uint8Array` or `Uint8ClampedArray`.
-fn bytes_of(value: &JsValue, context: &mut Context) -> JsResult<Option<Vec<u8>>> {
+pub(crate) fn bytes_of(value: &JsValue, context: &mut Context) -> JsResult<Option<Vec<u8>>> {
     let Some(object) = value.as_object() else {
         return Ok(None);
     };

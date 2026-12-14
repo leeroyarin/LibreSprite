@@ -13,7 +13,9 @@ use crate::VERSION;
 use pixelee_core::{CelRange, LayerId, Sprite};
 use pixelee_editor::Document;
 use pixelee_editor::smart_object::SourceCache;
-use pixelee_scripting::{Access, Activation, Env, EventArg, Hooks, Input};
+use pixelee_scripting::{
+    Access, Activation, DialogChange, DialogHost, DialogInput, Env, EventArg, Hooks, Input,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,6 +65,19 @@ impl Target {
             .as_deref()
             .map_or_else(String::new, |path| path.to_string_lossy().into_owned())
     }
+
+    /// The activation for this target.
+    fn activation<'a>(&'a self, filename: &'a str, cancel: Arc<AtomicBool>) -> Activation<'a> {
+        Activation {
+            sprite: self.sprite.as_ref(),
+            filename,
+            layer: self.layer,
+            frame: self.frame,
+            range: self.range.clone(),
+            edits: Some(Box::new(self.edits())),
+            cancel: Some(cancel),
+        }
+    }
 }
 
 /// An owned event argument.
@@ -94,8 +109,47 @@ pub(crate) struct Run {
     pub(crate) cancel: Arc<AtomicBool>,
 }
 
+/// Dialog changes a script's activation handed the frontend.
+#[derive(Debug)]
+#[cfg_attr(
+    not(feature = "desktop"),
+    allow(dead_code, reason = "only the desktop shows dialogs")
+)]
+pub(crate) struct Presented {
+    /// The script that owns the dialogs, as its environment is keyed.
+    pub(crate) script: PathBuf,
+    pub(crate) changes: Vec<DialogChange>,
+}
+
+/// Passes a script's dialog changes to whoever shows dialogs.
+struct ThreadDialogs {
+    script: PathBuf,
+    sender: Sender<Presented>,
+}
+
+impl DialogHost for ThreadDialogs {
+    fn present(&mut self, changes: Vec<DialogChange>) {
+        let _ = self.sender.send(Presented {
+            script: self.script.clone(),
+            changes,
+        });
+    }
+}
+
 enum Request {
     Run(Run, Sender<Outcome>),
+    /// User input on one of `script`'s dialogs.
+    #[cfg_attr(
+        not(feature = "desktop"),
+        allow(dead_code, reason = "only the desktop shows dialogs")
+    )]
+    Input {
+        script: PathBuf,
+        input: DialogInput,
+        target: Target,
+        cancel: Arc<AtomicBool>,
+        reply: Sender<Outcome>,
+    },
     #[allow(
         dead_code,
         reason = "dialogs (A11), formats (A14) and boot events (A15) send events"
@@ -128,12 +182,15 @@ pub(crate) struct ScriptThread {
     /// Set by a stop, so it overtakes the requests queued before it.
     stopping: Arc<AtomicBool>,
     stopped: Receiver<()>,
+    /// Dialog changes waiting for the frontend.
+    presented: Receiver<Presented>,
 }
 
 impl ScriptThread {
     pub(crate) fn start() -> std::io::Result<Self> {
         let (requests, receiver) = channel();
         let (done, stopped) = channel();
+        let (presenter, presented) = channel();
         let current = Arc::new(Mutex::new(None));
         let running = current.clone();
         let stopping = Arc::new(AtomicBool::new(false));
@@ -142,7 +199,7 @@ impl ScriptThread {
             .name("pixelee-scripting".into())
             .stack_size(SCRIPT_STACK)
             .spawn(move || {
-                serve(&receiver, &running, &stop);
+                serve(&receiver, &running, &stop, &presenter);
                 let _ = done.send(());
             })?;
         Ok(Self {
@@ -150,6 +207,7 @@ impl ScriptThread {
             current,
             stopping,
             stopped,
+            presented,
         })
     }
 
@@ -193,6 +251,42 @@ impl ScriptThread {
             let _ = reply.send(Err(error));
         }
         outcome
+    }
+
+    /// Queues user input on one of `script`'s dialogs, against `target`.
+    /// Input for a script that is no longer loaded runs nothing.
+    #[cfg_attr(
+        not(feature = "desktop"),
+        allow(dead_code, reason = "only the desktop shows dialogs")
+    )]
+    pub(crate) fn input(
+        &self,
+        script: &Path,
+        input: DialogInput,
+        target: Target,
+        cancel: Arc<AtomicBool>,
+    ) -> Receiver<Outcome> {
+        let (reply, outcome) = channel();
+        let request = Request::Input {
+            script: script.to_path_buf(),
+            input,
+            target,
+            cancel,
+            reply: reply.clone(),
+        };
+        if let Err(error) = self.send(request) {
+            let _ = reply.send(Err(error));
+        }
+        outcome
+    }
+
+    /// The dialog changes handed over since the last call, in order.
+    #[cfg_attr(
+        not(feature = "desktop"),
+        allow(dead_code, reason = "only the desktop shows dialogs")
+    )]
+    pub(crate) fn take_presented(&self) -> Vec<Presented> {
+        self.presented.try_iter().collect()
     }
 
     /// Drops `script`'s environment, unless a transaction or critical
@@ -240,6 +334,7 @@ fn serve(
     requests: &Receiver<Request>,
     current: &Mutex<Option<Arc<AtomicBool>>>,
     stopping: &AtomicBool,
+    presenter: &Sender<Presented>,
 ) {
     let mut envs: HashMap<PathBuf, Env> = HashMap::new();
     let set_current = |cancel: Option<&Arc<AtomicBool>>| {
@@ -253,7 +348,7 @@ fn serve(
         match request {
             Request::Run(run, reply) => {
                 set_current(Some(&run.cancel));
-                let outcome = start(&mut envs, run);
+                let outcome = start(&mut envs, run, presenter);
                 set_current(None);
                 let _ = reply.send(outcome);
             }
@@ -269,6 +364,24 @@ fn serve(
                     Some(env) => deliver(env, &event, &target, cancel)
                         .map_err(|error| format!("{}: {error}", script.display())),
                     None => Err(format!("{}: the script is not loaded", script.display())),
+                };
+                set_current(None);
+                let _ = reply.send(outcome);
+            }
+            Request::Input {
+                script,
+                input,
+                target,
+                cancel,
+                reply,
+            } => {
+                set_current(Some(&cancel));
+                let outcome = match envs.get_mut(&script) {
+                    Some(env) => env
+                        .deliver(&input, target.activation(&target.filename(), cancel))
+                        .map_err(|error| format!("{}: {error}", script.display())),
+                    // LibreSprite drops events for a script whose environment ended.
+                    None => Ok(None),
                 };
                 set_current(None);
                 let _ = reply.send(outcome);
@@ -307,7 +420,7 @@ fn serve(
 fn refuse(request: Request) {
     let stopped = || "the scripting thread has stopped".to_owned();
     match request {
-        Request::Run(_, reply) | Request::Dispatch { reply, .. } => {
+        Request::Run(_, reply) | Request::Dispatch { reply, .. } | Request::Input { reply, .. } => {
             let _ = reply.send(Err(stopped()));
         }
         Request::Forget { reply, .. } => {
@@ -326,7 +439,7 @@ fn pending(script: &Path) -> String {
 
 /// Runs `run` in a fresh environment, which replaces the script's old one
 /// unless that one still has critical work open.
-fn start(envs: &mut HashMap<PathBuf, Env>, run: Run) -> Outcome {
+fn start(envs: &mut HashMap<PathBuf, Env>, run: Run, presenter: &Sender<Presented>) -> Outcome {
     let Run {
         source,
         name,
@@ -368,6 +481,14 @@ fn start(envs: &mut HashMap<PathBuf, Env>, run: Run) -> Outcome {
         access,
         script: script.clone(),
         cancel: Some(cancel),
+        // Only scripts that stay loaded can answer their dialogs, and batch
+        // runs have no window to show them in.
+        dialogs: script.clone().filter(|_| !headless).map(|script| {
+            Box::new(ThreadDialogs {
+                script,
+                sender: presenter.clone(),
+            }) as Box<dyn DialogHost>
+        }),
     };
     let mut env = Env::new(&input, hooks).map_err(|error| format!("{name}: {error}"))?;
     let outcome = env
@@ -399,18 +520,7 @@ fn deliver(
         })
         .collect();
     let filename = target.filename();
-    env.dispatch(
-        &arguments,
-        Activation {
-            sprite: target.sprite.as_ref(),
-            filename: &filename,
-            layer: target.layer,
-            frame: target.frame,
-            range: target.range.clone(),
-            edits: Some(Box::new(target.edits())),
-            cancel: Some(cancel),
-        },
-    )
+    env.dispatch(&arguments, target.activation(&filename, cancel))
 }
 
 /// The app's scripting thread, started on first use.
@@ -423,6 +533,18 @@ pub(crate) fn with_shared<T>(f: impl FnOnce(&ScriptThread) -> T) -> std::io::Res
         *shared = Some(ScriptThread::start()?);
     }
     Ok(f(shared.as_ref().expect("started above")))
+}
+
+/// The dialog changes the app's scripting thread handed over since the
+/// last call; none if it has not started.
+#[cfg(feature = "desktop")]
+pub(crate) fn take_presented() -> Vec<Presented> {
+    SHARED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(ScriptThread::take_presented)
+        .unwrap_or_default()
 }
 
 /// Stops the app's scripting thread, if it started: the running

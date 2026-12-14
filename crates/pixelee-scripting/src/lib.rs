@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod command;
+mod dialog;
 mod host_api;
 mod permissions;
 mod platform;
@@ -29,6 +30,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
+pub use dialog::{
+    DialogAction, DialogChange, DialogHost, DialogId, DialogInput, DialogView, InputValue, Widget,
+    WidgetKind,
+};
 pub use host_api::USER_AGENT;
 pub use permissions::{Access, Permission, Permissions, requested};
 pub use platform::{
@@ -58,6 +63,8 @@ pub struct Hooks {
     pub script: Option<PathBuf>,
     /// Set from another thread to stop the run.
     pub cancel: Option<Arc<AtomicBool>>,
+    /// Shows the script's dialogs; without it they are never shown.
+    pub dialogs: Option<Box<dyn DialogHost>>,
 }
 
 const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
@@ -83,6 +90,7 @@ pub(crate) struct Host {
     pub(crate) runtime: runtime::Runtime,
     /// Snapshots of asynchronous transactions still open, by id.
     pub(crate) open_transactions: BTreeMap<u64, Snapshot>,
+    pub(crate) dialogs: dialog::Dialogs,
 }
 
 /// What a transaction restores when it fails.
@@ -191,6 +199,7 @@ impl Env {
             access,
             script,
             cancel,
+            dialogs,
         } = hooks;
         let (sender, tasks) = std::sync::mpsc::channel();
         if input.source.len() > MAX_SCRIPT_BYTES {
@@ -229,6 +238,7 @@ impl Env {
             script,
             runtime: runtime::Runtime::new(sender, cancel),
             open_transactions: BTreeMap::new(),
+            dialogs: dialog::Dialogs::new(dialogs),
         };
         context.insert_data(RefCell::new(host_state));
         install_api(&mut context).map_err(js_error)?;
@@ -258,7 +268,8 @@ impl Env {
             events,
             &self.event_handler_sym,
             &self.tasks,
-        );
+        )
+        .and_then(|()| self.drain_queued());
         self.finish(outcome)
     }
 
@@ -269,6 +280,42 @@ impl Env {
         event: &[EventArg<'_>],
         document: Activation<'_>,
     ) -> Result<Option<Sprite>, Error> {
+        self.target(document)?;
+        let outcome = self.deliver_event(event).and_then(|()| self.drain_queued());
+        self.finish(outcome)
+    }
+
+    /// Applies user input on one of the script's dialogs and delivers the
+    /// event it raises against `document`. Input for a dialog that is gone
+    /// or closed runs nothing and returns `None`.
+    pub fn deliver(
+        &mut self,
+        input: &DialogInput,
+        document: Activation<'_>,
+    ) -> Result<Option<Sprite>, Error> {
+        let raised = {
+            let mut state = host(&self.context).map_err(js_error)?.borrow_mut();
+            let state = &mut *state;
+            state.dialogs.apply(input, &mut state.storage)
+        };
+        let Some((name, size)) = raised else {
+            return Ok(None);
+        };
+        self.target(document)?;
+        let outcome = match size {
+            Some((width, height)) => self.deliver_event(&[
+                EventArg::Str(&name),
+                EventArg::Num(f64::from(width)),
+                EventArg::Num(f64::from(height)),
+            ]),
+            None => self.deliver_event(&[EventArg::Str(&name)]),
+        }
+        .and_then(|()| self.drain_queued());
+        self.finish(outcome)
+    }
+
+    /// Points the host at the document an activation works on.
+    fn target(&mut self, document: Activation<'_>) -> Result<(), Error> {
         {
             let mut state = host(&self.context).map_err(js_error)?.borrow_mut();
             state.sprite = document.sprite.cloned();
@@ -281,13 +328,31 @@ impl Env {
             state.edits = document.edits;
             state.runtime.set_cancel(document.cancel);
         }
-        let outcome = dispatch_event(&mut self.context, &self.event_handler_sym, event)
-            .map_err(js_error)
-            .and_then(|value| {
-                runtime::settle(&mut self.context, &self.tasks)?;
-                check_settled_promise(&value)
-            });
-        self.finish(outcome)
+        Ok(())
+    }
+
+    /// Calls the handler with `event` and lets what it started settle.
+    fn deliver_event(&mut self, event: &[EventArg<'_>]) -> Result<(), Error> {
+        let value =
+            dispatch_event(&mut self.context, &self.event_handler_sym, event).map_err(js_error)?;
+        runtime::settle(&mut self.context, &self.tasks)?;
+        check_settled_promise(&value)
+    }
+
+    /// Delivers the events the script's own calls raised, such as a
+    /// dropdown selecting its first option, until none are left.
+    fn drain_queued(&mut self) -> Result<(), Error> {
+        loop {
+            let next = host(&self.context)
+                .map_err(js_error)?
+                .borrow_mut()
+                .dialogs
+                .next_queued();
+            let Some(name) = next else {
+                return Ok(());
+            };
+            self.deliver_event(&[EventArg::Str(&name)])?;
+        }
     }
 
     /// Whether a transaction or critical section is still open, so the
@@ -313,10 +378,21 @@ impl Env {
         self.shut_down();
         let state = host(&self.context).map_err(js_error)?;
         let mut state = state.borrow_mut();
+        // Dialogs built or changed before an error still show.
+        state.dialogs.flush();
         // The edit host belongs to this activation only.
         state.edits = None;
         outcome?;
         Ok(state.sprite.take())
+    }
+}
+
+impl Drop for Env {
+    /// The script's dialogs close with its environment.
+    fn drop(&mut self) {
+        if let Ok(state) = host(&self.context) {
+            state.borrow_mut().dialogs.close_all();
+        }
     }
 }
 
@@ -455,6 +531,7 @@ fn install_api(context: &mut Context) -> JsResult<()> {
     context.register_global_property(js_string!("sprite"), sprite_global, Attribute::READONLY)?;
 
     let app = sprite::build_app_object(context)?;
+    dialog::install(context, &app)?;
     context.register_global_property(js_string!("app"), app, Attribute::READONLY)?;
     Ok(())
 }

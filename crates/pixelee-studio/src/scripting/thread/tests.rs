@@ -337,3 +337,90 @@ fn a_target_takes_the_current_layer_unless_headless() {
     // Like a LibreSprite batch run, a headless script starts on its own layer.
     assert_eq!(Target::of(Some(&document), None, true).layer, None);
 }
+
+/// Waits for the dialog changes the thread hands over.
+fn presented(scripts: &ScriptThread) -> Vec<Presented> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let presented = scripts.take_presented();
+        if !presented.is_empty() || Instant::now() > deadline {
+            return presented;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn opened(scripts: &ScriptThread) -> (PathBuf, pixelee_scripting::DialogView) {
+    let mut presented = presented(scripts);
+    assert_eq!(presented.len(), 1, "{presented:?}");
+    let Presented { script, changes } = presented.remove(0);
+    match changes.as_slice() {
+        [pixelee_scripting::DialogChange::Open(view)] => (script, view.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+const NAMER: &str = r#"
+    var d = app.createDialog("namer");
+    var name = d.addEntry("Name:", "name");
+    d.addButton("Apply", "apply");
+    setEventHandler((event) => {
+        if (event === "apply_click") app.activeSprite.layer(0).name = name.value;
+    });
+"#;
+
+#[test]
+fn a_dialog_answers_input_on_the_thread_against_the_document_sent() {
+    use pixelee_scripting::{DialogAction, DialogInput, InputValue};
+    let scripts = ScriptThread::start().unwrap();
+    run(&scripts, "namer.js", NAMER, target(4)).unwrap();
+    let (script, view) = opened(&scripts);
+    assert_eq!(script, Path::new("namer.js"));
+    let input = |action| DialogInput {
+        dialog: view.id,
+        action,
+    };
+    let send = |action, target| wait(scripts.input(&script, input(action), target, Arc::default()));
+    send(
+        DialogAction::Change(1, InputValue::Text("Ada".into())),
+        target(4),
+    )
+    .unwrap();
+    assert_eq!(layer_name(send(DialogAction::Click(2), target(8))), "Ada");
+    // Input after the script is gone runs nothing.
+    scripts.forget(&script).unwrap();
+    assert_eq!(
+        scripts.take_presented().len(),
+        1,
+        "forgetting closes the dialog"
+    );
+    assert!(send(DialogAction::Click(2), target(4)).unwrap().is_none());
+    assert!(scripts.stop(WAIT));
+}
+
+#[test]
+fn only_loaded_scripts_with_a_window_show_dialogs() {
+    let scripts = ScriptThread::start().unwrap();
+    run(&scripts, "first.js", NAMER, target(4)).unwrap();
+    let (_, first) = opened(&scripts);
+    // A rerun closes the old environment's dialogs and opens new ones.
+    run(&scripts, "first.js", NAMER, target(4)).unwrap();
+    let changes: Vec<_> = presented(&scripts)
+        .into_iter()
+        .flat_map(|presented| presented.changes)
+        .collect();
+    assert!(matches!(
+        changes.as_slice(),
+        [
+            pixelee_scripting::DialogChange::Close(closed),
+            pixelee_scripting::DialogChange::Open(_)
+        ] if *closed == first.id
+    ));
+    // Typed scripts and batch runs never show one.
+    wait(scripts.run(job(None, NAMER, target(4)))).unwrap();
+    let mut batch = job(Some("batch.js"), NAMER, target(4));
+    batch.headless = true;
+    wait(scripts.run(batch)).unwrap();
+    assert!(scripts.take_presented().is_empty());
+    assert!(scripts.stop(WAIT));
+}

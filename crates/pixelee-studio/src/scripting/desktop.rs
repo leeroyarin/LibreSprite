@@ -4,12 +4,13 @@
 //! on the scripting thread that a Cancel stops.
 
 use super::grants::{self, Grants};
+use super::thread::{self, Target};
 use super::{Job, read_script};
 use pixelee_core::Sprite;
 use pixelee_editor::Document;
-use pixelee_scripting::{Access, Permission};
+use pixelee_scripting::{Access, DialogChange, DialogInput, Permission};
 use pixelee_ui::{ScriptRunner, ScriptTask};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
@@ -18,7 +19,38 @@ pub fn runner() -> ScriptRunner {
         missing,
         grant,
         start,
+        dialog_changes,
+        dialog_input,
     }
+}
+
+fn dialog_changes() -> Vec<(PathBuf, Vec<DialogChange>)> {
+    thread::take_presented()
+        .into_iter()
+        .map(|presented| (presented.script, presented.changes))
+        .collect()
+}
+
+/// Sends dialog input to its script on the scripting thread, against a
+/// copy of the document resolved now.
+fn dialog_input(
+    script: &Path,
+    input: DialogInput,
+    document: Option<(&Document, Option<&Path>)>,
+) -> Box<dyn ScriptTask> {
+    let target = match document {
+        Some((document, filename)) => Target::of(Some(document), filename, false),
+        None => Target::default(),
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let result =
+        thread::with_shared(|scripts| scripts.input(script, input, target, cancel.clone()))
+            .unwrap_or_else(|error| {
+                let (reply, result) = mpsc::channel();
+                let _ = reply.send(Err(format!("the scripting thread did not start: {error}")));
+                result
+            });
+    Box::new(Running { result, cancel })
 }
 
 fn profile_grants() -> Grants {

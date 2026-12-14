@@ -68,3 +68,33 @@
 | A result for a document closed while its script ran is dropped | `pixelee_ui::desktop::script_run::tests::a_result_for_a_closed_document_is_dropped` |
 | Desktop runs and Cancel go through the scripting thread with the native host | `pixelee_studio::scripting::desktop::tests::runs_settle_off_thread_with_the_native_host`, `pixelee_studio::scripting::desktop::tests::a_cancel_stops_a_run_that_would_never_end` |
 | Batch runs keep their grants, settle and save through the scripting thread | `batch::batch_scripts_are_granted_what_they_ask_for_and_settle` and the other batch script tests |
+
+## A11 script dialogs coverage
+
+[Task card](../tasks/A11.md) · [Dialog model](../../../crates/pixelee-scripting/src/dialog.rs) · [Desktop dialogs](../../../crates/pixelee-ui/src/desktop/script_run/dialog.rs) · [Scripting thread](../../../crates/pixelee-studio/src/scripting/thread.rs)
+
+| Feature / branch | Passing test |
+| --- | --- |
+| `app.createDialog(id)` builds a dialog that opens when the activation ends, with `title`, rows from `addBreak` (no empty rows) and `addEntry`/`addIntEntry` labels named `<id>-label` | `dialog::a_dialog_opens_when_the_run_ends_with_its_rows` |
+| Every widget starts as in LibreSprite: label, text box, button, link label, check box, entry (max size 40), int entry, dropdown, list box, slider (value kept in range), image view, palette list box, colour | `dialog::every_widget_starts_as_in_libresprite` |
+| Property setters are silent and clamp like LibreSprite (int entry and slider value, slider range) | `dialog::widget_properties_read_and_set_silently` |
+| Dropdown `addOption` (the first is selected and reported as `_change`), `removeOption`, `clear`, `selected`, `value`; list box `add`, `remove`, `selectedIndex`, `selected`; palette list `addPalette` | `dialog::dropdowns_list_boxes_and_palette_lists_follow_libresprite` |
+| `get(id)` returns the same object as `add…`; ids can be given only to widgets without one and do not register for `get` | `dialog::get_returns_the_same_widget_and_ids_follow_libresprite` |
+| `putImageData` takes RGBA data of `width * height * 4` bytes and refuses other sizes with LibreSprite's message | `dialog::image_views_take_rgba_data_of_the_right_size` |
+| User input becomes `_change`, `_click` and `_resize, width, height` events, updates the values the script reads and `width`/`height`, and is stored under the widget id | `dialog::input_becomes_events_and_values_the_script_sees_and_stores` |
+| Input that does not fit a widget, or for an unknown dialog, raises nothing | `dialog::input_that_does_not_fit_raises_nothing` |
+| Closing by the user raises `<id>_close` and ends further input | `dialog::closing_by_the_user_raises_close_and_ends_input`, `pixelee_ui::desktop::script_run::dialog::tests::the_close_button_tells_the_script_and_closes_the_window` |
+| An update sends only what the script set, never values the user entered or the script only read | `dialog::a_handler_update_sends_only_what_the_script_set` |
+| Widgets added after a dialog opened are not shown; `canClose = false` removes the close button | `dialog::widgets_added_after_opening_are_not_shown` |
+| `dialog.close()` closes it, a dialog closed before it opened never shows, and dialogs close with their environment | `dialog::the_script_closes_its_dialogs_and_they_close_with_its_environment` |
+| Dialogs built before an error still open | `dialog::dialogs_built_before_an_error_still_open` |
+| Batch runs build dialogs that are never shown | `dialog::headless_dialogs_are_built_but_never_shown` |
+| Dialog input runs on the scripting thread against the document sent with it; input for a forgotten script runs nothing and forgetting closes its dialogs | `pixelee_studio::scripting::thread::tests::a_dialog_answers_input_on_the_thread_against_the_document_sent` |
+| Only loaded scripts with a window show dialogs; a rerun closes the old dialogs | `pixelee_studio::scripting::thread::tests::only_loaded_scripts_with_a_window_show_dialogs` |
+| The desktop opens, updates and closes windows as scripts say | `pixelee_ui::desktop::script_run::dialog::tests::dialogs_open_update_and_close_as_their_scripts_say` |
+| A button click goes to the owning script and its result is one undo step; opening reports the window size | `pixelee_ui::desktop::script_run::dialog::tests::a_click_goes_to_its_script_and_the_result_is_one_undo_step` |
+| Typing (limited to the entry's max size) and checking send changes in order, check box change before click | `pixelee_ui::desktop::script_run::dialog::tests::typing_and_checking_send_changes_in_order` |
+| Waiting changes of one widget merge, a closed dialog's waiting input is dropped, and input goes one activation at a time | `pixelee_ui::desktop::script_run::dialog::tests::waiting_changes_of_one_widget_merge_and_input_goes_one_at_a_time` |
+| A slider drag is one undo step | `pixelee_ui::desktop::script_run::dialog::tests::a_slider_drag_is_one_undo_step`, `script_control::results_during_a_control_gesture_are_one_undo_step`, `script_control::results_outside_a_control_gesture_are_steps_of_their_own` |
+| Errors reach the status bar and results for a closed document are dropped | `pixelee_ui::desktop::script_run::dialog::tests::errors_reach_the_status_and_results_for_closed_documents_are_dropped` |
+| Dialog input waits for a script run, and a run waits for dialog input | `pixelee_ui::desktop::script_run::dialog::tests::input_waits_for_a_script_run_and_a_run_waits_for_input` |

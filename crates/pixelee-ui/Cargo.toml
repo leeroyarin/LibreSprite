@@ -10,6 +10,7 @@ pixelee-codecs = { workspace = true, optional = true }
 pixelee-core = { workspace = true, optional = true }
 pixelee-editor = { workspace = true, optional = true }
 pixelee-platform = { workspace = true, optional = true }
+pixelee-scripting = { path = "../pixelee-scripting", optional = true }
 egui = { workspace = true, optional = true }
 egui_glow = { workspace = true, optional = true }
 glow = { workspace = true, optional = true }
@@ -27,6 +28,8 @@ desktop = [
     "dep:pixelee-platform", "dep:egui", "dep:egui_glow", "dep:glow",
     "dep:sdl3", "dep:rfd", "dep:serde_json", "dep:quick-xml",
 ]
+# Script dialogs in the desktop frontend.
+scripting = ["dep:pixelee-scripting"]
 
 [[bench]]
 name = "texture_upload"

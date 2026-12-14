@@ -1708,6 +1708,7 @@ dependencies = [
  "pixelee-core",
  "pixelee-editor",
  "pixelee-platform",
+ "pixelee-scripting",
  "quick-xml 0.42.0",
  "rfd",
  "sdl3",

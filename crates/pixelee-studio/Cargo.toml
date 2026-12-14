@@ -20,5 +20,5 @@ tempfile = "3"
 [features]
 extensions = ["dep:cap-std", "dep:libarchive_oxide", "dep:rar-rs"]
 extensions-7z = ["extensions", "libarchive_oxide/sevenz"]
-scripting = ["dep:pixelee-scripting"]
+scripting = ["dep:pixelee-scripting", "pixelee-ui/scripting"]
 desktop = ["pixelee-ui/desktop"]

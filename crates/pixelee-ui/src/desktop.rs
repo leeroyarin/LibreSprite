@@ -1193,6 +1193,8 @@ struct Editor {
     video: Option<VideoSubsystem>,
     script_runner: Option<ScriptRunner>,
     script_run: Option<script_run::ScriptRun>,
+    #[cfg(feature = "scripting")]
+    script_dialogs: script_run::ScriptDialogs,
     timeline_visible: bool,
     layout_mode: layout::Mode,
     layout: layout::Preferences,
@@ -1326,6 +1328,8 @@ impl Editor {
             video,
             script_runner,
             script_run: None,
+            #[cfg(feature = "scripting")]
+            script_dialogs: Default::default(),
             timeline_visible: true,
             layout_mode: layout::Mode::default(),
             layout,
