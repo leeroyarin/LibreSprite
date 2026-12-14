@@ -173,9 +173,14 @@ Prefer ready tasks in your lane. When none are ready, answer requests, plan a te
 | [A05](docs/migration/tasks/A05.md) | CLI parity | A2 | A04 |
 | [A06](docs/migration/tasks/A06.md) | LibreSprite reference fixture matrix | A2 | — |
 | [A07](docs/migration/tasks/A07.md) | Scripting data API parity | A2 | F02, F04, F11, F12 |
-| [A08](docs/migration/tasks/A08.md) | Script dialogs, script tools, script formats, extensions | A2 | A07, U01, F05 |
+| [A08](docs/migration/tasks/A08.md) | Persistent scripting thread and resident script environments | A2 | A07, A09, U01, F05 |
 | [A09](docs/migration/tasks/A09.md) | Resolve scripting host API parity | A2 | A07 |
 | [A10](docs/migration/tasks/A10.md) | Resolve content-based image import | A2 | F05, F11 |
+| [A11](docs/migration/tasks/A11.md) | Script dialogs | A2 | A08, U01 |
+| [A12](docs/migration/tasks/A12.md) | Grouped script undo with step and action levels | A2 | A08, A11 |
+| [A13](docs/migration/tasks/A13.md) | Script tools API | A2 | A08 |
+| [A14](docs/migration/tasks/A14.md) | Script file formats | A2 | A08 |
+| [A15](docs/migration/tasks/A15.md) | Scripts menu, install, boot scripts and extensions | A2 | A08, A14 |
 | [U01](docs/migration/tasks/U01.md) | `pixelee-ui` crate, desktop module split, command dispatch | A3 | F02, F11, F13 |
 | [U02](docs/migration/tasks/U02.md) | Toolbox and context bar | A3 | U01, E01 |
 | [U03](docs/migration/tasks/U03.md) | Timeline panel | A3 | U01, E08 |
