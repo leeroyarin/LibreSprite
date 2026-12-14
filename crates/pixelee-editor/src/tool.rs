@@ -147,6 +147,13 @@ pub enum Command {
         ink: InkPaint,
         source: InkSource,
     },
+    /// Paints canvas points with per-pixel RGBA colors through an ink. Points
+    /// outside the selection are skipped.
+    PaintPixels {
+        pixels: Vec<(Point, Rgba)>,
+        ink: InkPaint,
+        source: InkSource,
+    },
     /// Puts canvas points of the current cel back to how they were when the
     /// gesture began, so a tool can redraw its preview.
     Restore(Vec<Point>),

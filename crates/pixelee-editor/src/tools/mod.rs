@@ -4,6 +4,7 @@
 
 mod brush;
 mod fill;
+mod gradient;
 mod ink;
 mod move_tool;
 mod picker;
@@ -15,6 +16,7 @@ pub mod tilemap;
 
 pub use brush::Brush;
 pub use fill::{FillReference, PaintBucket};
+pub use gradient::{Gradient, GradientDither, GradientOptions, GradientShape, GradientSpace};
 pub use ink::{InkOptions, Replace};
 pub use move_tool::MoveTool;
 pub use picker::{Picker, sample};

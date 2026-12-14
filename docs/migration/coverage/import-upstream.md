@@ -130,7 +130,7 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Gradient | Linear and radial gradients from foreground to background, in RGB and HSL, with no dithering and with each ordered matrix. Cover a zero-length drag. | `gradient_tool_shapes_spaces_and_dithering` | P22 | Ignored (awaiting P22) |
+| Gradient | Linear and radial gradients from foreground to background, in RGB and HSL, with no dithering and with each ordered matrix. Cover a zero-length drag. | `gradient_tool_shapes_spaces_and_dithering` | P22 | Covered (`pixelee-editor/tests/gradient.rs`) |
 | Conversion dithering | Converting to indexed with none, ordered (each matrix), old and Floyd-Steinberg dithering, and the dithering factor at 0 and 100%. Results are deterministic. | `color_mode_conversion_dithering_options` | P23 | Covered |
 | Conversion CLI | `--color-mode`, `--dithering-algorithm` and `--dithering-matrix`, including invalid values. | `cli_color_mode_and_dithering_flags` | P23 | Covered |
 | Outline | Outline color, inside and outside placement and matrix shape, on one cel, several cels and in tiled mode. | `outline_filter_options` | P24 | Covered; item 9 assumed, not observed ([upstream-filters.md](upstream-filters.md)) |

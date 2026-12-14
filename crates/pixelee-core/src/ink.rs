@@ -671,6 +671,32 @@ impl Sprite {
             .collect()
     }
 
+    /// Like [`Self::ink_pixels`], but supplies an explicit RGBA color per canvas point.
+    pub fn ink_colored_pixels(
+        &self,
+        frame: u16,
+        layer: LayerId,
+        pixels: &[((u16, u16), Rgba)],
+        ink: &InkPaint,
+    ) -> Vec<((u16, u16), Pixel)> {
+        let mut target = self.ink_target(frame, layer, ink.tiled);
+        let seed = match ink.ink {
+            Ink::Jumble { seed, .. } => seed.max(1),
+            _ => 1,
+        };
+        let mut random = Random(seed);
+        let mut step = ink.clone();
+        pixels
+            .iter()
+            .filter(|&&(point, _)| point.0 < self.width && point.1 < self.height)
+            .filter_map(|&(point, color)| {
+                step.primary = color;
+                let at = (i32::from(point.0), i32::from(point.1));
+                Some((point, step.pixel(&mut target, &mut random, at)?))
+            })
+            .collect()
+    }
+
     /// The new values of the canvas points where `image` is dropped onto
     /// `layer`, like the end of LibreSprite's pasted moving pixels. `image`
     /// is in the sprite's format and `mask` places it: the image's corner

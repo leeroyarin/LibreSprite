@@ -277,6 +277,34 @@ impl Session {
             _ => &self.history.sprite,
         };
         let pixels = reader.ink_pixels(frame, layer, points, ink);
+        self.commit_ink_pixels(frame, layer, pixels, tile_mode)
+    }
+
+    pub fn paint_colored_pixels_with_tile_mode(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        pixels: &[((u16, u16), pixelee_core::Rgba)],
+        ink: &InkPaint,
+        source: InkSource,
+        tile_mode: TilePixelMode,
+    ) -> Result<Option<Edit>> {
+        crate::smart_object::refuse_pixels(self.sprite(), layer)?;
+        let reader = match (&self.gesture, source) {
+            (Some(gesture), InkSource::Start) => &gesture.before,
+            _ => &self.history.sprite,
+        };
+        let pixels = reader.ink_colored_pixels(frame, layer, pixels, ink);
+        self.commit_ink_pixels(frame, layer, pixels, tile_mode)
+    }
+
+    fn commit_ink_pixels(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        pixels: Vec<((u16, u16), pixelee_core::ink::Pixel)>,
+        tile_mode: TilePixelMode,
+    ) -> Result<Option<Edit>> {
         if pixels.is_empty() {
             return Ok(None);
         }

@@ -1270,6 +1270,32 @@ impl Document {
                     )?;
                     feedback.edits.extend(edit);
                 }
+                Command::PaintPixels {
+                    mut pixels,
+                    ink,
+                    source,
+                } => {
+                    let (frame, layer) = cel(self)?;
+                    if self.tilemap_mode == TilemapMode::Tiles
+                        && self.sprite().layer(layer).is_some_and(Layer::is_tilemap)
+                    {
+                        return Err(pixelee_codecs::Error::Invalid(
+                            "switch to Draw Pixels to edit tile pixels",
+                        ));
+                    }
+                    if let Some(mask) = self.mask() {
+                        pixels.retain(|&((x, y), _)| mask.contains(x.into(), y.into()));
+                    }
+                    let edit = self.session.paint_colored_pixels_with_tile_mode(
+                        frame,
+                        layer,
+                        &pixels,
+                        &ink,
+                        source,
+                        self.tile_pixel_mode,
+                    )?;
+                    feedback.edits.extend(edit);
+                }
                 Command::Restore(points) => {
                     let (frame, layer) = cel(self)?;
                     if self.tilemap_mode == TilemapMode::Tiles

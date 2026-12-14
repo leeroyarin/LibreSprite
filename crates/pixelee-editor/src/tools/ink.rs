@@ -85,6 +85,17 @@ impl InkOptions {
         }
     }
 
+    /// Ink configuration for multi-color tools such as the gradient tool.
+    /// Simple and AlphaCompositing always composite per-pixel alpha instead of
+    /// assuming the tool's primary color alpha applies to every pixel.
+    pub(crate) fn paint_per_pixel(&self, context: &ToolContext) -> InkPaint {
+        let mut ink = self.paint(context);
+        if matches!(self.ink, InkType::Simple | InkType::AlphaCompositing) {
+            ink.ink = Ink::Transparent;
+        }
+        ink
+    }
+
     /// An effect ink, such as blur or jumble, keeps the tool opacity
     /// whatever the ink option is.
     pub(crate) fn effect(&self, context: &ToolContext, ink: Ink) -> InkPaint {
