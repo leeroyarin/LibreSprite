@@ -336,6 +336,83 @@ impl Tileset {
         }
         Ok(())
     }
+
+    /// Finds the first non-empty tile matching `target` (unflipped first, then enabled flips).
+    pub(crate) fn find_matching_entry(
+        &self,
+        target: &Image,
+        masks: TileMasks,
+    ) -> Option<TileEntry> {
+        if target.width() != self.tile_width
+            || target.height() != self.tile_height
+            || target.depth() != self.depth
+        {
+            return None;
+        }
+        let match_x = self.flags & TILESET_FLAG_MATCH_X != 0;
+        let match_y = self.flags & TILESET_FLAG_MATCH_Y != 0;
+        let match_d =
+            self.flags & TILESET_FLAG_MATCH_DIAG != 0 && self.tile_width == self.tile_height;
+
+        let mut flips = Vec::with_capacity(8);
+        flips.push((false, false, false));
+        if match_x {
+            flips.push((true, false, false));
+        }
+        if match_y {
+            flips.push((false, true, false));
+        }
+        if match_d {
+            flips.push((false, false, true));
+        }
+        if match_x && match_y {
+            flips.push((true, true, false));
+        }
+        if match_x && match_d {
+            flips.push((true, false, true));
+        }
+        if match_y && match_d {
+            flips.push((false, true, true));
+        }
+        if match_x && match_y && match_d {
+            flips.push((true, true, true));
+        }
+
+        for &(fx, fy, fd) in &flips {
+            for (id, tile) in self.tiles.iter().enumerate().skip(1) {
+                let Some(tile_img) = tile.image() else {
+                    continue;
+                };
+                let entry = TileEntry::new(id as u32, fx, fy, fd);
+                if masks.encode_word(entry).is_err() {
+                    continue;
+                }
+                if tile_matches_image(tile_img, entry, target) {
+                    return Some(entry);
+                }
+            }
+        }
+        None
+    }
+
+    /// Removes tiles where `used[id]` is false (keeping index 0) and returns old->new ID mapping.
+    pub(crate) fn retain_used(&mut self, used: &[bool]) -> Vec<u32> {
+        let mut remap = vec![0_u32; self.tiles.len()];
+        let mut next_id = 1_u32;
+        let mut kept = Vec::with_capacity(self.tiles.len());
+        let old_tiles = std::mem::take(&mut self.tiles);
+        for (idx, tile) in old_tiles.into_iter().enumerate() {
+            if idx == 0 {
+                kept.push(tile);
+            } else if used.get(idx).copied().unwrap_or(false) {
+                remap[idx] = next_id;
+                next_id += 1;
+                kept.push(tile);
+            }
+        }
+        self.tiles = kept;
+        remap
+    }
 }
 
 /// Decoded tile cell with tile ID and flip flags.
@@ -634,6 +711,50 @@ impl Tilemap {
         self.height = new_height;
         self.tiles = tiles;
         Ok(())
+    }
+
+    pub(crate) fn remap_ids(&mut self, remap: &[u32]) -> Result<bool> {
+        let mut changed = false;
+        for entry in &mut self.tiles {
+            if entry.is_empty() {
+                continue;
+            }
+            let Some(&new_id) = remap.get(entry.id() as usize) else {
+                continue;
+            };
+            if new_id != entry.id() {
+                let updated =
+                    TileEntry::new(new_id, entry.flip_x(), entry.flip_y(), entry.flip_d());
+                self.masks.encode_word(updated)?;
+                *entry = updated;
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+}
+
+fn tile_matches_image(tile: &Image, entry: TileEntry, target: &Image) -> bool {
+    let w = target.width();
+    let h = target.height();
+    for dy in 0..h {
+        for dx in 0..w {
+            let Some((sx, sy)) = orient_tile_coords(w, h, entry, dx, dy) else {
+                return false;
+            };
+            if tile.pixel(sx, sy) != target.pixel(dx, dy) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+pub(crate) fn is_empty_tile_bytes(bytes: &[u8], depth: Depth, transparent: u8) -> bool {
+    match depth {
+        Depth::Rgba => bytes.chunks_exact(4).all(|px| px[3] == 0),
+        Depth::Grayscale => bytes.chunks_exact(2).all(|px| px[1] == 0),
+        Depth::Indexed => bytes.iter().all(|&b| b == transparent),
     }
 }
 

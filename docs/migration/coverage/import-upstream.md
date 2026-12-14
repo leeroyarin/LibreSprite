@@ -123,7 +123,7 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 | Convert | Converting an image layer to a tilemap uses the current grid and reuses identical tiles. | `convert_layer_to_tilemap_uses_grid` | P19 | Covered (`pixelee-core/tests/tileset_edit.rs`, `pixelee-editor/tests/tilemap.rs`) |
 | Draw Tiles | Drawing tiles writes tile ids, with the foreground and background tile, and each flip. | `draw_tiles_mode_writes_ids` | P19 | Covered (`pixelee-core/tests/tileset_edit.rs`, `pixelee-editor/tests/tilemap.rs`) |
 | Manual mode | Draw Pixels in manual mode edits the tile shared by every use, without creating tiles. | `draw_pixels_manual_edits_shared_tile` | P19 | Covered (`pixelee-core/tests/tileset_edit.rs`, `pixelee-editor/tests/tilemap.rs`) |
-| Auto and Stack | Auto creates or reuses tiles and removes unused ones; Stack adds new tiles. Timing of removal, flipped matching and ordering are observed first. | `draw_pixels_auto_and_stack_modes` | P20 | Observe first (5) |
+| Auto and Stack | Auto creates or reuses tiles and removes unused ones; Stack adds new tiles. Timing of removal, flipped matching and ordering are observed first. | `draw_pixels_auto_and_stack_modes` | P20 | Covered (`pixelee-core/tests/tileset_edit.rs`, `pixelee-editor/tests/tilemap.rs`) |
 | Tileset panel | Choosing, copying and pasting tiles between tilemap layers; Export Tileset writes the tiles as an image. | `tileset_panel_copy_paste_and_export` | P21 | Ignored (awaiting P21) |
 
 ## Drawing tools, inks and brushes

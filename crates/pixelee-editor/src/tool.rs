@@ -21,8 +21,12 @@ pub enum TilemapMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TilePixelMode {
     /// Edits existing tiles directly in place without creating or deduplicating tiles.
-    #[default]
     Manual,
+    /// Creates or reuses matching tiles (including flips) and removes unused tiles.
+    #[default]
+    Auto,
+    /// Creates or reuses matching tiles (including flips) while keeping unused tiles.
+    Stack,
 }
 
 /// The toolbox section a tool belongs to.

@@ -1325,6 +1325,297 @@ impl Sprite {
         Ok(changed)
     }
 
+    /// Edits pixels on a tilemap layer in Auto mode: reuses matching tiles (respecting
+    /// flip-matching flags), creates new tiles as needed, and compacts out unused tiles.
+    pub fn paint_tile_pixels_auto(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        pixels: &[((u16, u16), ink::Pixel)],
+    ) -> Result<bool> {
+        self.paint_tile_pixels_with_reuse(frame, layer, pixels, true)
+    }
+
+    /// Edits pixels on a tilemap layer in Stack mode: reuses matching tiles (respecting
+    /// flip-matching flags) and appends new tiles without deleting unused tiles.
+    pub fn paint_tile_pixels_stack(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        pixels: &[((u16, u16), ink::Pixel)],
+    ) -> Result<bool> {
+        self.paint_tile_pixels_with_reuse(frame, layer, pixels, false)
+    }
+
+    /// Removes tiles in `tileset_index` that are unreferenced across all layers and frames,
+    /// compacting remaining tile IDs in place.
+    pub fn prune_unused_tiles(&mut self, tileset_index: usize) -> Result<bool> {
+        self.prune_unused_tiles_from(tileset_index, 1)
+    }
+
+    /// Removes unreferenced tiles at indices `>= min_index` in `tileset_index`, keeping
+    /// lower-indexed tiles intact.
+    pub fn prune_unused_tiles_from(
+        &mut self,
+        tileset_index: usize,
+        min_index: usize,
+    ) -> Result<bool> {
+        let Some(tileset) = self.tilesets.get(tileset_index) else {
+            return Err(Error::Invalid("missing tileset"));
+        };
+        let min_index = min_index.max(1);
+        if tileset.tiles().len() <= min_index {
+            return Ok(false);
+        }
+        let mut used = vec![false; tileset.tiles().len()];
+        for slot in &mut used[..min_index] {
+            *slot = true;
+        }
+        let matching_layers: Vec<LayerId> = self
+            .layers
+            .iter()
+            .filter(|layer| self.layer_tileset_index(layer) == Some(tileset_index))
+            .map(Layer::id)
+            .collect();
+        for frame in &self.frames {
+            for &lid in &matching_layers {
+                if let Some(Cel {
+                    data: CelData::Tilemap(map),
+                    ..
+                }) = frame.cels.get(&lid)
+                {
+                    for entry in map.tiles() {
+                        if !entry.is_empty()
+                            && let Some(slot) = used.get_mut(entry.id() as usize)
+                        {
+                            *slot = true;
+                        }
+                    }
+                }
+            }
+        }
+        if used.iter().all(|&flag| flag) {
+            return Ok(false);
+        }
+        let remap = self.tilesets[tileset_index].retain_used(&used);
+        for frame in &mut self.frames {
+            for &lid in &matching_layers {
+                if let Some(Cel {
+                    data: CelData::Tilemap(map),
+                    ..
+                }) = frame.cels.get_mut(&lid)
+                {
+                    map.remap_ids(&remap)?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn paint_tile_pixels_with_reuse(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        pixels: &[((u16, u16), ink::Pixel)],
+        prune_unused: bool,
+    ) -> Result<bool> {
+        if usize::from(frame) >= self.frames.len() {
+            return Err(Error::Invalid("missing frame"));
+        }
+        let ts_index = self.paint_tilemap_layer(layer)?;
+        if self.tilesets[ts_index].flags() & TILESET_FLAG_EMBEDDED == 0
+            || self.tilesets[ts_index]
+                .tiles()
+                .iter()
+                .any(|tile| tile.image().is_none())
+        {
+            return Err(Error::Invalid(
+                "external tileset has no embedded tile pixels",
+            ));
+        }
+
+        let tw = self.tilesets[ts_index].tile_width();
+        let th = self.tilesets[ts_index].tile_height();
+        let tw_i32 = i32::from(tw);
+        let th_i32 = i32::from(th);
+        let channels = self.depth.channels();
+        let fill = if self.depth == Depth::Indexed {
+            self.transparent
+        } else {
+            0
+        };
+
+        let existing_cel = self.frames[usize::from(frame)].cels.get(&layer).cloned();
+        let existing_map = self.tilemap(frame, layer).cloned();
+        let masks = existing_map
+            .as_ref()
+            .map_or(TileMasks::DEFAULT, Tilemap::masks);
+        let (origin_x, origin_y) = match (&existing_cel, &existing_map) {
+            (Some(cel), Some(_)) => (i32::from(cel.x), i32::from(cel.y)),
+            _ if !self.grid.is_empty() => (self.grid.x(), self.grid.y()),
+            _ => (0, 0),
+        };
+
+        type CellWrite = (u16, u16, ink::Pixel);
+        let mut cells: BTreeMap<(i32, i32), Vec<CellWrite>> = BTreeMap::new();
+        for &((x, y), value) in pixels {
+            if x >= self.width || y >= self.height {
+                continue;
+            }
+            let rx = i32::from(x) - origin_x;
+            let ry = i32::from(y) - origin_y;
+            let tx = rx.div_euclid(tw_i32);
+            let ty = ry.div_euclid(th_i32);
+            let lx = rx.rem_euclid(tw_i32) as u16;
+            let ly = ry.rem_euclid(th_i32) as u16;
+            cells.entry((ty, tx)).or_default().push((lx, ly, value));
+        }
+        if cells.is_empty() {
+            return Ok(false);
+        }
+
+        let mut updates: Vec<(i32, i32, TileEntry)> = Vec::new();
+        for ((ty, tx), writes) in cells {
+            let current_entry = existing_map
+                .as_ref()
+                .and_then(|map| {
+                    let ux = u16::try_from(tx).ok()?;
+                    let uy = u16::try_from(ty).ok()?;
+                    map.get(ux, uy)
+                })
+                .unwrap_or(TileEntry::EMPTY);
+            let mut before_bytes = vec![fill; usize::from(tw) * usize::from(th) * channels];
+            if !current_entry.is_empty()
+                && let Some(tile_img) = usize::try_from(current_entry.id())
+                    .ok()
+                    .and_then(|id| self.tilesets[ts_index].tile(id))
+                    .and_then(Tile::image)
+            {
+                for dy in 0..th {
+                    for dx in 0..tw {
+                        if let Some((sx, sy)) =
+                            tileset::orient_tile_coords(tw, th, current_entry, dx, dy)
+                            && let Some(px) = tile_img.pixel(sx, sy)
+                        {
+                            let dst =
+                                (usize::from(dy) * usize::from(tw) + usize::from(dx)) * channels;
+                            before_bytes[dst..dst + channels].copy_from_slice(px);
+                        }
+                    }
+                }
+            }
+            let mut after_bytes = before_bytes.clone();
+            for &(lx, ly, value) in &writes {
+                let dst = (usize::from(ly) * usize::from(tw) + usize::from(lx)) * channels;
+                after_bytes[dst..dst + channels].copy_from_slice(&value[..channels]);
+            }
+            if after_bytes == before_bytes {
+                continue;
+            }
+            let new_entry = if tileset::is_empty_tile_bytes(&after_bytes, self.depth, fill) {
+                TileEntry::EMPTY
+            } else {
+                let target_img = Image::from_bytes(tw, th, self.depth, after_bytes)?;
+                if let Some(matched) =
+                    self.tilesets[ts_index].find_matching_entry(&target_img, masks)
+                {
+                    matched
+                } else {
+                    let new_id = self.tilesets[ts_index].push_tile(target_img)?;
+                    let entry = TileEntry::new(new_id, false, false, false);
+                    masks.encode_word(entry)?;
+                    entry
+                }
+            };
+            if new_entry != current_entry {
+                updates.push((tx, ty, new_entry));
+            }
+        }
+        if updates.is_empty() {
+            return Ok(false);
+        }
+
+        let non_empty: Vec<(i32, i32)> = updates
+            .iter()
+            .filter(|&&(_, _, entry)| !entry.is_empty())
+            .map(|&(tx, ty, _)| (tx, ty))
+            .collect();
+        if existing_cel.is_none() && non_empty.is_empty() {
+            return Ok(false);
+        }
+
+        let (min_tx, min_ty, max_tx, max_ty) = if let Some(map) = &existing_map {
+            let mut min_x = 0_i32;
+            let mut min_y = 0_i32;
+            let mut max_x = i32::from(map.width()) - 1;
+            let mut max_y = i32::from(map.height()) - 1;
+            for &(tx, ty) in &non_empty {
+                min_x = min_x.min(tx);
+                min_y = min_y.min(ty);
+                max_x = max_x.max(tx);
+                max_y = max_y.max(ty);
+            }
+            (min_x, min_y, max_x, max_y)
+        } else {
+            let min_x = non_empty.iter().map(|&(tx, _)| tx).min().unwrap();
+            let min_y = non_empty.iter().map(|&(_, ty)| ty).min().unwrap();
+            let max_x = non_empty.iter().map(|&(tx, _)| tx).max().unwrap();
+            let max_y = non_empty.iter().map(|&(_, ty)| ty).max().unwrap();
+            (min_x, min_y, max_x, max_y)
+        };
+
+        let new_x = i16::try_from(origin_x + min_tx * tw_i32)
+            .map_err(|_| Error::Invalid("tilemap cel position exceeds ASE range"))?;
+        let new_y = i16::try_from(origin_y + min_ty * th_i32)
+            .map_err(|_| Error::Invalid("tilemap cel position exceeds ASE range"))?;
+        let new_w = u16::try_from(max_tx - min_tx + 1).map_err(|_| Error::ImageTooLarge)?;
+        let new_h = u16::try_from(max_ty - min_ty + 1).map_err(|_| Error::ImageTooLarge)?;
+        let add_left = u16::try_from(-min_tx).unwrap_or(0);
+        let add_top = u16::try_from(-min_ty).unwrap_or(0);
+
+        let mut tilemap = if let Some(mut cloned) = existing_map {
+            cloned.grow(add_left, add_top, new_w, new_h)?;
+            cloned
+        } else {
+            let len = usize::from(new_w)
+                .checked_mul(usize::from(new_h))
+                .ok_or(Error::ImageTooLarge)?;
+            Tilemap::with_masks(new_w, new_h, masks, vec![TileEntry::EMPTY; len])?
+        };
+        for (tx, ty, entry) in updates {
+            if let (Ok(ux), Ok(uy)) = (u16::try_from(tx - min_tx), u16::try_from(ty - min_ty))
+                && ux < tilemap.width()
+                && uy < tilemap.height()
+            {
+                tilemap.set(ux, uy, entry)?;
+            }
+        }
+
+        if let Some(target_cel) = self.frames[usize::from(frame)].cels.get_mut(&layer)
+            && matches!(target_cel.data, CelData::Tilemap(_))
+        {
+            target_cel.x = new_x;
+            target_cel.y = new_y;
+            target_cel.data = CelData::Tilemap(tilemap);
+        } else {
+            let mut cel = Cel::tilemap(tilemap);
+            cel.x = new_x;
+            cel.y = new_y;
+            if let Some(old) = existing_cel {
+                cel.opacity = old.opacity;
+                cel.z = old.z;
+                cel.user_data = old.user_data;
+            }
+            self.frames[usize::from(frame)].cels.insert(layer, cel);
+        }
+        self.frames[usize::from(frame)].cel_extras.remove(&layer);
+
+        if prune_unused {
+            self.prune_unused_tiles(ts_index)?;
+        }
+        Ok(true)
+    }
+
     /// Writes `value(index)` at each canvas point, growing the cel as
     /// needed. Transparent values never grow the cel.
     fn write_pixels(

@@ -655,7 +655,6 @@ impl Sprite {
         points: &[(u16, u16)],
         ink: &InkPaint,
     ) -> Vec<((u16, u16), Pixel)> {
-        let is_tilemap = self.layer(layer).is_some_and(crate::Layer::is_tilemap);
         let mut target = self.ink_target(frame, layer, ink.tiled);
         let seed = match ink.ink {
             Ink::Jumble { seed, .. } => seed.max(1),
@@ -664,14 +663,7 @@ impl Sprite {
         let mut random = Random(seed);
         points
             .iter()
-            .filter(|&&(x, y)| {
-                x < self.width
-                    && y < self.height
-                    && (!is_tilemap
-                        || self
-                            .tilemap_pixel_target(frame, layer, i32::from(x), i32::from(y))
-                            .is_some())
-            })
+            .filter(|&&(x, y)| x < self.width && y < self.height)
             .filter_map(|&point| {
                 let at = (i32::from(point.0), i32::from(point.1));
                 Some((point, ink.pixel(&mut target, &mut random, at)?))

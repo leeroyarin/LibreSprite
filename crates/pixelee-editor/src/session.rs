@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use crate::InkSource;
+use crate::{InkSource, TilePixelMode};
 use pixelee_codecs::{EncodedFile, Error, Project, Result};
 use pixelee_core::{
     Cel, Depth, History, Image, InkPaint, Layer, LayerId, Rect, Rgba, Sprite, TileEntry,
@@ -206,6 +206,17 @@ impl Session {
         points: &[(u16, u16)],
         color: Rgba,
     ) -> Result<Option<Edit>> {
+        self.paint_with_tile_mode(frame, layer, points, color, TilePixelMode::default())
+    }
+
+    pub fn paint_with_tile_mode(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        points: &[(u16, u16)],
+        color: Rgba,
+        tile_mode: TilePixelMode,
+    ) -> Result<Option<Edit>> {
         crate::smart_object::refuse_pixels(self.sprite(), layer)?;
         if self.sprite().layer(layer).is_some_and(Layer::is_tilemap) {
             return self.apply(|sprite| {
@@ -213,7 +224,16 @@ impl Session {
                 let mut value = [0; 4];
                 value[..native.len()].copy_from_slice(&native);
                 let pixels: Vec<_> = points.iter().map(|&point| (point, value)).collect();
-                if !sprite.paint_tile_pixels_manual(frame, layer, &pixels)? {
+                let changed = match tile_mode {
+                    TilePixelMode::Manual => {
+                        sprite.paint_tile_pixels_manual(frame, layer, &pixels)?
+                    }
+                    TilePixelMode::Auto => sprite.paint_tile_pixels_auto(frame, layer, &pixels)?,
+                    TilePixelMode::Stack => {
+                        sprite.paint_tile_pixels_stack(frame, layer, &pixels)?
+                    }
+                };
+                if !changed {
                     return Ok(None);
                 }
                 Ok(Some(Region::Document))
@@ -239,6 +259,18 @@ impl Session {
         ink: &InkPaint,
         source: InkSource,
     ) -> Result<Option<Edit>> {
+        self.paint_ink_with_tile_mode(frame, layer, points, ink, source, TilePixelMode::default())
+    }
+
+    pub fn paint_ink_with_tile_mode(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        points: &[(u16, u16)],
+        ink: &InkPaint,
+        source: InkSource,
+        tile_mode: TilePixelMode,
+    ) -> Result<Option<Edit>> {
         crate::smart_object::refuse_pixels(self.sprite(), layer)?;
         let reader = match (&self.gesture, source) {
             (Some(gesture), InkSource::Start) => &gesture.before,
@@ -250,7 +282,16 @@ impl Session {
         }
         if self.sprite().layer(layer).is_some_and(Layer::is_tilemap) {
             return self.apply(|sprite| {
-                if !sprite.paint_tile_pixels_manual(frame, layer, &pixels)? {
+                let changed = match tile_mode {
+                    TilePixelMode::Manual => {
+                        sprite.paint_tile_pixels_manual(frame, layer, &pixels)?
+                    }
+                    TilePixelMode::Auto => sprite.paint_tile_pixels_auto(frame, layer, &pixels)?,
+                    TilePixelMode::Stack => {
+                        sprite.paint_tile_pixels_stack(frame, layer, &pixels)?
+                    }
+                };
+                if !changed {
                     return Ok(None);
                 }
                 Ok(Some(Region::Document))
@@ -415,6 +456,16 @@ impl Session {
         layer: LayerId,
         points: &[(u16, u16)],
     ) -> Result<Option<Edit>> {
+        self.restore_with_tile_mode(frame, layer, points, TilePixelMode::default())
+    }
+
+    pub fn restore_with_tile_mode(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        points: &[(u16, u16)],
+        tile_mode: TilePixelMode,
+    ) -> Result<Option<Edit>> {
         let Some(gesture) = &self.gesture else {
             return Ok(None);
         };
@@ -425,21 +476,58 @@ impl Session {
             .is_some_and(Layer::is_tilemap)
         {
             let channels = self.history.sprite.depth.channels();
+            let fill = if self.history.sprite.depth == Depth::Indexed {
+                [self.history.sprite.transparent, 0, 0, 0]
+            } else {
+                [0; 4]
+            };
+            if tile_mode == TilePixelMode::Manual {
+                let changes: Vec<_> = points
+                    .iter()
+                    .filter_map(|&point| {
+                        let before = gesture.before.tilemap_pixel(
+                            frame,
+                            layer,
+                            point.0.into(),
+                            point.1.into(),
+                        )?;
+                        let current = self.history.sprite.tilemap_pixel(
+                            frame,
+                            layer,
+                            point.0.into(),
+                            point.1.into(),
+                        )?;
+                        if before == current {
+                            return None;
+                        }
+                        let mut pixel = [0; 4];
+                        pixel[..channels].copy_from_slice(before);
+                        Some((point, pixel))
+                    })
+                    .collect();
+                if changes.is_empty() {
+                    return Ok(None);
+                }
+                return self.apply(|sprite| {
+                    if !sprite.paint_tile_pixels_manual(frame, layer, &changes)? {
+                        return Ok(None);
+                    }
+                    Ok(Some(Region::Document))
+                });
+            }
+
             let changes: Vec<_> = points
                 .iter()
                 .filter_map(|&point| {
-                    let before = gesture.before.tilemap_pixel(
-                        frame,
-                        layer,
-                        point.0.into(),
-                        point.1.into(),
-                    )?;
-                    let current = self.history.sprite.tilemap_pixel(
-                        frame,
-                        layer,
-                        point.0.into(),
-                        point.1.into(),
-                    )?;
+                    let before = gesture
+                        .before
+                        .tilemap_pixel(frame, layer, point.0.into(), point.1.into())
+                        .unwrap_or(&fill[..channels]);
+                    let current = self
+                        .history
+                        .sprite
+                        .tilemap_pixel(frame, layer, point.0.into(), point.1.into())
+                        .unwrap_or(&fill[..channels]);
                     if before == current {
                         return None;
                     }
@@ -451,8 +539,46 @@ impl Session {
             if changes.is_empty() {
                 return Ok(None);
             }
+            let before_cel_none = gesture.before.cel(frame, layer).is_none();
+            let before_tiles_len = gesture
+                .before
+                .layer(layer)
+                .and_then(|info| gesture.before.layer_tileset(info))
+                .map_or(1, |ts| ts.tiles().len());
             return self.apply(|sprite| {
-                if !sprite.paint_tile_pixels_manual(frame, layer, &changes)? {
+                let mut changed = match tile_mode {
+                    TilePixelMode::Manual => unreachable!(),
+                    TilePixelMode::Auto => sprite.paint_tile_pixels_auto(frame, layer, &changes)?,
+                    TilePixelMode::Stack => {
+                        let ok = sprite.paint_tile_pixels_stack(frame, layer, &changes)?;
+                        if let Some(ts_idx) = sprite
+                            .layer(layer)
+                            .and_then(|info| sprite.layer_tileset_index(info))
+                        {
+                            sprite.prune_unused_tiles_from(ts_idx, before_tiles_len)?;
+                        }
+                        ok
+                    }
+                };
+                if before_cel_none
+                    && sprite
+                        .tilemap(frame, layer)
+                        .is_some_and(|map| map.tiles().iter().all(|tile| tile.is_empty()))
+                {
+                    changed |= sprite.clear_timeline_cel((frame, layer), None)?;
+                    if let Some(ts_idx) = sprite
+                        .layer(layer)
+                        .and_then(|info| sprite.layer_tileset_index(info))
+                    {
+                        let min_idx = if tile_mode == TilePixelMode::Auto {
+                            1
+                        } else {
+                            before_tiles_len
+                        };
+                        changed |= sprite.prune_unused_tiles_from(ts_idx, min_idx)?;
+                    }
+                }
+                if !changed {
                     return Ok(None);
                 }
                 Ok(Some(Region::Document))

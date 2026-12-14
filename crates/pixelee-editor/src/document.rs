@@ -1260,9 +1260,14 @@ impl Document {
                     if let Some(mask) = self.mask() {
                         points.retain(|&(x, y)| mask.contains(x.into(), y.into()));
                     }
-                    let edit = self
-                        .session
-                        .paint_ink(frame, layer, &points, &ink, source)?;
+                    let edit = self.session.paint_ink_with_tile_mode(
+                        frame,
+                        layer,
+                        &points,
+                        &ink,
+                        source,
+                        self.tile_pixel_mode,
+                    )?;
                     feedback.edits.extend(edit);
                 }
                 Command::Restore(points) => {
@@ -1274,7 +1279,12 @@ impl Document {
                             "switch to Draw Pixels to edit tile pixels",
                         ));
                     }
-                    let edit = self.session.restore(frame, layer, &points)?;
+                    let edit = self.session.restore_with_tile_mode(
+                        frame,
+                        layer,
+                        &points,
+                        self.tile_pixel_mode,
+                    )?;
                     feedback.edits.extend(edit);
                 }
                 Command::PaintTiles { mut points, entry } => {

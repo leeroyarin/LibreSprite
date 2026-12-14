@@ -3,7 +3,7 @@
 use pixelee_codecs::Project;
 use pixelee_core::{
     CelData, CelRange, Depth, Image, InkType, Layer, LayerId, Mask, Rect, Rgba, Sprite, SpriteGrid,
-    TileEntry, Tileset,
+    TILESET_FLAG_MATCH_DIAG, TILESET_FLAG_MATCH_X, TILESET_FLAG_MATCH_Y, TileEntry, Tileset,
 };
 use pixelee_editor::commands::layer::LayerCommand;
 use pixelee_editor::commands::select::SelectCommand;
@@ -574,4 +574,195 @@ fn draw_tiles_guards_pixel_mutations_and_manual_blends_without_double_apply() {
     assert_eq!(after_first, after_second);
     assert_ne!(after_first.as_slice(), &GREEN);
     assert_ne!(after_first.as_slice(), &RED);
+}
+
+#[test]
+fn draw_pixels_auto_and_stack_modes() {
+    let grid = SpriteGrid::new(0, 0, 2, 2);
+    let (mut document, layer, tileset_index) = tile_document(8, 4, grid);
+
+    // TilePixelMode defaults to Auto.
+    assert_eq!(document.tile_pixel_mode(), TilePixelMode::Auto);
+
+    // Place tile 1 at (0,0) and (2,0), and tile 2 at (4,0).
+    document.set_tilemap_mode(TilemapMode::Tiles);
+    let mut tile_brush = Brush::pencil();
+    document.set_foreground_tile(TileEntry::new(1, false, false, false));
+    document.press(&mut tile_brush, (0, 0), RED).unwrap();
+    document.release(&mut tile_brush, RED).unwrap();
+    document.press(&mut tile_brush, (2, 0), RED).unwrap();
+    document.release(&mut tile_brush, RED).unwrap();
+    document.set_foreground_tile(TileEntry::new(2, false, false, false));
+    document.press(&mut tile_brush, (4, 0), RED).unwrap();
+    document.release(&mut tile_brush, RED).unwrap();
+
+    // Auto mode: painting pixels splits shared tile 1 into tile 3 at (0,0), leaving (2,0) on tile 1.
+    document.set_tilemap_mode(TilemapMode::Pixels);
+    let mut pencil = Brush::pencil();
+    document.press(&mut pencil, (0, 0), WHITE).unwrap();
+    document.release(&mut pencil, WHITE).unwrap();
+    assert_eq!(document.sprite().tilesets()[tileset_index].tiles().len(), 4);
+    assert_eq!(
+        tilemap::pick_tile(document.sprite(), 0, layer, (0, 0)),
+        Some(TileEntry::new(3, false, false, false))
+    );
+    assert_eq!(
+        tilemap::pick_tile(document.sprite(), 0, layer, (2, 0)),
+        Some(TileEntry::new(1, false, false, false))
+    );
+
+    // Auto mode: Eraser on sole-instance tile 3 clears cell pixels until empty and prunes tile 3.
+    let mut eraser = Brush::eraser();
+    document.press(&mut eraser, (0, 0), CLEAR).unwrap();
+    document.drag(&mut eraser, (1, 0), CLEAR).unwrap();
+    document.drag(&mut eraser, (0, 1), CLEAR).unwrap();
+    document.drag(&mut eraser, (1, 1), CLEAR).unwrap();
+    document.release(&mut eraser, CLEAR).unwrap();
+    assert_eq!(
+        tilemap::pick_tile(document.sprite(), 0, layer, (0, 0)),
+        Some(TileEntry::EMPTY)
+    );
+    assert_eq!(document.sprite().tilesets()[tileset_index].tiles().len(), 3);
+
+    // Undo restores tile 3 and cell (0,0), Redo clears and prunes again.
+    assert!(document.undo().is_some());
+    assert_eq!(document.sprite().tilesets()[tileset_index].tiles().len(), 4);
+    assert_eq!(
+        tilemap::pick_tile(document.sprite(), 0, layer, (0, 0)),
+        Some(TileEntry::new(3, false, false, false))
+    );
+    assert!(document.redo().is_some());
+    assert_eq!(document.sprite().tilesets()[tileset_index].tiles().len(), 3);
+    assert_eq!(
+        tilemap::pick_tile(document.sprite(), 0, layer, (0, 0)),
+        Some(TileEntry::EMPTY)
+    );
+
+    // Enable flip matching on the tileset and draw X-flipped tile 1 into empty cell (0,0).
+    let (flip_seed, flip_layer, flip_ts) = tile_document(8, 4, grid);
+    let mut flip_sprite = flip_seed.sprite().clone();
+    flip_sprite
+        .edit_tileset(flip_ts, |ts| {
+            ts.set_flags(
+                ts.flags() | TILESET_FLAG_MATCH_X | TILESET_FLAG_MATCH_Y | TILESET_FLAG_MATCH_DIAG,
+            )
+            .unwrap();
+        })
+        .unwrap();
+    let mut flip_doc = Document::new(Project::new(flip_sprite));
+    flip_doc.set_layer(flip_layer);
+    // Keep tiles 1 and 2 in use at (6, 2) and (6, 0) while drawing into empty cell (0, 0).
+    flip_doc.set_tilemap_mode(TilemapMode::Tiles);
+    flip_doc.set_foreground_tile(TileEntry::new(1, false, false, false));
+    flip_doc.press(&mut tile_brush, (6, 2), RED).unwrap();
+    flip_doc.release(&mut tile_brush, RED).unwrap();
+    flip_doc.set_foreground_tile(TileEntry::new(2, false, false, false));
+    flip_doc.press(&mut tile_brush, (6, 0), RED).unwrap();
+    flip_doc.release(&mut tile_brush, RED).unwrap();
+
+    flip_doc.set_tilemap_mode(TilemapMode::Pixels);
+    flip_doc.press(&mut pencil, (0, 0), GREEN).unwrap();
+    flip_doc.release(&mut pencil, GREEN).unwrap();
+    flip_doc.press(&mut pencil, (1, 0), RED).unwrap();
+    flip_doc.release(&mut pencil, RED).unwrap();
+    flip_doc.press(&mut pencil, (0, 1), WHITE).unwrap();
+    flip_doc.release(&mut pencil, WHITE).unwrap();
+    flip_doc.press(&mut pencil, (1, 1), BLUE).unwrap();
+    flip_doc.release(&mut pencil, BLUE).unwrap();
+    // Intermediate cells pruned cleanly, ending on reused X-flipped tile 1.
+    assert_eq!(flip_doc.sprite().tilesets()[flip_ts].tiles().len(), 3);
+    assert_eq!(
+        tilemap::pick_tile(flip_doc.sprite(), 0, flip_layer, (0, 0)),
+        Some(TileEntry::new(1, true, false, false))
+    );
+
+    // Alpha compositing across two shared instances of tile 2 in Auto mode must not double-apply.
+    let mut alpha_pencil = Brush::pencil();
+    alpha_pencil.set_ink(InkOptions {
+        ink: InkType::AlphaCompositing,
+        opacity: 128,
+    });
+    flip_doc.set_tilemap_mode(TilemapMode::Tiles);
+    flip_doc.set_foreground_tile(TileEntry::new(2, false, false, false));
+    flip_doc.press(&mut tile_brush, (2, 0), RED).unwrap();
+    flip_doc.release(&mut tile_brush, RED).unwrap();
+    flip_doc.press(&mut tile_brush, (4, 0), RED).unwrap();
+    flip_doc.release(&mut tile_brush, RED).unwrap();
+    flip_doc.set_tilemap_mode(TilemapMode::Pixels);
+    // Drag across adjacent pixels (3, 0) -> (4, 0) spanning two shared tile 2 instances:
+    // both pixels must get identical single-applied alpha blend, and MATCH_X reuses one tile.
+    flip_doc.press(&mut alpha_pencil, (3, 0), RED).unwrap();
+    let expected_alpha = flip_doc
+        .sprite()
+        .tilemap_pixel(0, flip_layer, 3, 0)
+        .unwrap()
+        .to_vec();
+    assert_ne!(expected_alpha.as_slice(), &GREEN);
+    assert_ne!(expected_alpha.as_slice(), &RED);
+    flip_doc.drag(&mut alpha_pencil, (3, 0), RED).unwrap();
+    flip_doc.drag(&mut alpha_pencil, (4, 0), RED).unwrap();
+    flip_doc.release(&mut alpha_pencil, RED).unwrap();
+    assert_eq!(
+        flip_doc
+            .sprite()
+            .tilemap_pixel(0, flip_layer, 3, 0)
+            .unwrap(),
+        expected_alpha.as_slice()
+    );
+    assert_eq!(
+        flip_doc
+            .sprite()
+            .tilemap_pixel(0, flip_layer, 4, 0)
+            .unwrap(),
+        expected_alpha.as_slice()
+    );
+    // Both cells share new tile 3 (X-flipped on cell 2); tile 2 stays alive at (6, 0) -> len == 4.
+    assert_eq!(flip_doc.sprite().tilesets()[flip_ts].tiles().len(), 4);
+    assert_eq!(
+        tilemap::pick_tile(flip_doc.sprite(), 0, flip_layer, (2, 0)).map(|e| e.id()),
+        tilemap::pick_tile(flip_doc.sprite(), 0, flip_layer, (4, 0)).map(|e| e.id())
+    );
+
+    // Stack mode: creates new tiles without pruning unused ones, and ShapeTool preview does not
+    // leave orphan temporary preview tiles behind after drag + release.
+    let (mut stack_doc, stack_layer, stack_ts) = tile_document(8, 4, grid);
+    stack_doc.set_tilemap_mode(TilemapMode::Tiles);
+    stack_doc.set_foreground_tile(TileEntry::new(2, false, false, false));
+    stack_doc.press(&mut tile_brush, (0, 0), RED).unwrap();
+    stack_doc.release(&mut tile_brush, RED).unwrap();
+    stack_doc.set_tilemap_mode(TilemapMode::Pixels);
+    stack_doc.set_tile_pixel_mode(TilePixelMode::Stack);
+
+    // Replace sole instance of tile 2 with a new color: tile 3 added, tile 2 retained.
+    stack_doc.press(&mut pencil, (0, 0), BLUE).unwrap();
+    stack_doc.release(&mut pencil, BLUE).unwrap();
+    assert_eq!(stack_doc.sprite().tilesets()[stack_ts].tiles().len(), 4);
+    assert_eq!(
+        tilemap::pick_tile(stack_doc.sprite(), 0, stack_layer, (0, 0)),
+        Some(TileEntry::new(3, false, false, false))
+    );
+
+    // ShapeTool drag preview across multiple cells restores before state without leaving preview tiles.
+    let mut line = ShapeTool::line();
+    stack_doc.press(&mut line, (2, 0), WHITE).unwrap();
+    stack_doc.drag(&mut line, (5, 0), WHITE).unwrap();
+    stack_doc.drag(&mut line, (3, 0), WHITE).unwrap();
+    stack_doc.release(&mut line, WHITE).unwrap();
+    // Line (2,0)-(3,0) creates only 1 new tile ([WHITE, WHITE / CLEAR, CLEAR]) at index 4.
+    assert_eq!(stack_doc.sprite().tilesets()[stack_ts].tiles().len(), 5);
+    assert_eq!(
+        tilemap::pick_tile(stack_doc.sprite(), 0, stack_layer, (2, 0)),
+        Some(TileEntry::new(4, false, false, false))
+    );
+    assert!(matches!(
+        tilemap::pick_tile(stack_doc.sprite(), 0, stack_layer, (4, 0)),
+        None | Some(TileEntry::EMPTY)
+    ));
+    assert_eq!(stack_doc.sprite().tilemap_pixel(0, stack_layer, 4, 0), None);
+
+    // Undo / Redo on Stack mode restores exact tileset length and cel.
+    assert!(stack_doc.undo().is_some());
+    assert_eq!(stack_doc.sprite().tilesets()[stack_ts].tiles().len(), 4);
+    assert!(stack_doc.redo().is_some());
+    assert_eq!(stack_doc.sprite().tilesets()[stack_ts].tiles().len(), 5);
 }

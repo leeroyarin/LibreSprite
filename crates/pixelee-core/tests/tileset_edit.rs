@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use pixelee_core::{
-    Cel, CelData, Depth, Image, Layer, LayerFlag, Rgba, Sprite, SpriteGrid, TileEntry, Tilemap,
+    Cel, CelData, Depth, Image, Layer, LayerFlag, Rgba, Sprite, SpriteGrid,
+    TILESET_FLAG_MATCH_DIAG, TILESET_FLAG_MATCH_X, TILESET_FLAG_MATCH_Y, TileEntry, Tilemap,
     Tileset,
 };
 
@@ -387,5 +388,258 @@ fn cel_range_includes_tilemap_cels_and_deduplicates_links() {
     assert_eq!(
         range.primary(&sprite, None, 0, pixelee_core::CelTarget::Move),
         Some(pixelee_core::CelRef { layer, frame: 0 })
+    );
+}
+
+#[test]
+fn paint_tile_pixels_auto_reuses_prunes_and_compacts_with_flips() {
+    let grid = SpriteGrid::new(0, 0, 2, 2);
+    let (mut sprite, layer0, tileset_index) = tilemap_sprite(grid, Depth::Rgba);
+    sprite.append_frame(100).unwrap();
+    let layer1 = sprite
+        .add_layer(Layer::tilemap("map2", tileset_index as u32), 0)
+        .unwrap();
+
+    // Tile 1: [RED, GREEN / BLUE, WHITE], Tile 2: [WHITE, WHITE / WHITE, WHITE]
+    let mut tile1 = Image::blank(2, 2, Depth::Rgba, 0).unwrap();
+    put_rect(&mut tile1, 0, 0, &[RED, GREEN, BLUE, WHITE], 2);
+    let mut tile2 = Image::blank(2, 2, Depth::Rgba, 0).unwrap();
+    put_rect(&mut tile2, 0, 0, &[WHITE, WHITE, WHITE, WHITE], 2);
+    sprite
+        .edit_tileset(tileset_index, |ts| {
+            ts.push_tile(tile1).unwrap();
+            ts.push_tile(tile2).unwrap();
+        })
+        .unwrap();
+
+    // Frame 0 layer0 has tile 1 at (0,0) and (2,0); frame 1 layer1 uses tile 2 at (0,0).
+    sprite
+        .paint_tiles(
+            0,
+            layer0,
+            &[(0, 0), (2, 0)],
+            TileEntry::new(1, false, false, false),
+        )
+        .unwrap();
+    sprite
+        .paint_tiles(1, layer1, &[(0, 0)], TileEntry::new(2, false, false, false))
+        .unwrap();
+
+    // Auto edit on one instance of tile 1 creates tile 3, leaving the other instance at tile 1.
+    assert!(
+        sprite
+            .paint_tile_pixels_auto(0, layer0, &[((0, 0), WHITE)])
+            .unwrap()
+    );
+    assert_eq!(sprite.tilesets()[tileset_index].tiles().len(), 4);
+    assert_eq!(
+        sprite.tilemap(0, layer0).unwrap().get(0, 0),
+        Some(TileEntry::new(3, false, false, false))
+    );
+    assert_eq!(
+        sprite.tilemap(0, layer0).unwrap().get(1, 0),
+        Some(TileEntry::new(1, false, false, false))
+    );
+
+    // Paint tile 3 to match tile 2 ([WHITE; 4]): Auto reuses tile 2 and prunes tile 3.
+    assert!(
+        sprite
+            .paint_tile_pixels_auto(0, layer0, &[((1, 0), WHITE), ((0, 1), WHITE)])
+            .unwrap()
+    );
+    assert_eq!(sprite.tilesets()[tileset_index].tiles().len(), 3);
+    assert_eq!(
+        sprite.tilemap(0, layer0).unwrap().get(0, 0),
+        Some(TileEntry::new(2, false, false, false))
+    );
+
+    // Edit the only remaining instance of tile 1 at (2,0) to match X-flipped tile 1 -> with MATCH_X
+    // off, creates new tile 3 and prunes old tile 1 (compacting tile 2 -> 1, new -> 2).
+    assert!(
+        sprite
+            .paint_tile_pixels_auto(
+                0,
+                layer0,
+                &[
+                    ((2, 0), GREEN),
+                    ((3, 0), RED),
+                    ((2, 1), WHITE),
+                    ((3, 1), BLUE),
+                ],
+            )
+            .unwrap()
+    );
+    assert_eq!(sprite.tilesets()[tileset_index].tiles().len(), 3);
+    // Frame 1 layer1 must have its tile ID compacted from 2 to 1.
+    assert_eq!(
+        sprite.tilemap(1, layer1).unwrap().get(0, 0),
+        Some(TileEntry::new(1, false, false, false))
+    );
+    assert_eq!(
+        sprite.tilemap(0, layer0).unwrap().get(0, 0),
+        Some(TileEntry::new(1, false, false, false))
+    );
+    assert_eq!(
+        sprite.tilemap(0, layer0).unwrap().get(1, 0),
+        Some(TileEntry::new(2, false, false, false))
+    );
+
+    // Enable X/Y/Diagonal flip matching: painting tile 2's flipped variant at (4,0) should reuse
+    // tile 2 with flip flags rather than creating tile 3.
+    sprite
+        .edit_tileset(tileset_index, |ts| {
+            ts.set_flags(
+                ts.flags() | TILESET_FLAG_MATCH_X | TILESET_FLAG_MATCH_Y | TILESET_FLAG_MATCH_DIAG,
+            )
+            .unwrap();
+        })
+        .unwrap();
+    // Target cell (4,0) = [RED, GREEN / BLUE, WHITE] = X-flipped tile 2 ([GREEN, RED / WHITE, BLUE]).
+    assert!(
+        sprite
+            .paint_tile_pixels_auto(
+                0,
+                layer0,
+                &[
+                    ((4, 0), RED),
+                    ((5, 0), GREEN),
+                    ((4, 1), BLUE),
+                    ((5, 1), WHITE),
+                ],
+            )
+            .unwrap()
+    );
+    assert_eq!(sprite.tilesets()[tileset_index].tiles().len(), 3);
+    assert_eq!(
+        sprite.tilemap(0, layer0).unwrap().get(2, 0),
+        Some(TileEntry::new(2, true, false, false))
+    );
+
+    // Clearing the sole use of tile 1 in frame 0 keeps tile 1 alive because frame 1 layer1 still uses it,
+    // while clearing frame 0 (0,0) sets that cell to EMPTY.
+    assert!(
+        sprite
+            .paint_tile_pixels_auto(
+                0,
+                layer0,
+                &[
+                    ((0, 0), CLEAR),
+                    ((1, 0), CLEAR),
+                    ((0, 1), CLEAR),
+                    ((1, 1), CLEAR),
+                ],
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        sprite.tilemap(0, layer0).unwrap().get(0, 0),
+        Some(TileEntry::EMPTY)
+    );
+    assert_eq!(sprite.tilesets()[tileset_index].tiles().len(), 3);
+
+    // Clearing frame 1 layer1 drops tile 1 completely and compacts tile 2 -> 1 (keeping flip_x).
+    assert!(
+        sprite
+            .paint_tile_pixels_auto(
+                1,
+                layer1,
+                &[
+                    ((0, 0), CLEAR),
+                    ((1, 0), CLEAR),
+                    ((0, 1), CLEAR),
+                    ((1, 1), CLEAR),
+                ],
+            )
+            .unwrap()
+    );
+    assert_eq!(sprite.tilesets()[tileset_index].tiles().len(), 2);
+    assert_eq!(
+        sprite.tilemap(0, layer0).unwrap().get(1, 0),
+        Some(TileEntry::new(1, false, false, false))
+    );
+    assert_eq!(
+        sprite.tilemap(0, layer0).unwrap().get(2, 0),
+        Some(TileEntry::new(1, true, false, false))
+    );
+}
+
+#[test]
+fn paint_tile_pixels_stack_appends_without_pruning_and_handles_indexed_and_external() {
+    let grid = SpriteGrid::new(0, 0, 2, 2);
+    let (mut sprite, layer, tileset_index) = tilemap_sprite(grid, Depth::Indexed);
+    sprite.transparent = 3;
+    let mut tile1 = Image::blank(2, 2, Depth::Indexed, 3).unwrap();
+    tile1.set_pixel(0, 0, &[5]);
+    sprite
+        .edit_tileset(tileset_index, |ts| {
+            ts.set_flags(ts.flags() | TILESET_FLAG_MATCH_Y).unwrap();
+            ts.push_tile(tile1).unwrap();
+        })
+        .unwrap();
+
+    sprite
+        .paint_tiles(0, layer, &[(0, 0)], TileEntry::new(1, false, false, false))
+        .unwrap();
+
+    // Stack edits tile 1's sole instance -> creates tile 2, retains unused tile 1!
+    assert!(
+        sprite
+            .paint_tile_pixels_stack(0, layer, &[((0, 0), [7, 0, 0, 0])])
+            .unwrap()
+    );
+    assert_eq!(sprite.tilesets()[tileset_index].tiles().len(), 3);
+    assert_eq!(
+        sprite.tilemap(0, layer).unwrap().get(0, 0),
+        Some(TileEntry::new(2, false, false, false))
+    );
+
+    // Painting Y-flipped tile 1 ([3,3 / 5,3]) reuses retained tile 1 with flip_y = true!
+    assert!(
+        sprite
+            .paint_tile_pixels_stack(0, layer, &[((2, 1), [5, 0, 0, 0])])
+            .unwrap()
+    );
+    assert_eq!(sprite.tilesets()[tileset_index].tiles().len(), 3);
+    assert_eq!(
+        sprite.tilemap(0, layer).unwrap().get(1, 0),
+        Some(TileEntry::new(1, false, true, false))
+    );
+
+    // Clearing with transparent color 3 sets EMPTY without pruning tile 2.
+    assert!(
+        sprite
+            .paint_tile_pixels_stack(0, layer, &[((0, 0), [3, 0, 0, 0])])
+            .unwrap()
+    );
+    assert_eq!(
+        sprite.tilemap(0, layer).unwrap().get(0, 0),
+        Some(TileEntry::EMPTY)
+    );
+    assert_eq!(sprite.tilesets()[tileset_index].tiles().len(), 3);
+
+    // External-only tileset errors on paint_tile_pixels_auto / stack.
+    let mut ext_sprite = Sprite::empty(4, 4, Depth::Rgba).unwrap();
+    ext_sprite.append_frame(100).unwrap();
+    let mut ext_ts = Tileset::new(0, "ext", 2, 2, Depth::Rgba).unwrap();
+    ext_ts.set_external(Some(pixelee_core::ExternalTileset {
+        file_id: 1,
+        tileset_id: 1,
+    }));
+    ext_ts
+        .set_flags(pixelee_core::TILESET_FLAG_EXTERNAL)
+        .unwrap();
+    let ext_ts_idx = ext_sprite.add_tileset(ext_ts).unwrap();
+    let ext_layer = ext_sprite
+        .add_layer(Layer::tilemap("ext", ext_ts_idx as u32), 0)
+        .unwrap();
+    assert!(
+        ext_sprite
+            .paint_tile_pixels_auto(0, ext_layer, &[((0, 0), RED)])
+            .is_err()
+    );
+    assert!(
+        ext_sprite
+            .paint_tile_pixels_stack(0, ext_layer, &[((0, 0), RED)])
+            .is_err()
     );
 }
