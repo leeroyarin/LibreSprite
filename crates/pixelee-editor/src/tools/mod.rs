@@ -8,6 +8,7 @@ mod gradient;
 mod ink;
 mod move_tool;
 mod picker;
+mod presets;
 pub(crate) mod replay;
 mod select;
 mod shapes;
@@ -20,6 +21,7 @@ pub use gradient::{Gradient, GradientDither, GradientOptions, GradientShape, Gra
 pub use ink::{InkOptions, Replace};
 pub use move_tool::MoveTool;
 pub use picker::{Picker, sample};
+pub use presets::{PresetInk, ToolPreset, ToolPresets};
 pub use select::{Lasso, MagicWand, Marquee, PolygonalLasso};
 pub use shapes::{Contour, Curve, Polygon, ShapeTool, Spray};
 pub use symmetry::{Rotation, Symmetry};

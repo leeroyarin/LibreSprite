@@ -3,6 +3,7 @@
 pub mod grants;
 pub mod native;
 pub(crate) mod thread;
+mod tools;
 
 use crate::Result;
 use grants::Grants;

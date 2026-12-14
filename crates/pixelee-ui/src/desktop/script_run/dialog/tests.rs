@@ -71,6 +71,7 @@ fn dialog_input(
     script: &Path,
     input: DialogInput,
     document: Option<(&pixelee_editor::Document, Option<&Path>)>,
+    _: &pixelee_editor::tools::ToolPresets,
 ) -> Box<dyn ScriptTask> {
     INPUTS.with(|inputs| {
         inputs
@@ -91,7 +92,7 @@ fn editor() -> Editor {
     let runner = ScriptRunner {
         missing: |_| Ok(Vec::new()),
         grant: |_, _| Ok(()),
-        start: |_, _, _| Err("no runs in these tests".into()),
+        start: |_, _, _, _| Err("no runs in these tests".into()),
         dialog_changes: take_changes,
         dialog_input,
     };

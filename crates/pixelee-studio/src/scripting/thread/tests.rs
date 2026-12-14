@@ -471,3 +471,45 @@ fn runs_events_and_dialog_input_hand_back_the_steps_they_marked() {
     assert_eq!(clicked.label.as_deref(), Some("Clicked"));
     assert!(scripts.stop(WAIT));
 }
+
+#[test]
+fn events_and_dialog_input_draw_with_the_presets_of_their_target() {
+    use pixelee_scripting::{DialogAction, DialogInput};
+    let blue = [0, 0, 255, 255];
+    let presets = || {
+        let mut target = target(4);
+        target.tools.foreground = blue;
+        target
+    };
+    let pixel = |outcome: Outcome| {
+        let sprite = outcome.unwrap().unwrap().sprite;
+        let layer = sprite.layers()[0].id();
+        let image = sprite.image(0, layer).unwrap();
+        <[u8; 4]>::try_from(image.pixel(1, 0).unwrap()).unwrap()
+    };
+    let scripts = ScriptThread::start().unwrap();
+    let source = r#"
+        const dialog = app.createDialog("draw");
+        dialog.addButton("Draw", "b");
+        setEventHandler((event) => {
+            if (event === "go" || event === "b_click") tools.line({x1: 0, y1: 0, x2: 3, y2: 0});
+        });
+    "#;
+    run(&scripts, "draw.js", source, presets()).unwrap();
+    assert_eq!(pixel(send(&scripts, "draw.js", "go", presets())), blue);
+    let (script, view) = opened(&scripts);
+    let input = DialogInput {
+        dialog: view.id,
+        action: DialogAction::Click(0),
+    };
+    assert_eq!(
+        pixel(wait(scripts.input(
+            &script,
+            input,
+            presets(),
+            Arc::default()
+        ))),
+        blue
+    );
+    assert!(scripts.stop(WAIT));
+}

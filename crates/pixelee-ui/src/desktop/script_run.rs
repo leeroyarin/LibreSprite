@@ -11,13 +11,19 @@ pub(super) use dialog::ScriptDialogs;
 
 use super::Editor;
 use pixelee_editor::ScriptEdit;
+use pixelee_editor::tools::ToolPresets;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Starts a script on a copy of a document; the second path is the
-/// document's file.
-pub type StartScript =
-    fn(&Path, Option<&Path>, &pixelee_editor::Document) -> crate::Result<Box<dyn ScriptTask>>;
+/// document's file, and the presets are the tools the script's `tools`
+/// calls draw with.
+pub type StartScript = fn(
+    &Path,
+    Option<&Path>,
+    &pixelee_editor::Document,
+    &ToolPresets,
+) -> crate::Result<Box<dyn ScriptTask>>;
 
 /// Runs scripts using the studio host.
 #[derive(Clone, Copy)]
@@ -45,6 +51,7 @@ pub type DialogInputFn = fn(
     &Path,
     pixelee_scripting::DialogInput,
     Option<(&pixelee_editor::Document, Option<&Path>)>,
+    &ToolPresets,
 ) -> Box<dyn ScriptTask>;
 
 /// A script running away from the UI thread.
@@ -118,6 +125,17 @@ impl Editor {
         }
     }
 
+    /// The tools, brush, ink and colors as the user has set them, which a
+    /// script's `tools` calls draw with.
+    pub(super) fn tool_presets(&mut self) -> ToolPresets {
+        ToolPresets::capture(
+            &mut self.tools,
+            self.tool,
+            self.colors.foreground(),
+            self.colors.background(),
+        )
+    }
+
     fn launch_script(&mut self, path: PathBuf, doc_id: usize) {
         let Some(runner) = self.script_runner else {
             return;
@@ -125,8 +143,9 @@ impl Editor {
         let Some(index) = self.documents.iter().position(|entry| entry.id == doc_id) else {
             return;
         };
+        let presets = self.tool_presets();
         let doc = &self.documents[index].doc;
-        match (runner.start)(&path, doc.path.as_deref(), &doc.editor) {
+        match (runner.start)(&path, doc.path.as_deref(), &doc.editor, &presets) {
             Ok(task) => {
                 self.script_run = Some(ScriptRun::Running {
                     path,
@@ -279,6 +298,7 @@ mod tests {
 
     thread_local! {
         static GRANTED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+        static PRESETS: RefCell<Option<ToolPresets>> = const { RefCell::new(None) };
     }
 
     fn name(path: &Path) -> String {
@@ -332,7 +352,9 @@ mod tests {
         path: &Path,
         _: Option<&Path>,
         document: &pixelee_editor::Document,
+        presets: &ToolPresets,
     ) -> crate::Result<Box<dyn ScriptTask>> {
+        PRESETS.with(|started| *started.borrow_mut() = Some(presets.clone()));
         Ok(Box::new(Fake {
             script: name(path),
             sprite: document.sprite().clone(),
@@ -349,7 +371,7 @@ mod tests {
             #[cfg(feature = "scripting")]
             dialog_changes: Vec::new,
             #[cfg(feature = "scripting")]
-            dialog_input: |_, _, _| unreachable!("no dialogs in these tests"),
+            dialog_input: |_, _, _, _| unreachable!("no dialogs in these tests"),
         };
         Editor::with_profile(Vec::new(), None, Some(runner), None, String::new())
     }
@@ -445,6 +467,30 @@ mod tests {
         assert_eq!(editor.status, "slow.js: script cancelled");
         assert_eq!(frames(&editor), before);
         GRANTED.with(|granted| assert!(granted.borrow().is_empty()));
+    }
+
+    #[test]
+    fn runs_get_the_tools_and_colors_the_user_has_set() {
+        let mut editor = editor();
+        editor.tool = editor
+            .tools
+            .iter()
+            .position(|tool| tool.id() == "eraser")
+            .unwrap();
+        let square = pixelee_core::Brush::new(pixelee_core::BrushType::Square, 7, 0);
+        *editor.tools[editor.tool].settings().brush.unwrap() = square;
+        editor.start_script(PathBuf::from("draw.js"));
+        let presets = PRESETS
+            .with(|started| started.borrow_mut().take())
+            .expect("the run got the presets");
+        assert_eq!(presets.active, "eraser");
+        assert_eq!(presets.foreground, editor.colors.foreground());
+        assert_eq!(presets.background, editor.colors.background());
+        let eraser = presets.tools.iter().find(|preset| preset.id == "eraser");
+        let size = eraser
+            .and_then(|preset| preset.brush.as_ref())
+            .map(pixelee_core::Brush::size);
+        assert_eq!(size, Some(7));
     }
 
     #[test]

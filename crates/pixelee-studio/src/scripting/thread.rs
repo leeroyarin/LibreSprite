@@ -8,10 +8,12 @@
 //! thread while it might wait for them. The thread sleeps until a request
 //! arrives; an activation's own timers and host operations wake it.
 
+use super::tools::StudioTools;
 use super::{SCRIPT_STACK, StudioEdits};
 use crate::VERSION;
 use pixelee_core::{CelRange, LayerId, Sprite};
 use pixelee_editor::smart_object::SourceCache;
+use pixelee_editor::tools::ToolPresets;
 use pixelee_editor::{Document, ScriptEdit};
 use pixelee_scripting::{
     Access, Activation, DialogChange, DialogHost, DialogInput, Env, EventArg, Hooks, Input,
@@ -47,6 +49,8 @@ pub(crate) struct Target {
     pub(crate) range: Option<CelRange>,
     /// The document's file, against whose folder linked sources resolve.
     pub(crate) filename: Option<PathBuf>,
+    /// The tools, brush, ink and colors `tools` calls draw with.
+    pub(crate) tools: ToolPresets,
 }
 
 impl Target {
@@ -57,7 +61,12 @@ impl Target {
             frame: document.map_or(0, Document::frame),
             range: document.and_then(Document::range).cloned(),
             filename: filename.map(Path::to_path_buf),
+            tools: ToolPresets::default(),
         }
+    }
+
+    fn tools(&self) -> StudioTools {
+        StudioTools::new(self.tools.clone())
     }
 
     fn edits(&self) -> StudioEdits {
@@ -86,6 +95,7 @@ impl Target {
             frame: self.frame,
             range: self.range.clone(),
             edits: Some(Box::new(self.edits())),
+            tools: Some(Box::new(self.tools())),
             cancel: Some(cancel),
         }
     }
@@ -488,6 +498,7 @@ fn start(envs: &mut HashMap<PathBuf, Env>, run: Run, presenter: &Sender<Presente
     let hooks = Hooks {
         range: target.range.clone(),
         edits: Some(Box::new(target.edits())),
+        tools: Some(Box::new(target.tools())),
         console: console.map(|console| console as pixelee_scripting::Console),
         platform: Some(Box::new(super::native::NativePlatform::new())),
         access,

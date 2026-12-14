@@ -4,7 +4,7 @@ use boa_engine::{
     Context, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string,
     object::{
         FunctionObjectBuilder, ObjectInitializer,
-        builtins::{JsFunction, JsUint8Array},
+        builtins::{JsArray, JsFunction, JsUint8Array},
     },
     property::Attribute,
 };
@@ -988,18 +988,48 @@ fn tag_object(context: &mut Context, index: usize) -> JsResult<JsValue> {
         .into())
 }
 
+/// The hidden property of an Image object that names its frame and layer
+/// position, so `tools` can take it as a brush image.
+const IMAGE_CEL: &str = "__pixeleeImage";
+
+/// The pixels of an Image object, or `None` for another object.
+pub(crate) fn image_of(object: &JsObject, context: &mut Context) -> JsResult<Option<Image>> {
+    let cel = object.get(js_string!(IMAGE_CEL), context)?;
+    let Some(cel) = cel.as_object().filter(|cel| cel.is_array()) else {
+        return Ok(None);
+    };
+    let frame = cel.get(0, context)?.as_number();
+    let position = cel.get(1, context)?.as_number();
+    let (Some(frame), Some(position)) = (frame, position) else {
+        return Ok(None);
+    };
+    let state = crate::host(context)?.borrow();
+    Ok(state.sprite.as_ref().and_then(|sprite| {
+        let layer = sprite.layers().get(position as usize)?;
+        sprite.image(frame as u16, layer.id()).cloned()
+    }))
+}
+
 fn image_object(context: &mut Context, site: Site) -> JsResult<JsValue> {
-    {
+    let position = {
         let state = crate::host(context)?.borrow();
-        if state
+        let Some(sprite) = state
             .sprite
             .as_ref()
-            .and_then(|s| s.image(site.0, site.1))
-            .is_none()
-        {
+            .filter(|sprite| sprite.image(site.0, site.1).is_some())
+        else {
             return Ok(JsValue::null());
-        }
-    }
+        };
+        sprite
+            .layers()
+            .iter()
+            .position(|layer| layer.id() == site.1)
+            .unwrap_or_default()
+    };
+    let cel = JsArray::from_iter(
+        [JsValue::from(site.0), JsValue::from(position as u32)],
+        context,
+    );
     let get_width = crate::getter(context, move |_, _, context| {
         Ok(image_at(context, site)?.width().into())
     });
@@ -1016,6 +1046,7 @@ fn image_object(context: &mut Context, site: Site) -> JsResult<JsValue> {
     });
 
     Ok(ObjectInitializer::new(context)
+        .property(js_string!(IMAGE_CEL), cel, Attribute::empty())
         .accessor(
             js_string!("width"),
             Some(get_width),

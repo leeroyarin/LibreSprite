@@ -12,6 +12,7 @@ mod runtime;
 mod sprite;
 mod steps;
 mod storage;
+mod tools;
 
 use boa_engine::builtins::promise::PromiseState;
 use boa_engine::{
@@ -43,6 +44,10 @@ pub use platform::{
 };
 pub use range::{EditHost, RangeEdit, RangeRequest, SmartFields};
 pub use steps::Steps;
+pub use tools::{
+    BrushOptions, Gesture, INK_IDS, Pointer, PointerEvent, TOOL_IDS, Text, ToolCall, ToolHost,
+    ToolOutcome, ToolRequest,
+};
 
 /// Receives a script's console lines.
 pub type Console = Box<dyn FnMut(&str)>;
@@ -67,6 +72,8 @@ pub struct Hooks {
     pub cancel: Option<Arc<AtomicBool>>,
     /// Shows the script's dialogs; without it they are never shown.
     pub dialogs: Option<Box<dyn DialogHost>>,
+    /// Runs `tools` calls; without it they throw.
+    pub tools: Option<Box<dyn ToolHost>>,
 }
 
 const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
@@ -85,6 +92,7 @@ pub(crate) struct Host {
     pub(crate) critical_depth: usize,
     pub(crate) range: Option<CelRange>,
     pub(crate) edits: Option<Box<dyn EditHost>>,
+    pub(crate) tools: Option<Box<dyn ToolHost>>,
     pub(crate) console: Option<Console>,
     pub(crate) platform: Rc<dyn Platform>,
     pub(crate) access: Access,
@@ -173,6 +181,8 @@ pub struct Activation<'a> {
     pub range: Option<CelRange>,
     /// Runs `app.range` edits; without it they throw.
     pub edits: Option<Box<dyn EditHost>>,
+    /// Runs `tools` calls; without it they throw.
+    pub tools: Option<Box<dyn ToolHost>>,
     /// Set from another thread to stop this activation.
     pub cancel: Option<Arc<AtomicBool>>,
 }
@@ -206,6 +216,7 @@ impl Env {
             script,
             cancel,
             dialogs,
+            tools,
         } = hooks;
         let (sender, tasks) = std::sync::mpsc::channel();
         if input.source.len() > MAX_SCRIPT_BYTES {
@@ -238,6 +249,7 @@ impl Env {
             critical_depth: 0,
             range: range.filter(|range| input.sprite.is_some() && !range.is_empty()),
             edits,
+            tools,
             console,
             platform: platform.map_or_else(|| Rc::new(NoPlatform) as Rc<dyn Platform>, Rc::from),
             access,
@@ -334,6 +346,7 @@ impl Env {
                 .range
                 .filter(|range| document.sprite.is_some() && !range.is_empty());
             state.edits = document.edits;
+            state.tools = document.tools;
             state.runtime.set_cancel(document.cancel);
         }
         Ok(())
@@ -388,9 +401,10 @@ impl Env {
         let mut state = state.borrow_mut();
         // Dialogs built or changed before an error still show.
         state.dialogs.flush();
-        // The edit host belongs to this activation only.
+        // The edit and tool hosts belong to this activation only.
         state.edits = None;
-        let steps = std::mem::take(&mut state.steps);
+        state.tools = None;
+        let steps = std::mem::take(&mut state.steps).finish();
         // A failed activation hands back no edits, so no steps either.
         self.steps = if outcome.is_ok() {
             steps
@@ -507,6 +521,10 @@ fn install_api(context: &mut Context) -> JsResult<()> {
 
     let storage_obj = storage::build_storage_object(context);
     context.register_global_property(js_string!("storage"), storage_obj, Attribute::READONLY)?;
+
+    // LibreSprite assigns `globalThis.tools`, so scripts may replace it.
+    let tools_obj = tools::build_tools_object(context);
+    context.register_global_property(js_string!("tools"), tools_obj, Attribute::all())?;
 
     context.register_global_callable(
         js_string!("setEventHandler"),

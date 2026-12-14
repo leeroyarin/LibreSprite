@@ -6,6 +6,7 @@
 use super::grants::{self, Grants};
 use super::thread::{self, Target};
 use super::{Job, read_script};
+use pixelee_editor::tools::ToolPresets;
 use pixelee_editor::{Document, ScriptEdit};
 use pixelee_scripting::{Access, DialogChange, DialogInput, Permission};
 use pixelee_ui::{ScriptRunner, ScriptTask};
@@ -36,11 +37,9 @@ fn dialog_input(
     script: &Path,
     input: DialogInput,
     document: Option<(&Document, Option<&Path>)>,
+    presets: &ToolPresets,
 ) -> Box<dyn ScriptTask> {
-    let target = match document {
-        Some((document, filename)) => Target::of(Some(document), filename, false),
-        None => Target::default(),
-    };
+    let target = input_target(document, presets);
     let cancel = Arc::new(AtomicBool::new(false));
     let result =
         thread::with_shared(|scripts| scripts.input(script, input, target, cancel.clone()))
@@ -50,6 +49,16 @@ fn dialog_input(
                 result
             });
     Box::new(Running { result, cancel })
+}
+
+/// What dialog input runs against: the document, its file and the tools.
+fn input_target(document: Option<(&Document, Option<&Path>)>, presets: &ToolPresets) -> Target {
+    let mut target = match document {
+        Some((document, filename)) => Target::of(Some(document), filename, false),
+        None => Target::default(),
+    };
+    target.tools = presets.clone();
+    target
 }
 
 fn profile_grants() -> Grants {
@@ -76,6 +85,7 @@ fn start(
     path: &Path,
     filename: Option<&Path>,
     document: &Document,
+    presets: &ToolPresets,
 ) -> crate::Result<Box<dyn ScriptTask>> {
     let source = read_script(path)?;
     let script = grants::canonical(path);
@@ -90,6 +100,7 @@ fn start(
     );
     job.access = Access::Granted(granted);
     job.script = Some(script);
+    job.target.tools = presets.clone();
     Ok(Box::new(Running::new(job)))
 }
 
@@ -212,5 +223,34 @@ mod tests {
         let error = finish(&mut task).unwrap_err();
         assert!(error.starts_with("job.js: "), "{error}");
         assert!(error.contains("script cancelled"), "{error}");
+    }
+
+    #[test]
+    fn runs_and_dialog_input_take_the_presets_they_are_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("draw.js");
+        std::fs::write(&path, "tools.line({x1: 0, y1: 0, x2: 3, y2: 0});").unwrap();
+        let presets = ToolPresets {
+            foreground: [0, 0, 255, 255],
+            ..ToolPresets::default()
+        };
+        let document = document();
+        let mut task = start(&path, None, &document, &presets).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let edit = loop {
+            if let Some(result) = task.poll() {
+                break result.unwrap().unwrap();
+            }
+            assert!(Instant::now() < deadline, "the run did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let layer = edit.sprite.layers()[0].id();
+        let image = edit.sprite.image(0, layer).unwrap();
+        assert_eq!(image.pixel(1, 0).unwrap(), [0, 0, 255, 255]);
+        assert_eq!(
+            input_target(Some((&document, None)), &presets).tools,
+            presets
+        );
+        assert_eq!(input_target(None, &presets).tools, presets);
     }
 }

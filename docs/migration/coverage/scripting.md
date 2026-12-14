@@ -121,3 +121,32 @@
 | Ctrl+Alt+Z and Ctrl+Alt+Shift+Z as key events | `dialog::tests::ctrl_alt_z_and_ctrl_alt_shift_z_undo_and_redo_the_whole_action` |
 | Script runs are recorded as actions named after the file and become their dialogs' latest action | `script_run::tests::runs_ask_for_missing_permissions_then_apply_as_one_undo_step`, `dialog::tests::a_script_run_becomes_the_latest_action_of_its_dialogs` |
 | Not covered: a check by eye in a running desktop build | — |
+
+## A13 script tools coverage
+
+| Behaviour | Tests |
+| --- | --- |
+| Options must be an object; no host or no document throws LibreSprite's messages | `tools::options_must_be_an_object_and_need_a_host_and_a_document` |
+| Gesture options are checked in LibreSprite's order: frame, layer, tool, ink, brush type, size, angle, pattern and image, opacity, coordinates, tolerance | `tools::gesture_options_are_checked_in_libresprites_order` |
+| `stroke` checks its freehand tool and its points, including pressure | `tools::stroke_checks_its_tool_and_points` |
+| `text` checks its own options before the target; hidden and locked layers | `tools::text_checks_its_own_options_before_the_target` |
+| Hidden and locked layers fail after the options | `tools::hidden_and_locked_layers_fail_after_the_options` |
+| LibreSprite's pointer events for each method; the active tool for `stroke`; truncated numbers; the current layer and frame | `tools::gestures_send_libresprites_pointer_events` |
+| Options reach the host; values of the wrong type are ignored; an image brush takes a cel image | `tools::gesture_options_reach_the_host` |
+| `text` resolves its font against the script's folder | `tools::text_resolves_its_font_against_the_script_folder` |
+| Each call is its own undo step named after the tool | `tools::each_call_is_an_undo_step_of_its_own`, `scripting::tools::tests::scripted_calls_draw_with_the_presets_and_undo_one_call_at_a_time` |
+| Calls join transactions and `app.beginStep` steps; a rolled-back transaction rolls the join back | `tools::calls_join_transactions_and_marked_steps` |
+| Unchanged and failed calls make no step; long loops keep the 64-step limit | `tools::unchanged_and_failed_calls_make_no_step`, `tools::many_calls_keep_the_history_limit` |
+| `tools` can be replaced, as LibreSprite assigns it | `tools::the_tools_object_can_be_replaced_as_in_libresprite` |
+| Events use the tool host of their activation, and throw without one | `tools::events_use_the_tool_host_of_their_activation` |
+| Line, filled rectangle, and outline and filled ellipses match the same manual gesture pixel for pixel | `scripting::tools::tests::shapes_match_the_same_manual_gesture` |
+| A curve matches a drag and two clicks | `scripting::tools::tests::a_curve_matches_a_drag_and_two_clicks` |
+| Strokes use the captured brush and the script's brush and color | `scripting::tools::tests::strokes_use_the_presets_and_the_script_options` |
+| Inks map to paint inks or must be the tool's own; `paint_copy` replaces opaque pixels | `scripting::tools::tests::inks_map_to_paint_inks_or_must_be_the_tools_own` |
+| Strokes draw without pixel-perfect; opacity and tolerance reach the tool | `scripting::tools::tests::strokes_draw_without_pixel_perfect_as_libresprites_script_loop`, `scripting::tools::tests::opacity_and_tolerance_reach_the_tool` |
+| `fill` tolerance and `contiguous`, matching a manual click | `scripting::tools::tests::fill_takes_its_tolerance_and_contiguous_options` |
+| Off-canvas points stop at the edge; view and pick tools change nothing | `scripting::tools::tests::points_off_the_canvas_stop_at_its_edge_and_view_tools_change_nothing` |
+| `text` copies the rendered pixels, clipped to the sprite and the selection; a missing font | `scripting::tools::tests::text_copies_into_the_cel_clipped_to_the_sprite_and_selection` |
+| Presets capture and apply each tool's settings by ID | `tools::presets::tests::captured_settings_apply_to_fresh_tools_by_id`, `tools::presets::tests::apply_copies_the_ink_and_its_opacity`, `tools::presets::tests::default_presets_start_with_the_pencil_and_libresprite_colors` |
+| Desktop runs get the user's tools and colors, and the studio passes them to runs, events and dialog input | `script_run::tests::runs_get_the_tools_and_colors_the_user_has_set`, `scripting::desktop::tests::runs_and_dialog_input_take_the_presets_they_are_given`, `thread::tests::events_and_dialog_input_draw_with_the_presets_of_their_target` |
+| Not covered: a check by eye in a running desktop build | — |

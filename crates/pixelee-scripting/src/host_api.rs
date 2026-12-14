@@ -130,7 +130,7 @@ fn base_dir(context: &Context) -> JsResult<PathBuf> {
         ))
 }
 
-fn resolve(context: &Context, raw: &str) -> JsResult<PathBuf> {
+pub(crate) fn resolve(context: &Context, raw: &str) -> JsResult<PathBuf> {
     let path = Path::new(raw);
     if path.is_absolute() {
         return Ok(path.to_path_buf());

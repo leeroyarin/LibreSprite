@@ -224,11 +224,13 @@ impl Editor {
         {
             let doc_id = self.views[self.active_view].doc_id;
             let name = self.script_dialogs.action_name(&queued);
+            let presets = self.tool_presets();
             let doc = self.doc();
             let task = (runner.dialog_input)(
                 &queued.script,
                 queued.input,
                 Some((&doc.editor, doc.path.as_deref())),
+                &presets,
             );
             self.script_dialogs.pending = Some(Pending {
                 doc_id,

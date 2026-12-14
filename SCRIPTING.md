@@ -1501,6 +1501,23 @@ The `brush` field is an object:
    - `image`: An `Image` object (a cel image or a loaded file); required when
      `type` is "image". The image is stamped along the stroke.
 
+In Pixelee:
+   - Calls draw with the tools, brush, ink and colors set in the editor when
+     the script run or dialog event began. Batch runs (`--script`) use the
+     default tools with LibreSprite's default colors, a white foreground on
+     black.
+   - Outside `app.transaction`, each call is its own undo step inside the
+     script's action, named after the tool ("Paste Text" for `text`). After
+     `app.beginStep`, calls join the current step instead.
+   - Points left of or above the canvas stop at its edge, as a pointer does.
+   - `pressure` is checked but not used.
+   - The inks "paint", "paint_copy", "paint_lock_alpha" and "shading" set a
+     painting tool's ink. Another ink works only as the tool's own, such as
+     "eraser" with the eraser tool; otherwise the call fails.
+   - The "zoom", "hand" and "slice" tools change nothing.
+   - A group layer cannot be drawn on.
+   - `antialias` defaults to off.
+
 
 # Script Events
 
