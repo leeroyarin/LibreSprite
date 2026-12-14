@@ -45,7 +45,9 @@ fn send(scripts: &ScriptThread, script: &str, name: &str, target: Target) -> Out
 }
 
 fn layer_name(outcome: Outcome) -> String {
-    outcome.unwrap().unwrap().layers()[0].name().to_owned()
+    outcome.unwrap().unwrap().sprite.layers()[0]
+        .name()
+        .to_owned()
 }
 
 /// Counts events in a global and names the layer after the count.
@@ -422,5 +424,50 @@ fn only_loaded_scripts_with_a_window_show_dialogs() {
     batch.headless = true;
     wait(scripts.run(batch)).unwrap();
     assert!(scripts.take_presented().is_empty());
+    assert!(scripts.stop(WAIT));
+}
+
+#[test]
+fn runs_events_and_dialog_input_hand_back_the_steps_they_marked() {
+    use pixelee_scripting::{DialogAction, DialogInput};
+    let scripts = ScriptThread::start().unwrap();
+    let source = r#"
+        const name = (text) => { app.activeSprite.layer(0).name = text; };
+        app.beginStep("Run One");
+        name("one");
+        app.beginStep("Run Two");
+        name("two");
+        const dialog = app.createDialog("steps");
+        dialog.addButton("Go", "b");
+        setEventHandler((event) => {
+            if (event === "go") { name("went"); app.beginStep("After"); name("after"); }
+            if (event === "b_click") { app.beginStep("Clicked"); name("clicked"); }
+        });
+    "#;
+    let ran = run(&scripts, "steps.js", source, target(4))
+        .unwrap()
+        .unwrap();
+    assert_eq!(ran.sprite.layers()[0].name(), "two");
+    let labels: Vec<_> = ran.earlier.iter().map(|(label, _)| label.clone()).collect();
+    assert_eq!(labels, [None, Some("Run One".to_owned())]);
+    assert_eq!(ran.label.as_deref(), Some("Run Two"));
+
+    let went = send(&scripts, "steps.js", "go", target(4))
+        .unwrap()
+        .unwrap();
+    assert_eq!(went.earlier.len(), 1);
+    assert_eq!(went.earlier[0].1.layers()[0].name(), "went");
+    assert_eq!(went.label.as_deref(), Some("After"));
+
+    let (script, view) = opened(&scripts);
+    let input = DialogInput {
+        dialog: view.id,
+        action: DialogAction::Click(0),
+    };
+    let clicked = wait(scripts.input(&script, input, target(4), Arc::default()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(clicked.sprite.layers()[0].name(), "clicked");
+    assert_eq!(clicked.label.as_deref(), Some("Clicked"));
     assert!(scripts.stop(WAIT));
 }

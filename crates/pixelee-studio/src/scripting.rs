@@ -174,6 +174,7 @@ impl Job {
         self.send()
             .recv()
             .unwrap_or_else(|_| Err(format!("{name}: the script stopped unexpectedly")))
+            .map(|edit| edit.map(|edit| edit.sprite))
     }
 
     /// Runs the script to its end and puts its sprite in `document`.

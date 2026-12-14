@@ -7,6 +7,7 @@ use pixelee_core::{
 };
 use std::io::{Seek, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 /// The part of the document that an edit changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +50,52 @@ impl Region {
     }
 }
 
+/// A script result split into the undo steps the script marked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptEdit {
+    /// The document at the end of each step before the last, with that
+    /// step's label.
+    pub earlier: Vec<(Option<String>, Sprite)>,
+    /// The last step's label.
+    pub label: Option<String>,
+    /// The document the script left.
+    pub sprite: Sprite,
+}
+
+impl From<Sprite> for ScriptEdit {
+    /// One step without a label.
+    fn from(sprite: Sprite) -> Self {
+        Self {
+            earlier: Vec::new(),
+            label: None,
+            sprite,
+        }
+    }
+}
+
+/// Where a scripted action stands in the undo history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionStatus {
+    /// The action's ID, unique within its session.
+    pub id: u64,
+    /// The action's name, such as the clicked button's text.
+    pub name: String,
+    /// Steps of the action that are applied.
+    pub applied: usize,
+    /// Steps of the action that are undone and can be redone.
+    pub undone: usize,
+    /// The step Undo would take back, when it belongs to this action.
+    pub undo_step: Option<String>,
+    /// The step Redo would put back, when it belongs to this action.
+    pub redo_step: Option<String>,
+    /// Newer changes sit above the action's applied steps, so they must be
+    /// undone first.
+    pub undo_blocked: bool,
+    /// Other undone changes sit above the action's undone steps, so they
+    /// must be redone first.
+    pub redo_blocked: bool,
+}
+
 /// A successful change: the new document revision and what it touched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edit {
@@ -68,19 +115,38 @@ pub struct Session {
     state_revision: u64,
     saved_revision: u64,
     gesture: Option<Gesture>,
+    next_action: u64,
+    /// The scripted action the next recorded step belongs to.
+    tag: Option<Tag>,
 }
 
 struct Gesture {
     before: Sprite,
     state_revision: u64,
     region: Option<Region>,
+    tag: Option<Tag>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct HistoryStep {
     region: Region,
     before: u64,
     after: u64,
+    tag: Option<Tag>,
+}
+
+/// Marks an undo step as one step of a scripted action.
+#[derive(Clone, Debug)]
+struct Tag {
+    action: u64,
+    name: Arc<str>,
+    label: Arc<str>,
+}
+
+impl HistoryStep {
+    fn action(&self) -> Option<u64> {
+        self.tag.as_ref().map(|tag| tag.action)
+    }
 }
 
 impl Session {
@@ -93,6 +159,8 @@ impl Session {
             state_revision: 0,
             saved_revision: 0,
             gesture: None,
+            next_action: 1,
+            tag: None,
         }
     }
 
@@ -160,6 +228,7 @@ impl Session {
                 before: self.history.sprite.clone(),
                 state_revision: self.state_revision,
                 region: None,
+                tag: None,
             });
         }
     }
@@ -176,7 +245,7 @@ impl Session {
         if let Some(gesture) = self.gesture.take()
             && let Some(region) = gesture.region
         {
-            self.record(gesture.before, gesture.state_revision, region);
+            self.record(gesture.before, gesture.state_revision, region, gesture.tag);
         }
     }
 
@@ -192,16 +261,151 @@ impl Session {
 
     pub fn undo(&mut self) -> Option<Edit> {
         self.end_gesture();
-        let step = *self.history.undo()?;
+        let step = self.history.undo()?.clone();
         self.state_revision = step.before;
         Some(self.advance(step.region))
     }
 
     pub fn redo(&mut self) -> Option<Edit> {
         self.end_gesture();
-        let step = *self.history.redo()?;
+        let step = self.history.redo()?.clone();
         self.state_revision = step.after;
         Some(self.advance(step.region))
+    }
+
+    /// Records a script result as one scripted action named `name`, with
+    /// one undo step per step the script marked; steps that change nothing
+    /// are left out. Inside an open gesture, such as a dialog slider drag,
+    /// the result joins the gesture's single step, and the gesture becomes
+    /// that action. Returns the action's ID and the change.
+    pub fn record_script_action(
+        &mut self,
+        name: &str,
+        edit: ScriptEdit,
+    ) -> Result<(u64, Option<Edit>)> {
+        let name: Arc<str> = name.into();
+        if let Some(gesture) = &mut self.gesture {
+            let action = match &gesture.tag {
+                Some(tag) => tag.action,
+                None => {
+                    let action = self.next_action;
+                    self.next_action += 1;
+                    gesture.tag = Some(Tag {
+                        action,
+                        name: name.clone(),
+                        label: name,
+                    });
+                    action
+                }
+            };
+            return Ok((action, self.replace_sprite(edit.sprite)?));
+        }
+        let action = self.next_action;
+        self.next_action += 1;
+        let mut change: Option<Edit> = None;
+        let steps = edit.earlier.into_iter().chain([(edit.label, edit.sprite)]);
+        for (label, sprite) in steps {
+            self.tag = Some(Tag {
+                action,
+                name: name.clone(),
+                label: label.map_or_else(|| name.clone(), Arc::from),
+            });
+            let result = self.replace_sprite(sprite);
+            self.tag = None;
+            if let Some(edit) = result? {
+                change = Some(merge_edits(change, edit));
+            }
+        }
+        Ok((action, change))
+    }
+
+    /// Undoes every applied step of the scripted action on top of the undo
+    /// history. Does nothing when the latest change is not a scripted action.
+    pub fn undo_action(&mut self) -> Option<Edit> {
+        self.end_gesture();
+        let action = self.history.undo_steps().next()?.action()?;
+        let mut change = None;
+        while self
+            .history
+            .undo_steps()
+            .next()
+            .and_then(HistoryStep::action)
+            == Some(action)
+        {
+            let Some(edit) = self.undo() else { break };
+            change = Some(merge_edits(change, edit));
+        }
+        change
+    }
+
+    /// Redoes every undone step of the scripted action next in the redo
+    /// history. Does nothing when the next change is not a scripted action.
+    pub fn redo_action(&mut self) -> Option<Edit> {
+        self.end_gesture();
+        let action = self.history.redo_steps().next()?.action()?;
+        let mut change = None;
+        while self
+            .history
+            .redo_steps()
+            .next()
+            .and_then(HistoryStep::action)
+            == Some(action)
+        {
+            let Some(edit) = self.redo() else { break };
+            change = Some(merge_edits(change, edit));
+        }
+        change
+    }
+
+    /// The scripted action that Undo would reach next, if the latest change
+    /// is one.
+    pub fn latest_action(&self) -> Option<ActionStatus> {
+        let action = self.history.undo_steps().next()?.action()?;
+        self.action_status(action)
+    }
+
+    /// The scripted action that Redo would reach next, if the next change
+    /// is one.
+    pub fn next_redo_action(&self) -> Option<ActionStatus> {
+        let action = self.history.redo_steps().next()?.action()?;
+        self.action_status(action)
+    }
+
+    /// Where the scripted action `id` stands, or `None` once none of its
+    /// steps are left in the history.
+    pub fn action_status(&self, id: u64) -> Option<ActionStatus> {
+        let mut name = None;
+        let mut count = |steps: &mut dyn Iterator<Item = &HistoryStep>| {
+            let mut ahead = 0;
+            let mut own = 0;
+            let mut top = None;
+            for step in steps {
+                match &step.tag {
+                    Some(tag) if tag.action == id => {
+                        if own == 0 && ahead == 0 {
+                            top = Some(tag.label.to_string());
+                        }
+                        name.get_or_insert_with(|| tag.name.to_string());
+                        own += 1;
+                    }
+                    _ if own > 0 => break,
+                    _ => ahead += 1,
+                }
+            }
+            (own, top, own > 0 && ahead > 0)
+        };
+        let (applied, undo_step, undo_blocked) = count(&mut self.history.undo_steps());
+        let (undone, redo_step, redo_blocked) = count(&mut self.history.redo_steps());
+        Some(ActionStatus {
+            id,
+            name: name?,
+            applied,
+            undone,
+            undo_step,
+            redo_step,
+            undo_blocked,
+            redo_blocked,
+        })
     }
 
     pub fn paint(
@@ -783,7 +987,7 @@ impl Session {
             self.state_revision = change.revision;
         }
         match (before, &mut self.gesture) {
-            (Some(before), _) => self.record(before, prior_state, region),
+            (Some(before), _) => self.record(before, prior_state, region, self.tag.clone()),
             (None, Some(gesture)) => {
                 gesture.region = Some(
                     gesture
@@ -796,11 +1000,12 @@ impl Session {
         Ok(Some(change))
     }
 
-    fn record(&mut self, before: Sprite, previous_revision: u64, region: Region) {
+    fn record(&mut self, before: Sprite, previous_revision: u64, region: Region, tag: Option<Tag>) {
         let step = HistoryStep {
             region,
             before: previous_revision,
             after: self.state_revision,
+            tag,
         };
         if !self.history.record(before, step) {
             self.state_revision = previous_revision;
@@ -813,6 +1018,17 @@ impl Session {
             revision: self.revision,
             region,
         }
+    }
+}
+
+/// Joins two changes into one that reports the later revision.
+fn merge_edits(earlier: Option<Edit>, later: Edit) -> Edit {
+    match earlier {
+        Some(earlier) => Edit {
+            revision: later.revision,
+            region: earlier.region.merge(later.region),
+        },
+        None => later,
     }
 }
 

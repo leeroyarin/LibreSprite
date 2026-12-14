@@ -20,6 +20,10 @@ pub enum Command {
     CloseAll,
     Redo,
     Undo,
+    /// Redoes the undone steps of the next scripted action.
+    RedoAction,
+    /// Undoes the whole latest scripted action, or what is left of it.
+    UndoAction,
     Copy,
     Cut,
     Paste,
@@ -111,6 +115,8 @@ pub enum Modifiers {
     PrimaryShift,
     Shift,
     AltShift,
+    PrimaryAlt,
+    PrimaryAltShift,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -311,6 +317,28 @@ pub const COMMANDS: &[CommandSpec] = &[
         group: Group::File,
         toolbar: false,
         shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::RedoAction,
+        legacy_id: "RedoScriptAction",
+        label: "Redo Whole Script Action",
+        group: Group::Edit,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::PrimaryAltShift,
+            key: "Z",
+        }],
+    },
+    CommandSpec {
+        command: Command::UndoAction,
+        legacy_id: "UndoScriptAction",
+        label: "Undo Whole Script Action",
+        group: Group::Edit,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::PrimaryAlt,
+            key: "Z",
+        }],
     },
     CommandSpec {
         command: Command::Redo,

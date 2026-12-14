@@ -10,6 +10,7 @@ mod platform;
 mod range;
 mod runtime;
 mod sprite;
+mod steps;
 mod storage;
 
 use boa_engine::builtins::promise::PromiseState;
@@ -41,6 +42,7 @@ pub use platform::{
     ProcessRequest, Reply, Respond, ServeOptions, Server, ServerRequest, ServerResponse,
 };
 pub use range::{EditHost, RangeEdit, RangeRequest, SmartFields};
+pub use steps::Steps;
 
 /// Receives a script's console lines.
 pub type Console = Box<dyn FnMut(&str)>;
@@ -91,10 +93,12 @@ pub(crate) struct Host {
     /// Snapshots of asynchronous transactions still open, by id.
     pub(crate) open_transactions: BTreeMap<u64, Snapshot>,
     pub(crate) dialogs: dialog::Dialogs,
+    /// The undo steps the current activation marked.
+    pub(crate) steps: Steps,
 }
 
 /// What a transaction restores when it fails.
-pub(crate) type Snapshot = (Option<Sprite>, Option<LayerId>, u16, String);
+pub(crate) type Snapshot = (Option<Sprite>, Option<LayerId>, u16, String, steps::Mark);
 
 pub struct Input<'a> {
     pub source: &'a [u8],
@@ -185,6 +189,8 @@ pub struct Env {
     context: Context,
     event_handler_sym: JsSymbol,
     tasks: std::sync::mpsc::Receiver<runtime::Task>,
+    /// The steps the last activation marked.
+    steps: Steps,
 }
 
 impl Env {
@@ -239,6 +245,7 @@ impl Env {
             runtime: runtime::Runtime::new(sender, cancel),
             open_transactions: BTreeMap::new(),
             dialogs: dialog::Dialogs::new(dialogs),
+            steps: Steps::default(),
         };
         context.insert_data(RefCell::new(host_state));
         install_api(&mut context).map_err(js_error)?;
@@ -249,6 +256,7 @@ impl Env {
             context,
             event_handler_sym,
             tasks,
+            steps: Steps::default(),
         })
     }
 
@@ -382,8 +390,21 @@ impl Env {
         state.dialogs.flush();
         // The edit host belongs to this activation only.
         state.edits = None;
+        let steps = std::mem::take(&mut state.steps);
+        // A failed activation hands back no edits, so no steps either.
+        self.steps = if outcome.is_ok() {
+            steps
+        } else {
+            Steps::default()
+        };
         outcome?;
         Ok(state.sprite.take())
+    }
+
+    /// The undo steps the last activation marked with `app.beginStep`,
+    /// leading up to the sprite it returned. Empty when it marked none.
+    pub fn take_steps(&mut self) -> Steps {
+        std::mem::take(&mut self.steps)
     }
 }
 
@@ -575,6 +596,7 @@ pub(crate) fn transaction(
             state.layer,
             state.frame,
             state.filename.clone(),
+            state.steps.mark(),
         )
     };
     let result = callback.call(&JsValue::undefined(), &[], context);
@@ -603,7 +625,9 @@ pub(crate) fn transaction(
     let mut state = host(context)?.borrow_mut();
     state.transaction_depth = state.transaction_depth.saturating_sub(1);
     if result.is_err() {
-        (state.sprite, state.layer, state.frame, state.filename) = before;
+        let mark;
+        (state.sprite, state.layer, state.frame, state.filename, mark) = before;
+        state.steps.reset(mark);
     }
     result
 }
@@ -619,7 +643,9 @@ fn transaction_end(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     };
     state.transaction_depth = state.transaction_depth.saturating_sub(1);
     if !ok {
-        (state.sprite, state.layer, state.frame, state.filename) = before;
+        let mark;
+        (state.sprite, state.layer, state.frame, state.filename, mark) = before;
+        state.steps.reset(mark);
     }
     Ok(JsValue::undefined())
 }

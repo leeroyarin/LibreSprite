@@ -15,7 +15,8 @@ Current violations and the agreed order for removing them are tracked in the [ar
 ## 2. One edit path
 
 - Every document change goes through one session edit API that records undo, advances the document revision, and reports the changed region. Frontends do not mutate `history.sprite` directly or call `History::record` themselves.
-- One user gesture is one undo step: a stroke, a drag, a confirmed dialog, or a script run. Continuous controls such as sliders and drag values commit on release.
+- One user gesture is one undo step: a stroke, a drag, or a confirmed dialog. Continuous controls such as sliders and drag values commit on release.
+- A scripted action (one script run or one script dialog handler call) is one undo entry made of the steps the script marks with `app.beginStep`, or of one step if it marks none. Undo and Redo move one step; Undo Whole Script Action and Redo Whole Script Action move what is left of the action. A slider drag in a script dialog is one action of one step. An action never includes manual edits or another action's edits.
 - Desktop, CLI batch, scripting, browser, and Android use the same edit API. Add an operation there once, not in each frontend.
 - Tools implement a shared tool interface (press, drag, release → commands). Adding a tool must not require editing a central match over every tool.
 

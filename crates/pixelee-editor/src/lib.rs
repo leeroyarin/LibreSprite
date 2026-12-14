@@ -18,7 +18,7 @@ pub mod tools;
 
 pub use document::{Document, Feedback};
 pub use geometry::{Point, Position, line, rect_between};
-pub use session::{Edit, Region, Session};
+pub use session::{ActionStatus, Edit, Region, ScriptEdit, Session};
 pub use tool::{
     Button, Command, InkSource, Modifiers, TilePixelMode, TilemapMode, Tool, ToolContext,
     ToolGroup, ToolInk, ToolSettings,

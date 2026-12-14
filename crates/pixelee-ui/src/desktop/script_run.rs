@@ -10,7 +10,7 @@ mod dialog;
 pub(super) use dialog::ScriptDialogs;
 
 use super::Editor;
-use pixelee_core::Sprite;
+use pixelee_editor::ScriptEdit;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -49,9 +49,9 @@ pub type DialogInputFn = fn(
 
 /// A script running away from the UI thread.
 pub trait ScriptTask {
-    /// The result once the run has ended: the sprite the script left when it
-    /// changed it, or the error.
-    fn poll(&mut self) -> Option<Result<Option<Sprite>, String>>;
+    /// The result once the run has ended: the sprite the script left, with
+    /// the undo steps it marked, when it changed it; or the error.
+    fn poll(&mut self) -> Option<Result<Option<ScriptEdit>, String>>;
     /// Asks the run to stop.
     fn cancel(&mut self);
 }
@@ -234,22 +234,33 @@ impl Editor {
         &mut self,
         path: &Path,
         doc_id: usize,
-        result: Result<Option<Sprite>, String>,
+        result: Result<Option<ScriptEdit>, String>,
     ) {
-        let sprite = match result {
-            Ok(sprite) => sprite,
+        let edit = match result {
+            Ok(edit) => edit,
             Err(error) => {
                 self.status = error;
                 return;
             }
         };
         // The document may have closed while the script ran.
-        if let Some(sprite) = sprite
+        if let Some(edit) = edit
             && let Some(index) = self.documents.iter().position(|entry| entry.id == doc_id)
         {
-            match self.documents[index].doc.editor.replace_sprite(sprite) {
-                Ok(Some(edit)) => self.record_doc_edit(doc_id, edit),
-                Ok(None) => {}
+            let name = file_name(path);
+            match self.documents[index]
+                .doc
+                .editor
+                .record_script_action(&name, edit)
+            {
+                Ok((action, Some(edit))) => {
+                    self.record_doc_edit(doc_id, edit);
+                    #[cfg(feature = "scripting")]
+                    self.script_dialogs.recorded(path, doc_id, action);
+                    #[cfg(not(feature = "scripting"))]
+                    let _ = action;
+                }
+                Ok((_, None)) => {}
                 Err(error) => {
                     self.status = error.to_string();
                     return;
@@ -263,6 +274,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pixelee_core::Sprite;
     use std::cell::RefCell;
 
     thread_local! {
@@ -296,7 +308,7 @@ mod tests {
     }
 
     impl ScriptTask for Fake {
-        fn poll(&mut self) -> Option<Result<Option<Sprite>, String>> {
+        fn poll(&mut self) -> Option<Result<Option<ScriptEdit>, String>> {
             self.polls += 1;
             match self.script.as_str() {
                 "slow.js" if self.cancelled => Some(Err("slow.js: script cancelled".into())),
@@ -306,7 +318,7 @@ mod tests {
                 _ => {
                     let mut sprite = self.sprite.clone();
                     sprite.append_frame(100).unwrap();
-                    Some(Ok(Some(sprite)))
+                    Some(Ok(Some(sprite.into())))
                 }
             }
         }

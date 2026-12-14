@@ -98,3 +98,26 @@
 | A slider drag is one undo step | `pixelee_ui::desktop::script_run::dialog::tests::a_slider_drag_is_one_undo_step`, `script_control::results_during_a_control_gesture_are_one_undo_step`, `script_control::results_outside_a_control_gesture_are_steps_of_their_own` |
 | Errors reach the status bar and results for a closed document are dropped | `pixelee_ui::desktop::script_run::dialog::tests::errors_reach_the_status_and_results_for_closed_documents_are_dropped` |
 | Dialog input waits for a script run, and a run waits for dialog input | `pixelee_ui::desktop::script_run::dialog::tests::input_waits_for_a_script_run_and_a_run_waits_for_input` |
+
+## A12 grouped script undo coverage
+
+| Behaviour | Tests |
+| --- | --- |
+| Undo moves one step, whole-action undo the remaining applied steps, matching redo at both levels | `script_undo::undo_moves_one_step_and_undo_action_the_rest`, `dialog::tests::a_handler_result_is_one_action_of_the_steps_the_script_marked` |
+| Whole-action undo and redo stop at manual changes and at the next action; actions get distinct IDs | `script_undo::whole_action_undo_and_redo_stop_at_other_changes` |
+| Newer changes block whole-action undo; a new change drops undone steps (branching) | `script_undo::newer_changes_block_whole_action_undo`, `dialog::tests::newer_changes_disable_whole_action_undo_with_an_explanation` |
+| Other undone changes block whole-action redo | `script_undo::redo_waits_for_other_undone_changes_first` |
+| Unlabeled steps take the action name; empty steps and unchanged results record nothing | `script_undo::unlabeled_steps_take_the_action_name_and_empty_steps_are_left_out` |
+| A slider drag is one step of one action; an open gesture is recorded before an action | `script_undo::a_control_drag_is_one_step_of_one_action`, `script_undo::a_gesture_open_when_an_action_arrives_is_recorded_first`, `dialog::tests::a_slider_drag_is_one_undo_step` |
+| `app.beginStep` ends the step before it; text, missing, `undefined` and `null` labels; no document | `steps::begin_step_ends_the_step_before_it`, `steps::a_step_label_is_text_and_a_missing_one_is_none`, `steps::without_a_document_begin_step_does_nothing` |
+| Each activation starts with no steps; events hand back their own steps | `steps::a_run_without_steps_marks_none_and_each_activation_starts_afresh` |
+| Transactions: a throwing one drops its steps, a successful one keeps them | `steps::a_failed_transaction_drops_the_steps_begun_inside_it`, `steps::steps_inside_a_successful_transaction_stay` |
+| Errors: a failed activation hands back no steps | `steps::a_failed_activation_hands_back_no_steps` |
+| Runs, events and dialog input carry steps through the scripting thread | `thread::tests::runs_events_and_dialog_input_hand_back_the_steps_they_marked` |
+| Dialog controls: order, enabled and disabled states, the dialog stays open | `dialog::tests::the_dialog_undo_controls_undo_by_step_and_whole_and_skip_disabled_ones` |
+| Dialog controls follow the edited document; a closed document is reported | `dialog::tests::undo_controls_follow_the_document_the_action_changed` |
+| Tooltips name the step and the reason a control is disabled | `dialog::tests::undo_tips_name_the_step_and_why_a_control_is_disabled` |
+| Controls wait while the script works | `dialog::tests::undo_controls_wait_while_the_script_works` |
+| Ctrl+Alt+Z and Ctrl+Alt+Shift+Z as key events | `dialog::tests::ctrl_alt_z_and_ctrl_alt_shift_z_undo_and_redo_the_whole_action` |
+| Script runs are recorded as actions named after the file and become their dialogs' latest action | `script_run::tests::runs_ask_for_missing_permissions_then_apply_as_one_undo_step`, `dialog::tests::a_script_run_becomes_the_latest_action_of_its_dialogs` |
+| Not covered: a check by eye in a running desktop build | — |

@@ -1071,6 +1071,16 @@ impl<R> History<R> {
             .push((std::mem::replace(&mut self.sprite, after), region));
         self.undo.last().map(|(_, region)| region)
     }
+
+    /// The undo steps, newest first.
+    pub fn undo_steps(&self) -> impl Iterator<Item = &R> {
+        self.undo.iter().rev().map(|(_, region)| region)
+    }
+
+    /// The redo steps, next first.
+    pub fn redo_steps(&self) -> impl Iterator<Item = &R> {
+        self.redo.iter().rev().map(|(_, region)| region)
+    }
 }
 
 impl Sprite {

@@ -11,8 +11,8 @@
 use super::{SCRIPT_STACK, StudioEdits};
 use crate::VERSION;
 use pixelee_core::{CelRange, LayerId, Sprite};
-use pixelee_editor::Document;
 use pixelee_editor::smart_object::SourceCache;
+use pixelee_editor::{Document, ScriptEdit};
 use pixelee_scripting::{
     Access, Activation, DialogChange, DialogHost, DialogInput, Env, EventArg, Hooks, Input,
 };
@@ -23,8 +23,19 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-/// What an activation hands back: the sprite it left, or an error.
-pub(crate) type Outcome = Result<Option<Sprite>, String>;
+/// What an activation hands back: the sprite it left with the undo steps
+/// it marked, or an error.
+pub(crate) type Outcome = Result<Option<ScriptEdit>, String>;
+
+/// The sprite an activation left, with the undo steps it marked.
+fn with_steps(env: &mut Env, sprite: Option<Sprite>) -> Option<ScriptEdit> {
+    let steps = env.take_steps();
+    sprite.map(|sprite| ScriptEdit {
+        earlier: steps.earlier,
+        label: steps.label,
+        sprite,
+    })
+}
 
 /// The document an activation starts from, resolved by the caller when it
 /// sends the request.
@@ -379,6 +390,7 @@ fn serve(
                 let outcome = match envs.get_mut(&script) {
                     Some(env) => env
                         .deliver(&input, target.activation(&target.filename(), cancel))
+                        .map(|sprite| with_steps(env, sprite))
                         .map_err(|error| format!("{}: {error}", script.display())),
                     // LibreSprite drops events for a script whose environment ended.
                     None => Ok(None),
@@ -493,6 +505,7 @@ fn start(envs: &mut HashMap<PathBuf, Env>, run: Run, presenter: &Sender<Presente
     let mut env = Env::new(&input, hooks).map_err(|error| format!("{name}: {error}"))?;
     let outcome = env
         .run(&source, &[])
+        .map(|sprite| with_steps(&mut env, sprite))
         .map_err(|error| format!("{name}: {error}"));
     // As in LibreSprite, a failed run keeps its environment: what it set up
     // before the error still answers events.
@@ -510,7 +523,7 @@ fn deliver(
     event: &[Event],
     target: &Target,
     cancel: Arc<AtomicBool>,
-) -> Result<Option<Sprite>, pixelee_scripting::Error> {
+) -> Result<Option<ScriptEdit>, pixelee_scripting::Error> {
     let arguments: Vec<EventArg<'_>> = event
         .iter()
         .map(|argument| match argument {
@@ -521,6 +534,7 @@ fn deliver(
         .collect();
     let filename = target.filename();
     env.dispatch(&arguments, target.activation(&filename, cancel))
+        .map(|sprite| with_steps(env, sprite))
 }
 
 /// The app's scripting thread, started on first use.

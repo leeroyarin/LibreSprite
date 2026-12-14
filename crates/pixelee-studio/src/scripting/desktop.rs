@@ -6,8 +6,7 @@
 use super::grants::{self, Grants};
 use super::thread::{self, Target};
 use super::{Job, read_script};
-use pixelee_core::Sprite;
-use pixelee_editor::Document;
+use pixelee_editor::{Document, ScriptEdit};
 use pixelee_scripting::{Access, DialogChange, DialogInput, Permission};
 use pixelee_ui::{ScriptRunner, ScriptTask};
 use std::path::{Path, PathBuf};
@@ -96,7 +95,7 @@ fn start(
 
 /// A job on the scripting thread.
 pub(crate) struct Running {
-    result: mpsc::Receiver<Result<Option<Sprite>, String>>,
+    result: mpsc::Receiver<Result<Option<ScriptEdit>, String>>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -112,7 +111,7 @@ impl Running {
 }
 
 impl ScriptTask for Running {
-    fn poll(&mut self) -> Option<Result<Option<Sprite>, String>> {
+    fn poll(&mut self) -> Option<Result<Option<ScriptEdit>, String>> {
         match self.result.try_recv() {
             Ok(result) => Some(result),
             Err(mpsc::TryRecvError::Empty) => None,
@@ -131,7 +130,7 @@ impl ScriptTask for Running {
 mod tests {
     use super::*;
     use pixelee_codecs::Project;
-    use pixelee_core::{Depth, Image};
+    use pixelee_core::{Depth, Image, Sprite};
     use std::time::{Duration, Instant};
 
     fn document() -> Document {
@@ -139,7 +138,7 @@ mod tests {
         Document::new(Project::new(Sprite::from_image(image).unwrap()))
     }
 
-    fn finish(task: &mut Running) -> Result<Option<Sprite>, String> {
+    fn finish(task: &mut Running) -> Result<Option<ScriptEdit>, String> {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(result) = task.poll() {
@@ -186,7 +185,7 @@ mod tests {
         "#;
         let access = Access::Granted([Permission::NetServe, Permission::NetFetch].into());
         let mut task = Running::new(job(source, access));
-        let sprite = finish(&mut task).unwrap().unwrap();
+        let sprite = finish(&mut task).unwrap().unwrap().sprite;
         assert_eq!(sprite.layers()[0].name(), "hi pixelee");
 
         // Without the permissions the same calls are refused.
@@ -194,7 +193,7 @@ mod tests {
             "const s = new HTTPServer({}); s.start(); sprite.layer(0).name = s.error;",
             Access::default(),
         ));
-        let sprite = finish(&mut task).unwrap().unwrap();
+        let sprite = finish(&mut task).unwrap().unwrap().sprite;
         assert_eq!(
             sprite.layers()[0].name(),
             Permission::NetServe.deny_message()

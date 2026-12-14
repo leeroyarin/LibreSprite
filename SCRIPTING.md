@@ -1272,6 +1272,26 @@ The value is persisted to storage (keyed by the widget id) and raises the
            });
            // One command.Undo() reverts both strokes.
 
+   - `beginStep(label)`:
+      - label: The step's name, shown in the undo controls.
+      returns: Nothing
+      Pixelee Studio only. Everything one script run or one dialog event
+      handler changes is one scripted action. `beginStep` ends the
+      action's current step and starts a new one named `label`, so Undo
+      (Ctrl+Z) takes the action back one step at a time and Undo Whole
+      Script Action (Ctrl+Alt+Z) takes back what is left of it. Without
+      `beginStep` the action is one step named after the script or the
+      dialog control. A step that changes nothing is left out, steps begun
+      inside an `app.transaction(fn)` that throws are dropped with its
+      changes, and a run or handler that throws changes nothing. Without an
+      active sprite it does nothing.
+
+           app.beginStep("Create Layer");
+           // ...
+           app.beginStep("Draw Outline");
+           // ...
+           // Ctrl+Z undoes the outline; Ctrl+Alt+Z undoes both.
+
    - `documentation()`:
       returns: Nothing
       Prints this text.

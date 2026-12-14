@@ -2084,6 +2084,11 @@ impl Editor {
     }
 
     fn undo(&mut self, redo: bool) {
+        self.undo_by(redo, false);
+    }
+
+    /// Undo or Redo one step, or with `whole` the whole scripted action.
+    fn undo_by(&mut self, redo: bool, whole: bool) {
         if self.cancel_handle_drag() {
             return;
         }
@@ -2091,16 +2096,40 @@ impl Editor {
         if !self.doc().editor.moving_cels() {
             self.finish_gesture();
         }
+        let session = self.doc().editor.session();
+        let action = if redo {
+            session.next_redo_action()
+        } else {
+            session.latest_action()
+        };
         let edit = {
-            let doc = self.doc_mut();
-            if redo {
-                doc.editor.redo()
-            } else {
-                doc.editor.undo()
+            let editor = &mut self.doc_mut().editor;
+            match (redo, whole) {
+                (false, false) => editor.undo(),
+                (true, false) => editor.redo(),
+                (false, true) => editor.undo_action(),
+                (true, true) => editor.redo_action(),
             }
         };
         if let Some(edit) = edit {
             self.record_active_doc_edit(edit);
+        }
+        if whole {
+            self.status = match (action, redo) {
+                (Some(action), false) => {
+                    format!("Undid the script action \u{201c}{}\u{201d}", action.name)
+                }
+                (Some(action), true) => {
+                    format!("Redid the script action \u{201c}{}\u{201d}", action.name)
+                }
+                (None, false) => {
+                    "The latest change is not a script action. Use Undo to take it back.".into()
+                }
+                (None, true) => {
+                    "The next change to redo is not a script action. Use Redo to put it back."
+                        .into()
+                }
+            };
         }
     }
 
@@ -2231,6 +2260,8 @@ impl Editor {
             command,
             Command::Undo
                 | Command::Redo
+                | Command::UndoAction
+                | Command::RedoAction
                 | Command::Deselect
                 | Command::ZoomIn
                 | Command::ZoomOut
@@ -2386,6 +2417,8 @@ impl Editor {
             Command::CloseAll => self.request_close_documents(false),
             Command::Undo => self.undo(false),
             Command::Redo => self.undo(true),
+            Command::UndoAction => self.undo_by(false, true),
+            Command::RedoAction => self.undo_by(true, true),
             Command::Copy => self.copy_selection(),
             Command::Cut => self.cut(),
             Command::Paste => self.paste(),
@@ -2680,6 +2713,10 @@ impl Editor {
                     ShortcutModifiers::PrimaryShift => Modifiers::COMMAND.plus(Modifiers::SHIFT),
                     ShortcutModifiers::Shift => Modifiers::SHIFT,
                     ShortcutModifiers::AltShift => Modifiers::ALT.plus(Modifiers::SHIFT),
+                    ShortcutModifiers::PrimaryAlt => Modifiers::COMMAND.plus(Modifiers::ALT),
+                    ShortcutModifiers::PrimaryAltShift => Modifiers::COMMAND
+                        .plus(Modifiers::ALT)
+                        .plus(Modifiers::SHIFT),
                 };
                 Key::from_name(shortcut.key).map(|key| (modifiers, key))
             });

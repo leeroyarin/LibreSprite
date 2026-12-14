@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use super::*;
+use crate::command::Command;
 use crate::desktop::script_run::{ScriptRun, ScriptRunner};
+use pixelee_core::Sprite;
 use std::cell::RefCell;
 use std::path::Path;
 
@@ -22,8 +24,9 @@ fn inputs() -> Vec<(PathBuf, DialogInput)> {
     INPUTS.with(|inputs| inputs.borrow().clone())
 }
 
-/// Finishes on its second poll: a click or change adds a frame, `fail.js`
-/// fails, and anything else changes nothing.
+/// Finishes on its second poll: a click or change adds a frame (two for
+/// `steps.js`, one step each), `fail.js` fails, and anything else changes
+/// nothing.
 struct Fake {
     script: PathBuf,
     action: DialogAction,
@@ -32,7 +35,7 @@ struct Fake {
 }
 
 impl ScriptTask for Fake {
-    fn poll(&mut self) -> Option<Result<Option<Sprite>, String>> {
+    fn poll(&mut self) -> Option<Result<Option<ScriptEdit>, String>> {
         self.polls += 1;
         if self.polls < 2 {
             return None;
@@ -42,9 +45,19 @@ impl ScriptTask for Fake {
         }
         Some(Ok(match self.action {
             DialogAction::Click(_) | DialogAction::Change(..) => {
+                let steps = self.script == Path::new("steps.js");
                 self.sprite.take().map(|mut sprite| {
                     sprite.append_frame(100).unwrap();
-                    sprite
+                    if !steps {
+                        return sprite.into();
+                    }
+                    let first = sprite.clone();
+                    sprite.append_frame(100).unwrap();
+                    ScriptEdit {
+                        earlier: vec![(Some("First Frame".into()), first)],
+                        label: Some("Second Frame".into()),
+                        sprite,
+                    }
                 })
             }
             _ => None,
@@ -416,4 +429,307 @@ fn input_waits_for_a_script_run_and_a_run_waits_for_input() {
         editor.status,
         "A script dialog is still working. Try again in a moment."
     );
+}
+
+/// Presses Enter on the widget `tabs` presses of Tab reach from no focus.
+fn press(editor: &mut Editor, ctx: &egui::Context, tabs: usize) {
+    ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+    for _ in 0..tabs {
+        frame(editor, ctx, vec![key(egui::Key::Tab)]);
+    }
+    frame(editor, ctx, vec![key(egui::Key::Enter)]);
+    settle(editor, ctx);
+}
+
+/// A dialog with one button, whose undo controls follow it.
+fn steps_dialog(editor: &mut Editor, ctx: &egui::Context) -> usize {
+    hand_over(
+        "steps.js",
+        vec![DialogChange::Open(view(
+            8,
+            vec![widget(
+                "outline",
+                WidgetKind::Button {
+                    text: "Generate Outline".into(),
+                },
+            )],
+        ))],
+    );
+    settle(editor, ctx);
+    let before = frames(editor);
+    // Title bar, then the button.
+    press(editor, ctx, 2);
+    assert_eq!(frames(editor), before + 2);
+    before
+}
+
+fn latest(editor: &Editor) -> ActionStatus {
+    match editor.latest_action(Path::new("steps.js")) {
+        Latest::Action { status, .. } => status,
+        _ => panic!("no action"),
+    }
+}
+
+#[test]
+fn a_handler_result_is_one_action_of_the_steps_the_script_marked() {
+    let ctx = egui::Context::default();
+    let mut editor = editor();
+    let before = steps_dialog(&mut editor, &ctx);
+    let status = latest(&editor);
+    assert_eq!(status.name, "Script: Generate Outline");
+    assert_eq!((status.applied, status.undone), (2, 0));
+    assert_eq!(status.undo_step.as_deref(), Some("Second Frame"));
+    // Ctrl+Z takes back one step, Ctrl+Alt+Z the rest of the action.
+    editor.dispatch(Command::Undo, None);
+    assert_eq!(frames(&editor), before + 1);
+    editor.dispatch(Command::UndoAction, None);
+    assert_eq!(frames(&editor), before);
+    assert_eq!(
+        editor.status,
+        "Undid the script action \u{201c}Script: Generate Outline\u{201d}"
+    );
+    editor.dispatch(Command::RedoAction, None);
+    assert_eq!(frames(&editor), before + 2);
+    editor.dispatch(Command::UndoAction, None);
+    editor.dispatch(Command::Redo, None);
+    assert_eq!(frames(&editor), before + 1);
+}
+
+#[test]
+fn the_dialog_undo_controls_undo_by_step_and_whole_and_skip_disabled_ones() {
+    let ctx = egui::Context::default();
+    let mut editor = editor();
+    let before = steps_dialog(&mut editor, &ctx);
+    // Title bar, button, then the enabled controls: Undo Step and Undo
+    // Whole Action; both redo controls are disabled and take no focus.
+    press(&mut editor, &ctx, 3);
+    assert_eq!(frames(&editor), before + 1);
+    assert_eq!(latest(&editor).undone, 1);
+    // Now all four are enabled: Undo Whole Action is the second.
+    press(&mut editor, &ctx, 4);
+    assert_eq!(frames(&editor), before);
+    // On the active document the controls work like the shortcuts.
+    assert_eq!(
+        editor.status,
+        "Undid the script action \u{201c}Script: Generate Outline\u{201d}"
+    );
+    // With nothing applied, Redo Step comes first.
+    press(&mut editor, &ctx, 3);
+    assert_eq!(frames(&editor), before + 1);
+    // The dialog stays open throughout.
+    assert_eq!(editor.script_dialogs.windows.len(), 1);
+}
+
+#[test]
+fn newer_changes_disable_whole_action_undo_with_an_explanation() {
+    let ctx = egui::Context::default();
+    let mut editor = editor();
+    let before = steps_dialog(&mut editor, &ctx);
+    editor.add_frame();
+    let status = latest(&editor);
+    assert!(status.undo_blocked);
+    let (enabled, tip) = undo_tip(UndoKind::Whole, &status, "Ctrl+Alt+Z");
+    assert!(!enabled);
+    assert_eq!(
+        tip,
+        "Newer changes come after this action. Undo them first."
+    );
+    // The shortcut explains instead of undoing unrelated work.
+    editor.dispatch(Command::UndoAction, None);
+    assert_eq!(frames(&editor), before + 3);
+    assert_eq!(
+        editor.status,
+        "The latest change is not a script action. Use Undo to take it back."
+    );
+    editor.dispatch(Command::Undo, None);
+    let (enabled, tip) = undo_tip(UndoKind::Whole, &latest(&editor), "Ctrl+Alt+Z");
+    assert!(enabled);
+    assert_eq!(
+        tip,
+        "Undo the 2 applied steps of \u{201c}Script: Generate Outline\u{201d} (Ctrl+Alt+Z)"
+    );
+}
+
+#[test]
+fn undo_controls_follow_the_document_the_action_changed() {
+    let ctx = egui::Context::default();
+    let mut editor = editor();
+    let before = steps_dialog(&mut editor, &ctx);
+    let Latest::Action { doc_id, .. } = editor.latest_action(Path::new("steps.js")) else {
+        panic!("no action");
+    };
+    editor.new_document();
+    assert_ne!(editor.views[editor.active_view].doc_id, doc_id);
+    editor.dialog_undo(doc_id, UndoKind::Whole);
+    let index = editor
+        .documents
+        .iter()
+        .position(|entry| entry.id == doc_id)
+        .unwrap();
+    assert_eq!(
+        editor.documents[index].doc.editor.sprite().frames().len(),
+        before
+    );
+    editor.force_close_view(
+        editor
+            .views
+            .iter()
+            .position(|view| view.doc_id == doc_id)
+            .unwrap(),
+    );
+    assert!(matches!(
+        editor.latest_action(Path::new("steps.js")),
+        Latest::Closed
+    ));
+}
+
+#[test]
+fn undo_tips_name_the_step_and_why_a_control_is_disabled() {
+    let status = ActionStatus {
+        id: 1,
+        name: "Outline".into(),
+        applied: 1,
+        undone: 2,
+        undo_step: Some("Create Layer".into()),
+        redo_step: Some("Draw".into()),
+        undo_blocked: false,
+        redo_blocked: false,
+    };
+    assert_eq!(
+        undo_tip(UndoKind::Step, &status, "Ctrl+Z"),
+        (
+            true,
+            "Undo the step \u{201c}Create Layer\u{201d} (Ctrl+Z)".into()
+        )
+    );
+    assert_eq!(
+        undo_tip(UndoKind::Whole, &status, "Ctrl+Alt+Z"),
+        (
+            true,
+            "Undo the 1 applied step of \u{201c}Outline\u{201d} (Ctrl+Alt+Z)".into()
+        )
+    );
+    assert_eq!(
+        undo_tip(UndoKind::RedoStep, &status, "Ctrl+Shift+Z"),
+        (
+            true,
+            "Redo the step \u{201c}Draw\u{201d} (Ctrl+Shift+Z)".into()
+        )
+    );
+    assert_eq!(
+        undo_tip(UndoKind::RedoWhole, &status, "Ctrl+Alt+Shift+Z"),
+        (
+            true,
+            "Redo the 2 undone steps of \u{201c}Outline\u{201d} (Ctrl+Alt+Shift+Z)".into()
+        )
+    );
+    let done = ActionStatus {
+        applied: 3,
+        undone: 0,
+        redo_step: None,
+        ..status.clone()
+    };
+    assert_eq!(
+        undo_tip(UndoKind::RedoStep, &done, ""),
+        (false, "No step of this action is undone.".into())
+    );
+    let undone = ActionStatus {
+        applied: 0,
+        undone: 3,
+        undo_step: None,
+        redo_blocked: true,
+        ..status
+    };
+    assert_eq!(
+        undo_tip(UndoKind::Step, &undone, ""),
+        (false, "No step of this action is applied.".into())
+    );
+    assert_eq!(
+        undo_tip(UndoKind::RedoWhole, &undone, ""),
+        (
+            false,
+            "Other undone changes come before this action. Redo them first.".into()
+        )
+    );
+}
+
+#[test]
+fn undo_controls_wait_while_the_script_works() {
+    let ctx = egui::Context::default();
+    let mut editor = editor();
+    steps_dialog(&mut editor, &ctx);
+    assert!(!editor.dialog_undo_waits());
+    editor.script_dialogs.push(
+        &PathBuf::from("steps.js"),
+        DialogInput {
+            dialog: 8,
+            action: DialogAction::Click(0),
+        },
+    );
+    assert!(editor.dialog_undo_waits());
+    settle(&mut editor, &ctx);
+    assert!(!editor.dialog_undo_waits());
+    assert_eq!(latest(&editor).applied, 2);
+}
+
+/// Presses Z with `modifiers` while no widget has keyboard focus, as after
+/// a mouse click.
+fn shortcut(editor: &mut Editor, ctx: &egui::Context, modifiers: egui::Modifiers) {
+    ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+    let raw = egui::RawInput {
+        events: vec![
+            egui::Event::ModifiersChanged(modifiers),
+            egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: Some(egui::Key::Z),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            },
+        ],
+        ..Default::default()
+    };
+    ctx.run_ui(raw, |_| editor.shortcuts(ctx, None))
+        .textures_delta
+        .clear();
+}
+
+#[test]
+fn ctrl_alt_z_and_ctrl_alt_shift_z_undo_and_redo_the_whole_action() {
+    let ctx = egui::Context::default();
+    let mut editor = editor();
+    let before = steps_dialog(&mut editor, &ctx);
+    // Shortcuts reach a document only outside the Home view.
+    editor.home_open = false;
+    let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    let alt = ctrl | egui::Modifiers::ALT;
+    shortcut(&mut editor, &ctx, alt);
+    assert_eq!(frames(&editor), before);
+    shortcut(&mut editor, &ctx, alt | egui::Modifiers::SHIFT);
+    assert_eq!(frames(&editor), before + 2);
+    shortcut(&mut editor, &ctx, ctrl);
+    assert_eq!(frames(&editor), before + 1);
+    shortcut(&mut editor, &ctx, ctrl | egui::Modifiers::SHIFT);
+    assert_eq!(frames(&editor), before + 2);
+}
+
+#[test]
+fn a_script_run_becomes_the_latest_action_of_its_dialogs() {
+    let mut editor = editor();
+    let doc_id = editor.views[editor.active_view].doc_id;
+    let before = frames(&editor);
+    let mut sprite = editor.doc().editor.sprite().clone();
+    sprite.append_frame(100).unwrap();
+    editor.finish_script(Path::new("steps.js"), doc_id, Ok(Some(sprite.into())));
+    assert_eq!(frames(&editor), before + 1);
+    let status = latest(&editor);
+    assert_eq!((status.name.as_str(), status.applied), ("steps.js", 1));
 }

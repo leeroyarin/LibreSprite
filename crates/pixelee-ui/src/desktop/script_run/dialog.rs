@@ -4,11 +4,13 @@
 //! user input waits in a queue and goes to the owning script one activation
 //! at a time, each against the active document as it is when the input is
 //! sent, so an event never works on a document that misses an earlier
-//! result. A result is one undo step, and a slider drag is one step in all.
+//! result. A result is one scripted action made of the steps the script
+//! marked, and a slider drag is one action of one step. Each dialog shows
+//! controls to undo and redo its script's latest action by step or whole.
 
 use super::super::Editor;
 use super::ScriptTask;
-use pixelee_core::Sprite;
+use pixelee_editor::{ActionStatus, ScriptEdit};
 use pixelee_scripting::{
     DialogAction, DialogChange, DialogId, DialogInput, DialogView, InputValue, Widget, WidgetKind,
 };
@@ -33,6 +35,8 @@ pub(in crate::desktop) struct ScriptDialogs {
     control: Option<usize>,
     /// Whether a script slider is being dragged.
     dragging: bool,
+    /// Each script's latest scripted action: its document and action ID.
+    actions: HashMap<PathBuf, (usize, u64)>,
 }
 
 struct DialogWindow {
@@ -51,8 +55,37 @@ struct Queued {
 
 struct Pending {
     doc_id: usize,
+    script: PathBuf,
+    /// The name its result's scripted action gets.
+    name: String,
     task: Box<dyn ScriptTask>,
 }
+
+/// What a script dialog's undo controls show.
+enum Latest {
+    /// The script has changed no document yet.
+    None,
+    /// The document it changed last is closed.
+    Closed,
+    /// Its action is no longer in the undo history.
+    Gone,
+    Action {
+        doc_id: usize,
+        status: ActionStatus,
+    },
+}
+
+/// An undo control pressed in a script dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UndoKind {
+    Step,
+    Whole,
+    RedoStep,
+    RedoWhole,
+}
+
+/// The shortcut text for each undo control, in `UndoKind` order.
+type ShortcutTexts = [String; 4];
 
 impl ScriptDialogs {
     /// Applies what a script handed over.
@@ -122,6 +155,48 @@ impl ScriptDialogs {
     pub(in crate::desktop) fn busy(&self) -> bool {
         self.pending.is_some() || !self.queue.is_empty()
     }
+
+    /// Notes the scripted action a script's result recorded.
+    pub(in crate::desktop) fn recorded(&mut self, script: &Path, doc_id: usize, action: u64) {
+        self.actions.insert(script.to_path_buf(), (doc_id, action));
+    }
+
+    /// The name of the scripted action `queued` makes: the dialog title and
+    /// the widget's text, or its ID when it has no text.
+    fn action_name(&self, queued: &Queued) -> String {
+        let Some(window) = self
+            .windows
+            .iter()
+            .find(|window| window.view.id == queued.input.dialog)
+        else {
+            return "Script dialog".into();
+        };
+        let title = &window.view.title;
+        let what = match &queued.input.action {
+            DialogAction::Click(index) | DialogAction::Change(index, _) => {
+                match window.view.widgets.get(*index) {
+                    Some(widget) => match &widget.kind {
+                        WidgetKind::Button { text }
+                        | WidgetKind::LinkLabel { text, .. }
+                        | WidgetKind::CheckBox { text, .. }
+                            if !text.is_empty() =>
+                        {
+                            text.clone()
+                        }
+                        _ => widget.name.clone(),
+                    },
+                    None => String::new(),
+                }
+            }
+            DialogAction::Close => "Close".into(),
+            DialogAction::Resize(..) => "Resize".into(),
+        };
+        if what.is_empty() {
+            title.clone()
+        } else {
+            format!("{title}: {what}")
+        }
+    }
 }
 
 impl Editor {
@@ -136,7 +211,9 @@ impl Editor {
         }
         if let Some(mut pending) = self.script_dialogs.pending.take() {
             match pending.task.poll() {
-                Some(result) => self.finish_dialog_input(pending.doc_id, result),
+                Some(result) => {
+                    self.finish_dialog_input(pending.doc_id, &pending.script, &pending.name, result)
+                }
                 None => self.script_dialogs.pending = Some(pending),
             }
         }
@@ -146,13 +223,19 @@ impl Editor {
             && let Some(queued) = self.script_dialogs.queue.pop_front()
         {
             let doc_id = self.views[self.active_view].doc_id;
+            let name = self.script_dialogs.action_name(&queued);
             let doc = self.doc();
             let task = (runner.dialog_input)(
                 &queued.script,
                 queued.input,
                 Some((&doc.editor, doc.path.as_deref())),
             );
-            self.script_dialogs.pending = Some(Pending { doc_id, task });
+            self.script_dialogs.pending = Some(Pending {
+                doc_id,
+                script: queued.script,
+                name,
+                task,
+            });
         }
         if !self.script_dialogs.dragging
             && !self.script_dialogs.busy()
@@ -167,27 +250,87 @@ impl Editor {
         }
     }
 
-    fn finish_dialog_input(&mut self, doc_id: usize, result: Result<Option<Sprite>, String>) {
-        let sprite = match result {
-            Ok(sprite) => sprite,
+    fn finish_dialog_input(
+        &mut self,
+        doc_id: usize,
+        script: &Path,
+        name: &str,
+        result: Result<Option<ScriptEdit>, String>,
+    ) {
+        let edit = match result {
+            Ok(edit) => edit,
             Err(error) => {
                 self.status = error;
                 return;
             }
         };
         // The document may have closed while the script worked.
-        if let Some(sprite) = sprite
+        if let Some(edit) = edit
             && let Some(index) = self.documents.iter().position(|entry| entry.id == doc_id)
         {
             match self.documents[index]
                 .doc
                 .editor
-                .replace_sprite_in_control(sprite)
+                .record_script_action(name, edit)
             {
-                Ok(Some(edit)) => self.record_doc_edit(doc_id, edit),
-                Ok(None) => {}
+                Ok((action, Some(edit))) => {
+                    self.record_doc_edit(doc_id, edit);
+                    self.script_dialogs.recorded(script, doc_id, action);
+                }
+                Ok((_, None)) => {}
                 Err(error) => self.status = error.to_string(),
             }
+        }
+    }
+
+    /// Where `script`'s latest scripted action stands.
+    fn latest_action(&self, script: &Path) -> Latest {
+        let Some(&(doc_id, action)) = self.script_dialogs.actions.get(script) else {
+            return Latest::None;
+        };
+        let Some(entry) = self.documents.iter().find(|entry| entry.id == doc_id) else {
+            return Latest::Closed;
+        };
+        match entry.doc.editor.session().action_status(action) {
+            Some(status) => Latest::Action { doc_id, status },
+            None => Latest::Gone,
+        }
+    }
+
+    /// Whether a script dialog's undo controls must wait: the script is
+    /// working or a control drag is open.
+    fn dialog_undo_waits(&self) -> bool {
+        self.script_dialogs.busy()
+            || self.script_dialogs.dragging
+            || self.script_dialogs.control.is_some()
+            || self.script_run.is_some()
+    }
+
+    /// Runs an undo control of a script dialog on the document its action
+    /// changed; on the active document it works like the shortcut.
+    fn dialog_undo(&mut self, doc_id: usize, kind: UndoKind) {
+        let (redo, whole) = match kind {
+            UndoKind::Step => (false, false),
+            UndoKind::Whole => (false, true),
+            UndoKind::RedoStep => (true, false),
+            UndoKind::RedoWhole => (true, true),
+        };
+        if self.views[self.active_view].doc_id == doc_id {
+            self.undo_by(redo, whole);
+            return;
+        }
+        let Some(index) = self.documents.iter().position(|entry| entry.id == doc_id) else {
+            return;
+        };
+        let editor = &mut self.documents[index].doc.editor;
+        let edit = match kind {
+            UndoKind::Step => editor.undo(),
+            UndoKind::Whole => editor.undo_action(),
+            UndoKind::RedoStep => editor.redo(),
+            UndoKind::RedoWhole => editor.redo_action(),
+        };
+        if let Some(edit) = edit {
+            self.record_doc_edit(doc_id, edit);
         }
     }
 
@@ -195,7 +338,16 @@ impl Editor {
         let mut windows = std::mem::take(&mut self.script_dialogs.windows);
         let mut inputs = Vec::new();
         let mut drag = Drag::default();
+        let waits = self.dialog_undo_waits();
+        let latest: Vec<Latest> = windows
+            .iter()
+            .map(|window| self.latest_action(&window.script))
+            .collect();
+        let shortcuts = shortcut_texts(ctx);
+        let mut undo = None;
+        let mut latest = latest.into_iter();
         windows.retain_mut(|window| {
+            let latest = latest.next().unwrap_or(Latest::None);
             let mut open = true;
             let shown = egui::Window::new(window.view.title.as_str())
                 .id(egui::Id::unique(("script_dialog", window.view.id)))
@@ -203,7 +355,11 @@ impl Editor {
                 .resizable(true)
                 .open_if(window.view.closable, &mut open)
                 .show(ctx, |ui| {
-                    dialog_contents(ui, window, &mut inputs, &mut drag)
+                    dialog_contents(ui, window, &mut inputs, &mut drag);
+                    ui.separator();
+                    if let Some(pressed) = undo_controls(ui, &latest, waits, &shortcuts) {
+                        undo = Some(pressed);
+                    }
                 });
             if !open {
                 inputs.push((window.script.clone(), window.view.id, DialogAction::Close));
@@ -224,6 +380,9 @@ impl Editor {
             true
         });
         self.script_dialogs.windows = windows;
+        if let Some((doc_id, kind)) = undo {
+            self.dialog_undo(doc_id, kind);
+        }
         if drag.started && self.script_dialogs.control.is_none() {
             let doc_id = self.views[self.active_view].doc_id;
             self.doc_mut().editor.begin_control();
@@ -239,6 +398,138 @@ impl Editor {
             self.script_dialogs
                 .push(&script, DialogInput { dialog, action });
         }
+    }
+}
+
+/// The shortcut text for each undo control, as the platform writes it.
+fn shortcut_texts(ctx: &egui::Context) -> ShortcutTexts {
+    use egui::{Key, KeyboardShortcut, Modifiers};
+    let alt = Modifiers::COMMAND.plus(Modifiers::ALT);
+    [
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::Z),
+        KeyboardShortcut::new(alt, Key::Z),
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z),
+        KeyboardShortcut::new(alt.plus(Modifiers::SHIFT), Key::Z),
+    ]
+    .map(|shortcut| ctx.format_shortcut(&shortcut))
+}
+
+/// Shows a dialog's undo controls for its script's latest action and
+/// returns the one pressed, with the document to run it on.
+fn undo_controls(
+    ui: &mut egui::Ui,
+    latest: &Latest,
+    waits: bool,
+    shortcuts: &ShortcutTexts,
+) -> Option<(usize, UndoKind)> {
+    let (summary, action) = match latest {
+        Latest::None => ("No script action to undo yet.".to_owned(), None),
+        Latest::Closed => (
+            "The document this script changed last is closed.".to_owned(),
+            None,
+        ),
+        Latest::Gone => (
+            "This script's last action is no longer in the undo history.".to_owned(),
+            None,
+        ),
+        Latest::Action { doc_id, status } => {
+            let total = status.applied + status.undone;
+            let steps = if total == 1 { "step" } else { "steps" };
+            (
+                format!(
+                    "Last action: {} \u{2014} {} of {total} {steps} applied",
+                    status.name, status.applied
+                ),
+                Some((*doc_id, status)),
+            )
+        }
+    };
+    ui.label(summary);
+    let mut pressed = None;
+    ui.horizontal_wrapped(|ui| {
+        for (kind, text, shortcut) in [
+            (UndoKind::Step, "Undo Step", &shortcuts[0]),
+            (UndoKind::Whole, "Undo Whole Action", &shortcuts[1]),
+            (UndoKind::RedoStep, "Redo Step", &shortcuts[2]),
+            (UndoKind::RedoWhole, "Redo Whole Action", &shortcuts[3]),
+        ] {
+            let (enabled, tip) = match action {
+                None => (
+                    false,
+                    "Nothing this script did can be undone here.".to_owned(),
+                ),
+                Some(_) if waits => (
+                    false,
+                    "Wait until the script's current work is done.".to_owned(),
+                ),
+                Some((_, status)) => undo_tip(kind, status, shortcut),
+            };
+            let response = ui.add_enabled(enabled, egui::Button::new(text));
+            let response = if enabled {
+                response.on_hover_text(tip)
+            } else {
+                response.on_disabled_hover_text(tip)
+            };
+            if response.clicked()
+                && let Some((doc_id, _)) = action
+            {
+                pressed = Some((doc_id, kind));
+            }
+        }
+    });
+    pressed
+}
+
+/// Whether an undo control can run, and its tooltip: what it would do with
+/// its shortcut, or why it cannot.
+fn undo_tip(kind: UndoKind, status: &ActionStatus, shortcut: &str) -> (bool, String) {
+    let name = &status.name;
+    let steps = |count: usize| if count == 1 { "step" } else { "steps" };
+    match kind {
+        UndoKind::Step | UndoKind::Whole if status.undo_blocked => (
+            false,
+            "Newer changes come after this action. Undo them first.".into(),
+        ),
+        UndoKind::Step | UndoKind::Whole if status.applied == 0 => {
+            (false, "No step of this action is applied.".into())
+        }
+        UndoKind::RedoStep | UndoKind::RedoWhole if status.redo_blocked => (
+            false,
+            "Other undone changes come before this action. Redo them first.".into(),
+        ),
+        UndoKind::RedoStep | UndoKind::RedoWhole if status.undone == 0 => {
+            (false, "No step of this action is undone.".into())
+        }
+        UndoKind::Step => (
+            true,
+            format!(
+                "Undo the step \u{201c}{}\u{201d} ({shortcut})",
+                status.undo_step.as_deref().unwrap_or(name)
+            ),
+        ),
+        UndoKind::Whole => (
+            true,
+            format!(
+                "Undo the {} applied {} of \u{201c}{name}\u{201d} ({shortcut})",
+                status.applied,
+                steps(status.applied)
+            ),
+        ),
+        UndoKind::RedoStep => (
+            true,
+            format!(
+                "Redo the step \u{201c}{}\u{201d} ({shortcut})",
+                status.redo_step.as_deref().unwrap_or(name)
+            ),
+        ),
+        UndoKind::RedoWhole => (
+            true,
+            format!(
+                "Redo the {} undone {} of \u{201c}{name}\u{201d} ({shortcut})",
+                status.undone,
+                steps(status.undone)
+            ),
+        ),
     }
 }
 

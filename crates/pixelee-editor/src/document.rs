@@ -11,8 +11,8 @@ use crate::commands::transform::{
 use crate::tools::Symmetry;
 use crate::tools::replay::{Pointer, Replay, Step, replays};
 use crate::{
-    Button, Command, Edit, Modifiers, Point, Position, Session, TilePixelMode, TilemapMode, Tool,
-    ToolContext,
+    Button, Command, Edit, Modifiers, Point, Position, ScriptEdit, Session, TilePixelMode,
+    TilemapMode, Tool, ToolContext,
 };
 use pixelee_codecs::{Project, Result};
 use pixelee_core::ink::wrap;
@@ -710,6 +710,55 @@ impl Document {
             self.clamp_cursor();
         }
         edit
+    }
+
+    /// Undoes the whole scripted action on top of the undo history, or what
+    /// is left of it after partial undo. Does nothing when the latest change
+    /// is not a scripted action. During a Move drag or a range paint gesture
+    /// this cancels it and leaves history alone.
+    pub fn undo_action(&mut self) -> Option<Edit> {
+        if self.moving_cels() || self.primary().is_some() {
+            return self.cancel();
+        }
+        self.finish();
+        let edit = self.session.undo_action();
+        if edit.is_some() {
+            self.clamp_cursor();
+        }
+        edit
+    }
+
+    /// Redoes the undone steps of the scripted action next in the redo
+    /// history. Does nothing when the next change is not a scripted action.
+    pub fn redo_action(&mut self) -> Option<Edit> {
+        if self.moving_cels() || self.primary().is_some() {
+            return self.cancel();
+        }
+        self.finish();
+        let edit = self.session.redo_action();
+        if edit.is_some() {
+            self.clamp_cursor();
+        }
+        edit
+    }
+
+    /// Records a script result as one scripted action named `name`, one
+    /// undo step per step the script marked. During a control gesture, such
+    /// as dragging a script dialog's slider, the result joins that gesture's
+    /// single step. Returns the action's ID and the change.
+    pub fn record_script_action(
+        &mut self,
+        name: &str,
+        edit: ScriptEdit,
+    ) -> Result<(u64, Option<Edit>)> {
+        if !matches!(self.gesture, Some(Gesture::Control)) {
+            self.finish();
+        }
+        let (action, change) = self.session.record_script_action(name, edit)?;
+        if change.is_some() {
+            self.clamp_cursor();
+        }
+        Ok((action, change))
     }
 
     /// Runs a layer command and keeps the cursor on a surviving layer.

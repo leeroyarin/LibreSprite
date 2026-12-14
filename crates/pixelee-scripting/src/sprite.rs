@@ -149,6 +149,11 @@ pub(crate) fn build_app_object(context: &mut Context) -> JsResult<JsObject> {
             1,
         )
         .function(
+            NativeFunction::from_fn_ptr(crate::steps::begin_step),
+            js_string!("beginStep"),
+            1,
+        )
+        .function(
             NativeFunction::from_fn_ptr(|_, _, _| Ok(JsValue::undefined())),
             js_string!("redraw"),
             0,
