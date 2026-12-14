@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use egui::{
@@ -18,6 +19,88 @@ use pixelee_editor::{
 
 const CELL_WIDTH: f32 = 36.0;
 const ROW_HEIGHT: f32 = 22.0;
+const THUMBNAIL_CACHE_LIMIT: usize = 512;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ThumbnailSize {
+    #[default]
+    Off,
+    Small,
+    Medium,
+    Large,
+}
+
+impl ThumbnailSize {
+    fn pixels(self) -> Option<usize> {
+        match self {
+            Self::Off => None,
+            Self::Small => Some(20),
+            Self::Medium => Some(32),
+            Self::Large => Some(48),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct ThumbnailCache {
+    key: (usize, u64, ThumbnailSize),
+    images: HashMap<(pixelee_core::LayerId, u16), egui::TextureHandle>,
+}
+
+fn cel_thumbnail(sprite: &Sprite, at: CelAddress, size: usize) -> Option<egui::ColorImage> {
+    let cel = sprite.cel(at.frame, at.layer)?;
+    let image = sprite.image(at.frame, at.layer);
+    let (width, height) = if let Some(image) = image {
+        (usize::from(image.width()), usize::from(image.height()))
+    } else {
+        let map = sprite.tilemap(at.frame, at.layer)?;
+        let tileset = sprite.tileset(sprite.layer(at.layer)?.tileset()? as usize)?;
+        (
+            usize::from(map.width()) * usize::from(tileset.tile_width()),
+            usize::from(map.height()) * usize::from(tileset.tile_height()),
+        )
+    };
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let longest = width.max(height);
+    let scaled_width = (width * size / longest).max(1);
+    let scaled_height = (height * size / longest).max(1);
+    let palette = sprite.palette(at.frame);
+    let pixels = (0..scaled_height)
+        .flat_map(|y| {
+            (0..scaled_width).map(move |x| {
+                let src_x = ((2 * x + 1) * width / (2 * scaled_width)).min(width - 1);
+                let src_y = ((2 * y + 1) * height / (2 * scaled_height)).min(height - 1);
+                let rgba = match if let Some(image) = image {
+                    image.pixel(src_x as u16, src_y as u16)
+                } else {
+                    sprite.tilemap_pixel(
+                        at.frame,
+                        at.layer,
+                        i32::from(cel.x) + src_x as i32,
+                        i32::from(cel.y) + src_y as i32,
+                    )
+                } {
+                    Some(&[r, g, b, a]) => [r, g, b, a],
+                    Some(&[v, a]) => [v, v, v, a],
+                    Some(&[index])
+                        if index != sprite.transparent
+                            || sprite.layer(at.layer).is_some_and(|l| l.background()) =>
+                    {
+                        palette
+                            .get(usize::from(index))
+                            .map_or([0; 4], |entry| entry.color)
+                    }
+                    _ => [0; 4],
+                };
+                Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
+            })
+        })
+        .collect();
+    Some(egui::ColorImage::new([scaled_width, scaled_height], pixels))
+}
+
 const LABEL_WIDTH: f32 = 130.0;
 const ONION_LIMIT: u8 = 5;
 
@@ -33,6 +116,36 @@ struct FrameDrag {
     document: usize,
     revision: u64,
     source: u16,
+}
+
+#[derive(Clone, Copy)]
+enum TagEdge {
+    Start,
+    End,
+}
+
+#[derive(Clone, Copy)]
+struct TagDrag {
+    document: usize,
+    revision: u64,
+}
+
+fn display_frame(first: u16, frame: u16) -> u32 {
+    u32::from(first) + u32::from(frame)
+}
+
+fn resize_tag(index: usize, tag: &Tag, edge: TagEdge, frame: u16) -> Option<FrameCommand> {
+    let (from, to) = match edge {
+        TagEdge::Start => (frame.min(tag.to()), tag.to()),
+        TagEdge::End => (tag.from(), frame.max(tag.from())),
+    };
+    if (from, to) == (tag.from(), tag.to()) {
+        return None;
+    }
+    let mut draft = TagDraft::edit(index, tag);
+    draft.from = from + 1;
+    draft.to = to + 1;
+    draft.command().ok()
 }
 
 /// How a click's modifiers change the range: Ctrl toggles, Shift extends.
@@ -79,31 +192,78 @@ pub(crate) fn grid(
     let layer_count = sprite.layers().len();
     let frame_count = sprite.frames().len();
 
+    let options_id = ui.scope_id().with("thumbnail_options");
+    let size = ui
+        .data(|data| data.get_temp::<ThumbnailSize>(options_id))
+        .unwrap_or_default();
+    let cache_id = options_id.with("cache");
+    let mut thumbnails = ui
+        .data_mut(|data| data.remove_temp::<ThumbnailCache>(cache_id))
+        .unwrap_or_default();
+    let key = (document, doc.session().revision(), size);
+    if thumbnails.key != key || thumbnails.images.len() >= THUMBNAIL_CACHE_LIMIT {
+        thumbnails.images.clear();
+        thumbnails.key = key;
+    }
+    let cell_width = CELL_WIDTH.max(size.pixels().unwrap_or(0) as f32 + 8.0);
+    let row_height = ROW_HEIGHT.max(size.pixels().unwrap_or(0) as f32 + 6.0);
+    let number_id = ui.scope_id().with("first_frame_number");
+    let mut first_number = ui.data(|data| data.get_temp::<u16>(number_id)).unwrap_or(1);
     egui::ScrollArea::both().id_salt("cel_grid").show(ui, |ui| {
         let (_, rect) = ui.allocate_space(Vec2::new(
-            LABEL_WIDTH + CELL_WIDTH * frame_count as f32,
-            ROW_HEIGHT * (1 + tag_count + layer_count) as f32,
+            LABEL_WIDTH + cell_width * frame_count as f32,
+            row_height * (1 + tag_count + layer_count) as f32,
         ));
         let clip = ui.clip_rect().intersect(rect);
-        let first_frame = ((clip.left() - rect.left() - LABEL_WIDTH) / CELL_WIDTH)
+        let first_frame = ((clip.left() - rect.left() - LABEL_WIDTH) / cell_width)
             .floor()
             .max(0.0) as usize;
-        let last_frame = (((clip.right() - rect.left() - LABEL_WIDTH) / CELL_WIDTH)
+        let last_frame = (((clip.right() - rect.left() - LABEL_WIDTH) / cell_width)
             .ceil()
             .max(0.0) as usize)
             .min(frame_count);
-        let first_row = ((clip.top() - rect.top()) / ROW_HEIGHT).floor().max(0.0) as usize;
-        let last_row = (((clip.bottom() - rect.top()) / ROW_HEIGHT).ceil().max(0.0) as usize)
+        let first_row = ((clip.top() - rect.top()) / row_height).floor().max(0.0) as usize;
+        let last_row = (((clip.bottom() - rect.top()) / row_height).ceil().max(0.0) as usize)
             .min(1 + tag_count + layer_count);
         for row in first_row..last_row {
-            let y = rect.top() + ROW_HEIGHT * row as f32;
+            let y = rect.top() + row_height * row as f32;
             let slot = |frame: usize| {
                 Rect::from_min_size(
-                    Pos2::new(rect.left() + LABEL_WIDTH + CELL_WIDTH * frame as f32, y),
-                    Vec2::new(CELL_WIDTH, ROW_HEIGHT),
+                    Pos2::new(rect.left() + LABEL_WIDTH + cell_width * frame as f32, y),
+                    Vec2::new(cell_width, row_height),
                 )
             };
             if row == 0 {
+                let header = Rect::from_min_size(
+                    Pos2::new(rect.left(), y),
+                    Vec2::new(LABEL_WIDTH, row_height),
+                );
+                if header.intersects(clip) {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(header.shrink(1.0)), |ui| {
+                        ui.menu_button("Display", |ui| {
+                            ui.label("Cel thumbnails");
+                            for (choice, label) in [
+                                (ThumbnailSize::Off, "Off"),
+                                (ThumbnailSize::Small, "Small"),
+                                (ThumbnailSize::Medium, "Medium"),
+                                (ThumbnailSize::Large, "Large"),
+                            ] {
+                                if ui.selectable_label(size == choice, label).clicked() {
+                                    ui.data_mut(|data| data.insert_temp(options_id, choice));
+                                    ui.ctx().request_repaint();
+                                }
+                            }
+                            ui.separator();
+                            ui.label("First frame number");
+                            if ui
+                                .add(DragValue::new(&mut first_number).range(0..=u16::MAX))
+                                .changed()
+                            {
+                                ui.data_mut(|data| data.insert_temp(number_id, first_number));
+                            }
+                        });
+                    });
+                }
                 for frame in first_frame..last_frame {
                     let cell = slot(frame);
                     let frame = frame as u16;
@@ -137,7 +297,7 @@ pub(crate) fn grid(
                         in_range(range, None, Some(frame)),
                         frame == doc.frame(),
                         response.hovered(),
-                        &(frame + 1).to_string(),
+                        &display_frame(first_number, frame).to_string(),
                     );
                 }
             } else if row <= tag_count {
@@ -147,8 +307,53 @@ pub(crate) fn grid(
                     .union(slot(usize::from(tag.to())))
                     .shrink(1.0);
                 if cell.intersects(clip) {
-                    let response =
-                        ui.interact(cell, ui.scope_id().with(("tag", index)), Sense::click());
+                    let tag_id = ui.scope_id().with(("tag", index));
+                    let handle = 6.0;
+                    let body = cell.shrink2(Vec2::new(handle, 0.0));
+                    let response = ui.interact(body, tag_id, Sense::click());
+                    let revision = doc.session().revision();
+                    for (edge, start) in [(TagEdge::Start, true), (TagEdge::End, false)] {
+                        let (left, right) = if start {
+                            (cell.left(), body.left())
+                        } else {
+                            (body.right(), cell.right())
+                        };
+                        let hit = Rect::from_min_max(
+                            Pos2::new(left, cell.top()),
+                            Pos2::new(right, cell.bottom()),
+                        );
+                        let drag_id = tag_id.with(start);
+                        let handle_response = ui
+                            .interact(hit, drag_id, Sense::drag())
+                            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                            .on_hover_text(if start {
+                                "Resize tag start"
+                            } else {
+                                "Resize tag end"
+                            });
+                        if handle_response.drag_started() {
+                            ui.data_mut(|data| {
+                                data.insert_temp(drag_id, TagDrag { document, revision })
+                            });
+                        }
+                        if handle_response.drag_stopped() {
+                            let drag = ui.data_mut(|data| {
+                                let drag = data.get_temp::<TagDrag>(drag_id);
+                                data.remove::<TagDrag>(drag_id);
+                                drag
+                            });
+                            if drag.is_some_and(|drag| {
+                                drag.document == document && drag.revision == revision
+                            }) && let Some(pointer) = handle_response.interact_pointer_pos()
+                            {
+                                let frame = ((pointer.x - rect.left() - LABEL_WIDTH) / cell_width)
+                                    .floor()
+                                    .clamp(0.0, (frame_count - 1) as f32)
+                                    as u16;
+                                action = resize_tag(index, tag, edge, frame).map(Action::Edit);
+                            }
+                        }
+                    }
                     let [r, g, b] = tag.color();
                     ui.painter().rect_filled(
                         cell,
@@ -171,7 +376,7 @@ pub(crate) fn grid(
                 let layer = &sprite.layers()[layer_count - (row - tag_count)];
                 let layer_label = Rect::from_min_size(
                     Pos2::new(rect.left(), y),
-                    Vec2::new(LABEL_WIDTH, ROW_HEIGHT),
+                    Vec2::new(LABEL_WIDTH, row_height),
                 );
                 let label_response = ui.interact(
                     layer_label,
@@ -216,13 +421,21 @@ pub(crate) fn grid(
                         Sense::click_and_drag(),
                     );
                     let (label, detail) = match cel.map(|cel| &cel.data) {
-                        Some(CelData::Link(previous)) => {
-                            ("↪", format!("Linked to frame {}", previous + 1))
-                        }
-                        Some(CelData::Pixels(_) | CelData::Tilemap(_)) => {
-                            ("●", format!("Cel on frame {}", frame + 1))
-                        }
-                        None => ("", format!("Empty cel on frame {}", frame + 1)),
+                        Some(CelData::Link(previous)) => (
+                            "↪",
+                            format!("Linked to frame {}", display_frame(first_number, *previous)),
+                        ),
+                        Some(CelData::Pixels(_) | CelData::Tilemap(_)) => (
+                            "●",
+                            format!("Cel on frame {}", display_frame(first_number, at.frame)),
+                        ),
+                        None => (
+                            "",
+                            format!(
+                                "Empty cel on frame {}",
+                                display_frame(first_number, at.frame)
+                            ),
+                        ),
                     };
                     paint_cell(
                         ui,
@@ -232,6 +445,30 @@ pub(crate) fn grid(
                         response.hovered(),
                         label,
                     );
+                    if let Some(pixels) = size.pixels()
+                        && cel.is_some()
+                    {
+                        let key = (at.layer, at.frame);
+                        if thumbnails.images.len() < THUMBNAIL_CACHE_LIMIT
+                            && let std::collections::hash_map::Entry::Vacant(entry) =
+                                thumbnails.images.entry(key)
+                            && let Some(image) = cel_thumbnail(sprite, at, pixels)
+                        {
+                            entry.insert(ui.ctx().load_texture(
+                                "Timeline cel",
+                                image,
+                                egui::TextureOptions::NEAREST,
+                            ));
+                        }
+                        if let Some(texture) = thumbnails.images.get(&key) {
+                            ui.painter().image(
+                                texture.id(),
+                                Rect::from_center_size(cell.center(), texture.resolution_vec2()),
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        }
+                    }
                     let pick = RangePick::Cel(CelRef {
                         layer: at.layer,
                         frame: at.frame,
@@ -243,11 +480,11 @@ pub(crate) fn grid(
                     {
                         // The drag selects the rectangle from the pressed cel to the one under
                         // the pointer.
-                        let frame = ((pointer.x - rect.left() - LABEL_WIDTH) / CELL_WIDTH)
+                        let frame = ((pointer.x - rect.left() - LABEL_WIDTH) / cell_width)
                             .floor()
                             .clamp(0.0, (frame_count - 1) as f32)
                             as u16;
-                        let row = (((pointer.y - rect.top()) / ROW_HEIGHT).floor() as usize)
+                        let row = (((pointer.y - rect.top()) / row_height).floor() as usize)
                             .clamp(1 + tag_count, tag_count + layer_count);
                         let layer = sprite.layers()[layer_count - (row - tag_count)].id();
                         action = Some(Action::Pick(
@@ -281,6 +518,7 @@ pub(crate) fn grid(
             }
         }
     });
+    ui.data_mut(|data| data.insert_temp(cache_id, thumbnails));
     action
 }
 
@@ -755,6 +993,125 @@ mod tests {
         doc.edit_frame(recolor.command().unwrap()).unwrap();
         assert_eq!(doc.sprite().tags()[0].color(), [15, 225, 90]);
         assert_eq!(doc.sprite().tags()[0].rgba(), [15, 225, 90, 180]);
+    }
+
+    #[test]
+    fn timeline_thumbnails_preserve_aspect_and_pixel_color() {
+        let mut sprite = Sprite::blank(4, 2, Depth::Rgba).unwrap();
+        let layer = sprite.layer_id_at(0).unwrap();
+        let mut image = pixelee_core::Image::blank(4, 2, Depth::Rgba, 0).unwrap();
+        assert!(image.set_pixel(1, 1, &[120, 40, 10, 255]));
+        sprite
+            .set_cel(0, layer, pixelee_core::Cel::image(image))
+            .unwrap();
+        let at = CelAddress { frame: 0, layer };
+        assert!(ThumbnailSize::Off.pixels().is_none());
+        for (size, width) in [
+            (ThumbnailSize::Small, 20),
+            (ThumbnailSize::Medium, 32),
+            (ThumbnailSize::Large, 48),
+        ] {
+            let thumb = cel_thumbnail(&sprite, at, size.pixels().unwrap()).unwrap();
+            assert_eq!(thumb.resolution(), [width, width / 2]);
+            assert!(thumb.pixels().contains(&Color32::from_rgb(120, 40, 10)));
+            assert!(thumb.pixels().contains(&Color32::TRANSPARENT));
+        }
+    }
+
+    #[test]
+    fn timeline_first_frame_number() {
+        assert_eq!(display_frame(0, 0), 0);
+        assert_eq!(display_frame(1, 0), 1);
+        assert_eq!(display_frame(12, 3), 15);
+        assert_eq!(display_frame(u16::MAX, u16::MAX - 1), 131069);
+    }
+
+    #[test]
+    fn timeline_tag_resize_preserves_metadata_and_clamps_edges() {
+        let mut doc = document(TagDirection::Reverse);
+        let tag = doc.sprite().tags()[0].clone();
+        let start = resize_tag(0, &tag, TagEdge::Start, tag.to() + 1).unwrap();
+        doc.edit_frame(start).unwrap();
+        let collapsed = doc.sprite().tags()[0].clone();
+        assert_eq!((collapsed.from(), collapsed.to()), (tag.to(), tag.to()));
+        assert_eq!(collapsed.name(), tag.name());
+        assert_eq!(collapsed.direction(), tag.direction());
+        assert_eq!(collapsed.repeat(), tag.repeat());
+        assert_eq!(collapsed.user_data(), tag.user_data());
+        assert!(resize_tag(0, &collapsed, TagEdge::End, 0).is_none());
+        let end = resize_tag(0, &collapsed, TagEdge::End, tag.to() + 1).unwrap();
+        doc.edit_frame(end).unwrap();
+        assert_eq!(doc.sprite().tags()[0].to(), tag.to() + 1);
+    }
+
+    #[test]
+    fn timeline_routes_tag_edge_drags_to_the_selected_row() {
+        use egui::{Event, PointerButton, RawInput};
+        use std::cell::Cell;
+
+        let mut doc = document(TagDirection::Forward);
+        doc.edit_frame(FrameCommand::AddTag(
+            Tag::new("Overlap", 2, 3, TagDirection::Reverse, 2, [9; 3]).unwrap(),
+        ))
+        .unwrap();
+        let context = Context::default();
+        let origin = Cell::new(Pos2::ZERO);
+        let document_id = Cell::new(1);
+        let run = |events: Vec<Event>| {
+            let mut action = None;
+            let mut output = context.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 240.0))),
+                    events,
+                    ..RawInput::default()
+                },
+                |ui| {
+                    origin.set(ui.cursor().min);
+                    action = grid(ui, document_id.get(), &doc, None);
+                },
+            );
+            output.textures_delta.clear();
+            action
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        run(vec![]);
+        let start =
+            origin.get() + Vec2::new(LABEL_WIDTH + 2.0 * CELL_WIDTH + 3.0, 2.5 * ROW_HEIGHT);
+        let left = start - Vec2::new(CELL_WIDTH, 0.0);
+        assert!(run(vec![Event::PointerMoved(start), button(start, true)]).is_none());
+        assert!(run(vec![Event::PointerMoved(left)]).is_none());
+        let Some(Action::Edit(FrameCommand::EditTag { index, tag })) =
+            run(vec![button(left, false)])
+        else {
+            panic!("dropping a tag start should edit its range");
+        };
+        assert_eq!(index, 1);
+        assert_eq!((tag.from(), tag.to(), tag.repeat()), (1, 3, 2));
+
+        let end = origin.get() + Vec2::new(LABEL_WIDTH + 4.0 * CELL_WIDTH - 3.0, 2.5 * ROW_HEIGHT);
+        let right = end + Vec2::new(CELL_WIDTH, 0.0);
+        assert!(run(vec![Event::PointerMoved(end), button(end, true)]).is_none());
+        assert!(run(vec![Event::PointerMoved(right)]).is_none());
+        let Some(Action::Edit(FrameCommand::EditTag { index, tag })) =
+            run(vec![button(right, false)])
+        else {
+            panic!("dropping a tag end should edit its range");
+        };
+        assert_eq!(index, 1);
+        assert_eq!(
+            (tag.from(), tag.to(), tag.direction()),
+            (2, 4, TagDirection::Reverse)
+        );
+
+        run(vec![Event::PointerMoved(start), button(start, true)]);
+        run(vec![Event::PointerMoved(left)]);
+        document_id.set(2);
+        assert!(run(vec![button(left, false)]).is_none());
     }
 
     #[test]

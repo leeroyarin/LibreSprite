@@ -161,9 +161,9 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
 | Non-adjacent selection | Ctrl-click toggles layers and frames, Shift-click extends, and each range command acts on exactly the selected items. | core `range_pick::timeline_non_adjacent_selection`, with `timeline_pick_kind_change_starts_a_new_range`, `timeline_shift_extends_from_the_anchor` and `timeline_span_takes_missing_coordinates_from_the_pick`; the clicks in ui `timeline::tests::cel_grid_picks_ranges_with_modifiers_and_drags` and a non-adjacent Cut in ui `desktop::timeline_range::cel_range_timeline_focus_routes_cut_to_range_or_canvas` | P31 | Covered |
-| Thumbnails | Thumbnails show at each size and hide when off. | `timeline_thumbnails` | P32 | Ignored (awaiting P32) |
-| First frame number | 0, 1 and another value change only the displayed numbers. | `timeline_first_frame_number` | P32 | Ignored (awaiting P32) |
-| Tag dragging | Resizing a tag from either edge and moving frames into and out of it, with overlapping tags. | `timeline_tag_resize_and_move` | P32 | Ignored (awaiting P32) |
+| Thumbnails | Thumbnails show at each size and hide when off. | `timeline_thumbnails` | P32 | Partial. Off and three sizes implemented. Thumbnail overlay options and live comparison pending. |
+| First frame number | 0, 1 and another value change only the displayed numbers. | `timeline_first_frame_number` | P32 | Partial. Display changes leave frame IDs intact. Profile persistence and live comparison pending. |
+| Tag dragging | Resizing a tag from either edge and moving frames into and out of it, with overlapping tags. | `timeline_tag_resize_and_move` | P32 | Partial. Both handles, overlapping rows and stale drags tested. Moving frames across tags and focus pending. |
 | Playback options | Play once, play all, rewind on stop and play subtags, crossed with tag direction and repeat. | `playback_options` | P32 | Ignored (awaiting P32) |
 | Tag groups | Tag groups and the "+" popup on frames. | `timeline_tag_groups` | P32 | Observe first (10) |
 | Dropped files | Dropping an image or a sequence onto a layer and frame. | `timeline_file_drop` | P32 | Ignored (awaiting P32) |
