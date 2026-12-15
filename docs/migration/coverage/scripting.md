@@ -150,3 +150,37 @@
 | Presets capture and apply each tool's settings by ID | `tools::presets::tests::captured_settings_apply_to_fresh_tools_by_id`, `tools::presets::tests::apply_copies_the_ink_and_its_opacity`, `tools::presets::tests::default_presets_start_with_the_pencil_and_libresprite_colors` |
 | Desktop runs get the user's tools and colors, and the studio passes them to runs, events and dialog input | `script_run::tests::runs_get_the_tools_and_colors_the_user_has_set`, `scripting::desktop::tests::runs_and_dialog_input_take_the_presets_they_are_given`, `thread::tests::events_and_dialog_input_draw_with_the_presets_of_their_target` |
 | Not covered: a check by eye in a running desktop build | — |
+
+## A14 script formats coverage
+
+| Behaviour | Tests |
+| --- | --- |
+| `registerFormat` usage message and `null` (arrays included), extensions split with empty parts dropped, only `true` booleans count, `new File()` | `formats::register_format_checks_its_spec_and_permissions` |
+| Loading formats need fs.read and saving formats fs.write | `formats::loading_and_saving_formats_need_the_file_permissions` |
+| Replies and errors settle requests; unknown IDs and `resetWatchdog` print LibreSprite's lines | `formats::replies_settle_requests_and_unknown_ids_are_reported` |
+| `onLoad` replies are checked in LibreSprite's order with its messages | `formats::load_replies_are_checked_in_libresprites_order` |
+| Replies build one layer with a cel per frame; RGB, GRAYA and subarrays; background without alpha | `formats::load_replies_build_one_layer_with_a_cel_per_frame` |
+| Indexed replies keep per-frame palettes and the transparent index | `formats::indexed_replies_keep_palettes_and_the_transparent_index` |
+| Saves receive each visible frame in the sprite's format: RGBA, GRAY, INDEXED with palette | `formats::saves_receive_each_frame_rendered_in_the_sprite_format` |
+| File bytes arrive as a `Uint8Array` | `formats::byte_event_arguments_arrive_as_uint8_arrays` |
+| Dialog input reaches a running activation through its inbox; leftovers are handed back | `formats::inbox_input_reaches_the_running_activation` |
+| Codec events carry the request ID, path and bytes | `scripting::formats::tests::codec_events_carry_the_request_the_file_and_its_bytes` |
+| The watchdog: no reply times out, `resetWatchdog` keeps a slow codec alive, a wait without resets runs out inside the activation | `scripting::formats::tests::a_codec_that_never_replies_times_out_after_its_activation`, `scripting::formats::tests::reset_watchdog_keeps_a_slow_codec_alive`, `scripting::formats::tests::a_codec_that_waits_without_resetting_runs_out_while_its_loop_waits`, `scripting::formats::tests::sweep_fails_only_requests_whose_watchdog_ran_out` |
+| Codec errors, handler errors, byte replies to a load and unreadable files fail the request; a load-only format refuses saves | `scripting::formats::tests::codec_errors_and_handler_errors_fail_the_request` |
+| Saves write the reply atomically and check its type; capabilities follow the registration | `scripting::formats::tests::saves_write_the_reply_and_check_its_type` |
+| Built-in formats come first; extensions match case-insensitively; registering again replaces | `scripting::formats::tests::built_in_formats_come_first_and_registering_again_replaces` |
+| Replies settle a request once | `scripting::formats::tests::replies_settle_their_request_once` |
+| Quitting fails every waiting request | `scripting::formats::tests::cancel_all_fails_every_waiting_request` |
+| A finished or abandoned request stops its codec and leaves the table, so the next request is served | `scripting::formats::tests::a_finished_or_abandoned_request_stops_its_codec` |
+| After a request, input on the codec script's dialogs is delivered as usual | `scripting::formats::tests::dialog_input_after_a_request_reaches_the_script_as_usual` |
+| The scripting thread never waits for itself | `scripting::formats::tests::the_scripting_thread_never_waits_for_itself` |
+| `c_array.js`'s export dialog opens during the save, outlasts the watchdog, and its Export input finishes the save | `scripting::formats::tests::dialog_input_reaches_a_codec_that_waits_for_it` |
+| `ppm.js` saves the first frame as PPM and PGM and opens both through batch | `script_formats::ppm_js_saves_the_first_frame_and_opens_ppm_and_pgm` |
+| `ppm.js` reads header comments and reports truncated and foreign files | `script_formats::ppm_js_reads_header_comments_and_reports_bad_files` |
+| `c_array.js` round trips with default and stored options (RGB565, little-endian, per frame) | `script_formats::c_array_js_round_trips_with_stored_options` |
+| Unregistered extensions fail as before | `script_formats::extensions_without_a_registered_format_still_fail_as_before` |
+| Desktop pickers, the Open picker included, list the formats that open or save | `script_format::tests::the_pickers_list_the_formats_that_open_or_save` |
+| A slow desktop request does not hold up the others | `script_format::tests::a_slow_codec_does_not_hold_up_the_others` |
+| Desktop Open waits for the codec, then adds the document and records it as recent; errors open nothing; other files open as before | `script_format::tests::opening_waits_for_the_codec_then_adds_the_document`, `script_format::tests::a_codec_error_is_shown_and_opens_nothing`, `script_format::tests::other_files_open_as_before` |
+| Desktop Export and Repeat Last Export send the sprite to the codec | `script_format::tests::exports_send_every_frame_to_the_codec_and_repeat` |
+| Not covered: a check by eye in a running desktop build, and boot-time registration (A15) | — |

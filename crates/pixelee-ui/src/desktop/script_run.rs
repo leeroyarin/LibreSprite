@@ -43,6 +43,8 @@ pub struct ScriptRunner {
     /// copy of a document and its file.
     #[cfg(feature = "scripting")]
     pub dialog_input: DialogInputFn,
+    /// The file formats scripts registered.
+    pub formats: super::ScriptFormats,
 }
 
 /// Sends dialog input to a script; see [`ScriptRunner::dialog_input`].
@@ -163,6 +165,7 @@ impl Editor {
     pub(super) fn script_run_ui(&mut self, ctx: &egui::Context) {
         #[cfg(feature = "scripting")]
         self.script_dialogs_ui(ctx);
+        self.poll_format_tasks(ctx);
         match self.script_run.take() {
             None => {}
             Some(ScriptRun::Asking {
@@ -372,6 +375,7 @@ mod tests {
             dialog_changes: Vec::new,
             #[cfg(feature = "scripting")]
             dialog_input: |_, _, _, _| unreachable!("no dialogs in these tests"),
+            formats: crate::desktop::ScriptFormats::NONE,
         };
         Editor::with_profile(Vec::new(), None, Some(runner), None, String::new())
     }

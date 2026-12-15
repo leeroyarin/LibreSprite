@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+pub mod formats;
 pub mod grants;
 pub mod native;
 pub(crate) mod thread;

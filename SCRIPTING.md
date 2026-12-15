@@ -1519,6 +1519,75 @@ In Pixelee:
    - `antialias` defaults to off.
 
 
+# global file [class File]
+## No Properties.
+
+## Methods:
+ - registerFormat(spec):
+   Registers a file format whose codec is the calling script. `spec` is
+   an object:
+   - `name`: The display name, such as "PPM/PGM".
+   - `extensions`: Comma-separated extensions without dots, such as
+     "ppm,pgm".
+   - `load`, `save`: `true` if the format opens or saves files. A format
+     that loads needs the fs.read permission and one that saves needs
+     fs.write.
+
+   Registering again from the same script replaces its format. The built-in
+   formats come first: a script cannot take over one of their extensions.
+   A missing or empty `name` or `extensions` prints the usage to the
+   console and returns `null`.
+
+ - onLoad(id, result):
+   Answers the `format_load` request `id`. `result` is `{frames: [...]}` or
+   a single frame. Each frame has `width`, `height`, `format` ("RGBA",
+   "RGB", "GRAYA" or "INDEXED") and `data`, a `Uint8Array` of
+   `width * height` pixels of 4, 3, 2 or 1 bytes. Indexed frames may add
+   `palette`, an array of 1-256 colors with red in the low byte, and
+   `transparentIndex`. All frames share one size and pixel format. Frames
+   without alpha (RGB, or indexed without `transparentIndex`) load as a
+   background layer.
+
+ - onSave(id, bytes):
+   Answers the `format_save` request `id` with the file's bytes, a
+   `Uint8Array`.
+
+ - onLoadError(id, message), onSaveError(id, message):
+   Fails request `id`; the user sees "Error: " followed by `message`.
+
+ - resetWatchdog(id):
+   Restarts request `id`'s two-second watchdog. A codec that waits, for a
+   timer or a dialog, calls it at least once every two seconds.
+
+An unknown or already answered `id` prints a message to the console.
+
+Opening or saving a file with a registered extension raises
+`format_load(id, path, bytes)` or `format_save(id, path, frames)` to the
+registering script's event handler. A save receives each frame rendered in
+the sprite's pixel format: "RGBA", "GRAY" (one value byte per pixel) or
+"INDEXED" (with `palette` and `transparentIndex`). A request fails with
+"format codec did not reply (timeout)" when its watchdog runs out.
+
+In Pixelee:
+   - The watchdog counts only while the script's event loop waits, as in
+     LibreSprite, so a codec that works without a break is not cut off.
+     When the event handler returns without answering, the rest of the
+     two seconds still applies; when it throws, the request fails with
+     its error at once.
+   - Formats join Open and Export in the desktop, and `--save-as` and
+     opened files in batch. Export saves every frame to a script format.
+     The desktop waits for the codec without blocking, so its dialogs
+     stay usable.
+   - While a codec runs, input on its script's dialogs reaches it at once.
+   - The codec's event runs without an active sprite, and changes it makes
+     to documents are dropped.
+   - A script format cannot be used from a script on the scripting thread;
+     the call fails instead of waiting for itself. `sprite.save` and
+     `sprite.saveAs` are not available to scripts yet.
+   - Scripts register their formats when they run: until boot scripts
+     (`///listen app_boot`) are ported, run `ppm.js` or `c_array.js` first,
+     for example with `--script ppm.js` before `--save-as out.ppm`.
+
 # Script Events
 
 Scripts register for events in the leading `///` comment block at the top

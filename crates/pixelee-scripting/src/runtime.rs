@@ -290,6 +290,7 @@ pub(crate) fn settle(context: &mut Context, tasks: &Receiver<Task>) -> Result<()
 fn drive(context: &mut Context, tasks: &Receiver<Task>) -> Result<(), Error> {
     loop {
         context.run_jobs().map_err(js_error)?;
+        crate::deliver_inbox(context)?;
         let (cancelled, due, alive, next) = {
             let state = host(context).map_err(js_error)?;
             let mut state = state.borrow_mut();
@@ -324,6 +325,7 @@ fn drive(context: &mut Context, tasks: &Receiver<Task>) -> Result<(), Error> {
         if !alive {
             return Ok(());
         }
+        crate::yielding(context)?;
         let wait = next.map_or(POLL, |due| {
             due.saturating_duration_since(Instant::now()).min(POLL)
         });

@@ -367,8 +367,7 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                 if verbose {
                     eprintln!("Opening {}", path.display());
                 }
-                let project =
-                    Project::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+                let project = open_project(&path)?;
                 let mut editor = Document::new(project);
                 if filters.all_layers {
                     editor.session_mut().show_all_layers()?;
@@ -694,6 +693,13 @@ fn save(
             }
         } else {
             let destination = atlas::filename(pattern, path, name, "", "", None, None);
+            #[cfg(feature = "scripting")]
+            if let Some(job) = crate::scripting::formats::start_save(&copy, Path::new(&destination))
+            {
+                job.wait()
+                    .map_err(|error| format!("{destination}: {error}"))?;
+                continue;
+            }
             doc.editor
                 .session()
                 .save_copy(&copy, Path::new(&destination))
@@ -701,6 +707,20 @@ fn save(
         }
     }
     Ok(())
+}
+
+/// Opens `path`, through the script format for its extension when one
+/// handles it.
+fn open_project(path: &Path) -> Result<Project> {
+    #[cfg(feature = "scripting")]
+    if let Some(job) = crate::scripting::formats::start_load(path) {
+        let sprite = job
+            .wait()
+            .map_err(|error| format!("{}: {error}", path.display()))?
+            .ok_or("a script format load gave no sprite")?;
+        return Ok(Project::new(sprite));
+    }
+    Ok(Project::open(path).map_err(|error| format!("{}: {error}", path.display()))?)
 }
 
 fn numbered_path(path: &Path, frame: u16, use_suffix: bool) -> Result<PathBuf> {

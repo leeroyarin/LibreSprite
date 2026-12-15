@@ -95,6 +95,7 @@ fn editor() -> Editor {
         start: |_, _, _, _| Err("no runs in these tests".into()),
         dialog_changes: take_changes,
         dialog_input,
+        formats: crate::desktop::ScriptFormats::NONE,
     };
     Editor::with_profile(Vec::new(), None, Some(runner), None, String::new())
 }

@@ -9,7 +9,7 @@ use super::{Job, read_script};
 use pixelee_editor::tools::ToolPresets;
 use pixelee_editor::{Document, ScriptEdit};
 use pixelee_scripting::{Access, DialogChange, DialogInput, Permission};
-use pixelee_ui::{ScriptRunner, ScriptTask};
+use pixelee_ui::{FormatTask, ScriptFormatInfo, ScriptFormats, ScriptRunner, ScriptTask};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -21,6 +21,34 @@ pub fn runner() -> ScriptRunner {
         start,
         dialog_changes,
         dialog_input,
+        formats: ScriptFormats {
+            list: format_list,
+            open: |path| {
+                super::formats::start_load(path).map(|job| Box::new(job) as Box<dyn FormatTask>)
+            },
+            save: |sprite, path| {
+                super::formats::start_save(sprite, path)
+                    .map(|job| Box::new(job) as Box<dyn FormatTask>)
+            },
+        },
+    }
+}
+
+fn format_list() -> Vec<ScriptFormatInfo> {
+    super::formats::formats()
+        .into_iter()
+        .map(|format| ScriptFormatInfo {
+            name: format.name,
+            extensions: format.extensions,
+            load: format.load,
+            save: format.save,
+        })
+        .collect()
+}
+
+impl FormatTask for super::formats::FormatJob {
+    fn poll(&mut self) -> Option<Result<Option<pixelee_core::Sprite>, String>> {
+        super::formats::FormatJob::poll(self)
     }
 }
 

@@ -28,7 +28,7 @@ fn platform(context: &Context) -> JsResult<Rc<dyn crate::Platform>> {
     Ok(host(context)?.borrow().platform.clone())
 }
 
-fn allowed(context: &Context, permission: Permission) -> JsResult<bool> {
+pub(crate) fn allowed(context: &Context, permission: Permission) -> JsResult<bool> {
     Ok(host(context)?.borrow().access.allows(permission))
 }
 

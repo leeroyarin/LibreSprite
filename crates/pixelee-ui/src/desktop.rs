@@ -4,6 +4,7 @@ mod canvas;
 mod frame_host;
 mod handles;
 mod layout;
+mod script_format;
 mod script_run;
 #[cfg(test)]
 mod timeline_range;
@@ -67,6 +68,7 @@ impl DroppedFile for SdlDroppedFile {
     }
 }
 
+pub use script_format::{FormatTask, ScriptFormatInfo, ScriptFormats};
 pub use script_run::{ScriptRunner, ScriptTask};
 
 pub enum SheetOperation {
@@ -1195,6 +1197,8 @@ struct Editor {
     script_run: Option<script_run::ScriptRun>,
     #[cfg(feature = "scripting")]
     script_dialogs: script_run::ScriptDialogs,
+    /// Script codec requests for files being opened or exported.
+    format_tasks: Vec<script_format::Pending>,
     timeline_visible: bool,
     layout_mode: layout::Mode,
     layout: layout::Preferences,
@@ -1330,6 +1334,7 @@ impl Editor {
             script_run: None,
             #[cfg(feature = "scripting")]
             script_dialogs: Default::default(),
+            format_tasks: Vec::new(),
             timeline_visible: true,
             layout_mode: layout::Mode::default(),
             layout,
@@ -1655,6 +1660,9 @@ impl Editor {
             self.record_recent(&path);
             return true;
         }
+        if self.open_with_script_format(&path) {
+            return true;
+        }
         match Project::open(&path) {
             Ok(project) => {
                 self.status.clear();
@@ -1773,8 +1781,18 @@ impl Editor {
         self.sync_background_color();
     }
 
+    /// The extensions the Open picker shows, script formats included.
+    fn open_dialog_extensions(&self) -> Vec<String> {
+        let mut extensions: Vec<String> = open_picker_extensions()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        extensions.extend(self.script_open_extensions());
+        extensions
+    }
+
     fn open_dialog(&mut self, window: Option<&Window>) {
-        let extensions = open_picker_extensions();
+        let extensions = self.open_dialog_extensions();
         let mut dialog = rfd::FileDialog::new().add_filter("Sprites and images", &extensions);
         if let Some(window) = window {
             dialog = dialog.set_parent(window);
@@ -2044,13 +2062,29 @@ impl Editor {
         let mut dialog = rfd::FileDialog::new()
             .add_filter(png.name(), png.extensions())
             .set_file_name(format!("{name}.{ext}"));
+        let scripted = self.script_save_formats();
+        for format in &scripted {
+            dialog = dialog.add_filter(&format.name, &format.extensions);
+        }
         if let Some(window) = window {
             dialog = dialog.set_parent(window);
         }
         let Some(path) = dialog.save_file() else {
             return;
         };
-        self.export_frame_to(path.with_extension(ext));
+        // A script format keeps its own extension; anything else is a PNG.
+        let chosen = extension(&path);
+        let path = if scripted.iter().any(|format| {
+            format
+                .extensions
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(&chosen))
+        }) {
+            path
+        } else {
+            path.with_extension(ext)
+        };
+        self.export_frame_to(path);
     }
 
     fn export_frame_to(&mut self, path: PathBuf) {
@@ -2063,6 +2097,9 @@ impl Editor {
                 .is_some_and(|current| same_path(current, &path))
         }) {
             self.status = "Choose an export destination that is not open in Pixelee Studio.".into();
+            return;
+        }
+        if self.export_with_script_format(&path) {
             return;
         }
         let doc = self.doc();

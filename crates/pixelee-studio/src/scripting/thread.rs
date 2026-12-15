@@ -16,7 +16,7 @@ use pixelee_editor::smart_object::SourceCache;
 use pixelee_editor::tools::ToolPresets;
 use pixelee_editor::{Document, ScriptEdit};
 use pixelee_scripting::{
-    Access, Activation, DialogChange, DialogHost, DialogInput, Env, EventArg, Hooks, Input,
+    Access, Activation, DialogChange, DialogHost, DialogInput, Env, EventArg, Hooks, Inbox, Input,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -111,6 +111,9 @@ pub(crate) enum Event {
     Str(String),
     Num(f64),
     Bool(bool),
+    Bytes(Vec<u8>),
+    /// A sprite whose frames the script receives as `format_save` frames.
+    Frames(Box<Sprite>),
 }
 
 /// A script run: the source, who may do what, and its document.
@@ -181,6 +184,9 @@ enum Request {
         target: Target,
         cancel: Arc<AtomicBool>,
         reply: Sender<Outcome>,
+        /// The codec request the event carries, whose watchdog starts when
+        /// the event is delivered.
+        codec: Option<i32>,
     },
     #[allow(dead_code, reason = "Rescan scripts (A15) forgets environments")]
     Forget {
@@ -195,11 +201,17 @@ enum Request {
     Stop,
 }
 
+/// The script whose codec activation is running, with its inbox.
+type Live = Arc<Mutex<Option<(PathBuf, Inbox)>>>;
+
 /// A handle to a scripting thread.
 pub(crate) struct ScriptThread {
     requests: Sender<Request>,
     /// The cancel flag of the activation running now, so a stop can end it.
     current: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// The script whose codec activation is running, and its inbox, so
+    /// input on its dialogs reaches the codec waiting for it.
+    live: Live,
     /// Set by a stop, so it overtakes the requests queued before it.
     stopping: Arc<AtomicBool>,
     stopped: Receiver<()>,
@@ -214,18 +226,21 @@ impl ScriptThread {
         let (presenter, presented) = channel();
         let current = Arc::new(Mutex::new(None));
         let running = current.clone();
+        let live: Live = Arc::default();
+        let serving = live.clone();
         let stopping = Arc::new(AtomicBool::new(false));
         let stop = stopping.clone();
         std::thread::Builder::new()
             .name("pixelee-scripting".into())
             .stack_size(SCRIPT_STACK)
             .spawn(move || {
-                serve(&receiver, &running, &stop, &presenter);
+                serve(&receiver, &running, &stop, &presenter, &serving);
                 let _ = done.send(());
             })?;
         Ok(Self {
             requests,
             current,
+            live,
             stopping,
             stopped,
             presented,
@@ -260,6 +275,30 @@ impl ScriptThread {
         target: Target,
         cancel: Arc<AtomicBool>,
     ) -> Receiver<Outcome> {
+        self.send_event(script, event, target, cancel, None)
+    }
+
+    /// Queues the codec event of request `codec` for the loaded `script`.
+    /// While it runs, input on the script's dialogs goes straight to it.
+    pub(crate) fn dispatch_codec(
+        &self,
+        script: &Path,
+        event: Vec<Event>,
+        codec: i32,
+        target: Target,
+        cancel: Arc<AtomicBool>,
+    ) -> Receiver<Outcome> {
+        self.send_event(script, event, target, cancel, Some(codec))
+    }
+
+    fn send_event(
+        &self,
+        script: &Path,
+        event: Vec<Event>,
+        target: Target,
+        cancel: Arc<AtomicBool>,
+        codec: Option<i32>,
+    ) -> Receiver<Outcome> {
         let (reply, outcome) = channel();
         let request = Request::Dispatch {
             script: script.to_path_buf(),
@@ -267,6 +306,7 @@ impl ScriptThread {
             target,
             cancel,
             reply: reply.clone(),
+            codec,
         };
         if let Err(error) = self.send(request) {
             let _ = reply.send(Err(error));
@@ -288,6 +328,17 @@ impl ScriptThread {
         cancel: Arc<AtomicBool>,
     ) -> Receiver<Outcome> {
         let (reply, outcome) = channel();
+        {
+            let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some((running, inbox)) = &*live
+                && running == script
+            {
+                // A codec waits for this input; its activation applies it.
+                inbox.send(input);
+                let _ = reply.send(Ok(None));
+                return outcome;
+            }
+        }
         let request = Request::Input {
             script: script.to_path_buf(),
             input,
@@ -356,8 +407,12 @@ fn serve(
     current: &Mutex<Option<Arc<AtomicBool>>>,
     stopping: &AtomicBool,
     presenter: &Sender<Presented>,
+    live: &Live,
 ) {
     let mut envs: HashMap<PathBuf, Env> = HashMap::new();
+    let set_live = |running: Option<(PathBuf, Inbox)>| {
+        *live.lock().unwrap_or_else(PoisonError::into_inner) = running;
+    };
     let set_current = |cancel: Option<&Arc<AtomicBool>>| {
         *current.lock().unwrap_or_else(PoisonError::into_inner) = cancel.cloned();
     };
@@ -379,11 +434,27 @@ fn serve(
                 target,
                 cancel,
                 reply,
+                codec,
             } => {
                 set_current(Some(&cancel));
                 let outcome = match envs.get_mut(&script) {
-                    Some(env) => deliver(env, &event, &target, cancel)
-                        .map_err(|error| format!("{}: {error}", script.display())),
+                    Some(env) => {
+                        if let Some(id) = codec {
+                            set_live(Some((script.clone(), env.inbox())));
+                            super::formats::arm(id);
+                        }
+                        let outcome = deliver(env, &event, &target, cancel.clone())
+                            .map_err(|error| format!("{}: {error}", script.display()));
+                        if codec.is_some() {
+                            set_live(None);
+                            // Input that came as the codec ended still reaches the script.
+                            let target = Target::default();
+                            for input in env.take_inbox() {
+                                let _ = env.deliver(&input, target.activation("", cancel.clone()));
+                            }
+                        }
+                        outcome
+                    }
                     None => Err(format!("{}: the script is not loaded", script.display())),
                 };
                 set_current(None);
@@ -499,6 +570,7 @@ fn start(envs: &mut HashMap<PathBuf, Env>, run: Run, presenter: &Sender<Presente
         range: target.range.clone(),
         edits: Some(Box::new(target.edits())),
         tools: Some(Box::new(target.tools())),
+        formats: Some(Box::new(super::formats::StudioFormats)),
         console: console.map(|console| console as pixelee_scripting::Console),
         platform: Some(Box::new(super::native::NativePlatform::new())),
         access,
@@ -541,6 +613,8 @@ fn deliver(
             Event::Str(text) => EventArg::Str(text),
             Event::Num(number) => EventArg::Num(*number),
             Event::Bool(flag) => EventArg::Bool(*flag),
+            Event::Bytes(bytes) => EventArg::Bytes(bytes),
+            Event::Frames(sprite) => EventArg::Frames(sprite),
         })
         .collect();
     let filename = target.filename();
@@ -575,6 +649,7 @@ pub(crate) fn take_presented() -> Vec<Presented> {
 /// Stops the app's scripting thread, if it started: the running
 /// activation is cancelled and every environment dropped.
 pub(crate) fn shut_down() {
+    super::formats::cancel_all();
     let thread = SHARED.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some(thread) = thread {
         thread.stop(Duration::from_secs(2));

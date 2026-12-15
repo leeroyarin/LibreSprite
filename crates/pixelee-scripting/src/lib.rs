@@ -4,6 +4,7 @@
 
 mod command;
 mod dialog;
+mod file;
 mod host_api;
 mod permissions;
 mod platform;
@@ -27,15 +28,17 @@ use boa_engine::{
     vm::RuntimeLimits,
 };
 use pixelee_core::{CelRange, Depth, Layer, LayerId, Sprite};
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 pub use dialog::{
     DialogAction, DialogChange, DialogHost, DialogId, DialogInput, DialogView, InputValue, Widget,
     WidgetKind,
 };
+pub use file::{CodecReply, FormatHost, MAX_CODEC_FRAMES, ScriptFormat};
 pub use host_api::USER_AGENT;
 pub use permissions::{Access, Permission, Permissions, requested};
 pub use platform::{
@@ -74,6 +77,9 @@ pub struct Hooks {
     pub dialogs: Option<Box<dyn DialogHost>>,
     /// Runs `tools` calls; without it they throw.
     pub tools: Option<Box<dyn ToolHost>>,
+    /// Keeps the formats the script registers and answers their requests;
+    /// without it `file.registerFormat` registers nothing.
+    pub formats: Option<Box<dyn FormatHost>>,
 }
 
 const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
@@ -93,6 +99,9 @@ pub(crate) struct Host {
     pub(crate) range: Option<CelRange>,
     pub(crate) edits: Option<Box<dyn EditHost>>,
     pub(crate) tools: Option<Box<dyn ToolHost>>,
+    pub(crate) formats: Option<Box<dyn FormatHost>>,
+    /// Dialog input that arrived while an activation was running.
+    pub(crate) inbox: Arc<Mutex<VecDeque<DialogInput>>>,
     pub(crate) console: Option<Console>,
     pub(crate) platform: Rc<dyn Platform>,
     pub(crate) access: Access,
@@ -124,6 +133,29 @@ pub enum EventArg<'a> {
     Str(&'a str),
     Num(f64),
     Bool(bool),
+    /// A `Uint8Array`.
+    Bytes(&'a [u8]),
+    /// The frames of a sprite, rendered as `format_save` descriptors.
+    Frames(&'a Sprite),
+}
+
+/// Hands dialog input to an activation that is running, from any thread.
+#[derive(Clone)]
+pub struct Inbox {
+    queue: Arc<Mutex<VecDeque<DialogInput>>>,
+    wake: std::sync::mpsc::Sender<runtime::Task>,
+}
+
+impl Inbox {
+    /// Queues `input` for the running activation, which delivers it the next
+    /// time its event loop goes round.
+    pub fn send(&self, input: DialogInput) {
+        self.queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(input);
+        let _ = self.wake.send(Box::new(|_| Ok(())));
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -201,6 +233,7 @@ pub struct Env {
     tasks: std::sync::mpsc::Receiver<runtime::Task>,
     /// The steps the last activation marked.
     steps: Steps,
+    inbox: Inbox,
 }
 
 impl Env {
@@ -217,6 +250,7 @@ impl Env {
             cancel,
             dialogs,
             tools,
+            formats,
         } = hooks;
         let (sender, tasks) = std::sync::mpsc::channel();
         if input.source.len() > MAX_SCRIPT_BYTES {
@@ -235,6 +269,11 @@ impl Env {
             .ok_or_else(|| Error("failed to allocate event handler symbol".to_owned()))?;
         let command_params_sym = JsSymbol::new(Some(js_string!("pixelee.commandParams")))
             .ok_or_else(|| Error("failed to allocate command params symbol".to_owned()))?;
+        let queue: Arc<Mutex<VecDeque<DialogInput>>> = Arc::default();
+        let inbox = Inbox {
+            queue: queue.clone(),
+            wake: sender.clone(),
+        };
         let host_state = Host {
             sprite: input.sprite.cloned(),
             filename: input.filename.to_owned(),
@@ -250,6 +289,8 @@ impl Env {
             range: range.filter(|range| input.sprite.is_some() && !range.is_empty()),
             edits,
             tools,
+            formats,
+            inbox: queue.clone(),
             console,
             platform: platform.map_or_else(|| Rc::new(NoPlatform) as Rc<dyn Platform>, Rc::from),
             access,
@@ -269,7 +310,24 @@ impl Env {
             event_handler_sym,
             tasks,
             steps: Steps::default(),
+            inbox,
         })
+    }
+
+    /// Hands dialog input to this script's activation while it runs.
+    pub fn inbox(&self) -> Inbox {
+        self.inbox.clone()
+    }
+
+    /// Dialog input sent through [`Env::inbox`] that the last activation
+    /// ended before delivering.
+    pub fn take_inbox(&mut self) -> Vec<DialogInput> {
+        self.inbox
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+            .collect()
     }
 
     /// Runs `source`, its `"init"` and `events`, and returns the sprite it
@@ -491,14 +549,20 @@ pub(crate) fn dispatch_event(
     if !handler_obj.is_callable() {
         return Ok(JsValue::undefined());
     }
-    let js_args: Vec<JsValue> = args
-        .iter()
-        .map(|arg| match *arg {
+    let mut js_args = Vec::with_capacity(args.len());
+    for arg in args {
+        js_args.push(match *arg {
             EventArg::Str(s) => JsString::from(s).into(),
             EventArg::Num(n) => n.into(),
             EventArg::Bool(b) => b.into(),
-        })
-        .collect();
+            EventArg::Bytes(bytes) => boa_engine::object::builtins::JsUint8Array::from_iter(
+                bytes.iter().copied(),
+                context,
+            )?
+            .into(),
+            EventArg::Frames(sprite) => file::save_frames(sprite, context)?,
+        });
+    }
     handler_obj.call(&JsValue::undefined(), &js_args, context)
 }
 
@@ -525,6 +589,7 @@ fn install_api(context: &mut Context) -> JsResult<()> {
     // LibreSprite assigns `globalThis.tools`, so scripts may replace it.
     let tools_obj = tools::build_tools_object(context);
     context.register_global_property(js_string!("tools"), tools_obj, Attribute::all())?;
+    file::install(context)?;
 
     context.register_global_callable(
         js_string!("setEventHandler"),
@@ -695,6 +760,61 @@ pub(crate) fn critical(_: &JsValue, args: &[JsValue], context: &mut Context) -> 
     let mut state = host(context)?.borrow_mut();
     state.critical_depth = state.critical_depth.saturating_sub(1);
     result
+}
+
+/// Delivers the dialog input that arrived while the activation runs, as
+/// LibreSprite delivers dialog events while a script's work is pending.
+pub(crate) fn deliver_inbox(context: &mut Context) -> Result<(), Error> {
+    loop {
+        let raised = {
+            let state = host(context).map_err(js_error)?;
+            let mut state = state.borrow_mut();
+            let state = &mut *state;
+            let next = state
+                .inbox
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop_front();
+            let Some(input) = next else {
+                return Ok(());
+            };
+            (
+                state.dialogs.apply(&input, &mut state.storage),
+                state.event_handler_sym.clone(),
+            )
+        };
+        let (Some((name, size)), symbol) = raised else {
+            continue;
+        };
+        let result = match size {
+            Some((width, height)) => dispatch_event(
+                context,
+                &symbol,
+                &[
+                    EventArg::Str(&name),
+                    EventArg::Num(f64::from(width)),
+                    EventArg::Num(f64::from(height)),
+                ],
+            ),
+            None => dispatch_event(context, &symbol, &[EventArg::Str(&name)]),
+        };
+        if let Err(error) = result {
+            runtime::report(context, &error);
+        }
+        context.run_jobs().map_err(js_error)?;
+    }
+}
+
+/// Runs when the activation's event loop is about to wait: the dialogs it
+/// changed are shown, and the format watchdog runs.
+pub(crate) fn yielding(context: &mut Context) -> Result<(), Error> {
+    let state = host(context).map_err(js_error)?;
+    let mut state = state.borrow_mut();
+    state.dialogs.flush();
+    if let Some(formats) = state.formats.as_mut() {
+        formats.tick();
+    }
+    Ok(())
 }
 
 pub(crate) fn getter(
