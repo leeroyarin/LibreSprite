@@ -184,3 +184,28 @@
 | Desktop Open waits for the codec, then adds the document and records it as recent; errors open nothing; other files open as before | `script_format::tests::opening_waits_for_the_codec_then_adds_the_document`, `script_format::tests::a_codec_error_is_shown_and_opens_nothing`, `script_format::tests::other_files_open_as_before` |
 | Desktop Export and Repeat Last Export send the sprite to the codec | `script_format::tests::exports_send_every_frame_to_the_codec_and_repeat` |
 | Not covered: a check by eye in a running desktop build, and boot-time registration (A15) | — |
+
+## A15 Scripts menu and boot coverage
+
+| Behaviour | Tests |
+| --- | --- |
+| `///listen` lines are read as LibreSprite's `scanScript` reads them: only the leading `///` block, keys without case, a space after the slashes, empty events from double spaces, non-scripts and folders refused | `scripting::scripts::tests::listen_lines_are_read_as_libresprite_reads_them` |
+| Names sort as LibreSprite's `compare_filenames`: numbers by value, no case, shorter first | `scripting::scripts::tests::names_compare_as_libresprite_compares_file_names` |
+| Scans list folders first, the user folder before the bundled one, skip other files, collect each script's events, and replace the hooks | `scripting::scripts::tests::scans_list_folders_first_and_collect_listen_hooks` |
+| Install copies a script into the folder, creating it, and installing a script from the folder keeps it | `scripting::scripts::tests::installs_copy_the_script_into_the_folder` |
+| Bundled scripts are found in the install layouts beside the executable | `scripting::scripts::tests::bundled_scripts_sit_beside_the_executable` |
+| An event loads a listening script once per scan; a script that fails to load gets no event; a rescan loads it again; lookups canonicalize the path | `scripting::scripts::tests::events_load_listening_scripts_once_per_scan` |
+| Batch runs raise `app_boot` for listening user scripts before other options, grant their permissions with a warning once, and leave other scripts alone | `script_menu::batch_runs_raise_app_boot_for_listening_user_scripts_first` |
+| The bundled `ppm.js` beside the program registers at startup, so `--save-as out.ppm` writes PPM bytes; batch runs do not create the user scripts folder | `script_menu::bundled_formats_beside_the_executable_register_at_startup` |
+| Desktop startup builds the menu and queues `app_boot` | `script_menu::tests::startup_builds_the_menu_and_queues_app_boot` |
+| Desktop boot events run each script first through the permission prompt, then reach it; a cancelled prompt or failed run drops that script's event; loaded scripts are not run again | `script_menu::tests::boot_events_load_each_script_then_reach_it` |
+| Rescan forgets which scripts ran | `script_menu::tests::rescan_forgets_which_scripts_ran` |
+| Event edits are one undo step on their document, and event errors are shown | `script_menu::tests::event_results_reach_their_document` |
+| Events wait while another script runs or dialog input waits | `script_menu::tests::events_wait_for_other_scripts` |
+| The studio menu keeps folders and their scripts; an extension installs into the profile `skins` folder once, and says when the build cannot extract it | `scripting::desktop::tests::the_menu_keeps_folders_and_their_scripts`, `scripting::desktop::tests::extensions_install_into_the_profile_skins_once` |
+| Opening a `.js` file installs it, rescans, and opens the permission prompt only when the script asks for permissions; failures are shown | `script_menu::tests::installing_copies_rescans_and_asks_for_permissions` |
+| Opening a `.aseprite-extension` installs it and reports where, or why not | `script_menu::tests::extensions_install_from_open` |
+| Without scripting, `.js` files open as files and nothing boots | `script_menu::tests::without_a_runner_scripts_open_as_files_and_nothing_boots` |
+| Packages carry `data/scripts`, and a packaged batch run saves through `ppm.js` | `packaging/pixelee/check-package.ps1` |
+| Mutation testing: 47 of 49 hand mutants fail a test; the canvas refresh after an event edit and the repaint request while events wait are not observable headlessly | — |
+| Not covered: a check by eye in a running desktop build, and extraction of a real `.aseprite-extension` in a desktop build | — |

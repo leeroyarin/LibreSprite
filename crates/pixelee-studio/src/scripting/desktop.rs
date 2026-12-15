@@ -9,7 +9,10 @@ use super::{Job, read_script};
 use pixelee_editor::tools::ToolPresets;
 use pixelee_editor::{Document, ScriptEdit};
 use pixelee_scripting::{Access, DialogChange, DialogInput, Permission};
-use pixelee_ui::{FormatTask, ScriptFormatInfo, ScriptFormats, ScriptRunner, ScriptTask};
+use pixelee_ui::{
+    FormatTask, ScriptFolders, ScriptFormatInfo, ScriptFormats, ScriptMenuEntry, ScriptRunner,
+    ScriptTask,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -31,7 +34,86 @@ pub fn runner() -> ScriptRunner {
                     .map(|job| Box::new(job) as Box<dyn FormatTask>)
             },
         },
+        folders: ScriptFolders {
+            rescan: || menu(super::scripts::scan(&super::scripts::folders(true))),
+            folder: || {
+                let folder = super::scripts::user_folder()?;
+                std::fs::create_dir_all(&folder).ok()?;
+                Some(folder)
+            },
+            install: super::scripts::install,
+            listeners: super::scripts::listeners,
+            loaded: super::scripts::is_loaded,
+            dispatch,
+            install_extension,
+        },
     }
+}
+
+fn menu(entries: Vec<super::scripts::Entry>) -> Vec<ScriptMenuEntry> {
+    entries
+        .into_iter()
+        .map(|entry| ScriptMenuEntry {
+            name: entry.name,
+            path: entry.path,
+            children: entry.children.map(menu),
+        })
+        .collect()
+}
+
+/// Sends `event` to the loaded `script` on the scripting thread, against a
+/// copy of the document resolved now.
+fn dispatch(
+    script: &Path,
+    event: &str,
+    document: Option<(&Document, Option<&Path>)>,
+    presets: &ToolPresets,
+) -> Box<dyn ScriptTask> {
+    let target = input_target(document, presets);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let event = vec![thread::Event::Str(event.to_owned())];
+    let result = thread::with_shared(|scripts| {
+        scripts.dispatch(&grants::canonical(script), event, target, cancel.clone())
+    })
+    .unwrap_or_else(|error| {
+        let (reply, result) = mpsc::channel();
+        let _ = reply.send(Err(format!("the scripting thread did not start: {error}")));
+        result
+    });
+    Box::new(Running { result, cancel })
+}
+
+/// Unpacks an `.aseprite-extension` into the profile's skins folder, as
+/// LibreSprite does for theme extensions, unless it is there already.
+fn install_extension(path: &Path) -> Result<PathBuf, String> {
+    let profile = pixelee_ui::user_dir::profile_dir()
+        .ok_or("there is no profile folder to install extensions into")?;
+    install_extension_into(path, &profile)
+}
+
+fn install_extension_into(path: &Path, profile: &Path) -> Result<PathBuf, String> {
+    let name = path
+        .file_stem()
+        .ok_or_else(|| format!("{} is not a file", path.display()))?;
+    let destination = profile.join("skins").join(name);
+    if destination.is_dir() {
+        return Ok(destination);
+    }
+    extract_extension(path, &destination)?;
+    Ok(destination)
+}
+
+#[cfg(feature = "extensions")]
+fn extract_extension(path: &Path, destination: &Path) -> Result<(), String> {
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    crate::extensions::extract(path, destination).map_err(|error| error.to_string())
+}
+
+#[cfg(not(feature = "extensions"))]
+fn extract_extension(_: &Path, _: &Path) -> Result<(), String> {
+    Err("extensions need a build with --features extensions".into())
 }
 
 fn format_list() -> Vec<ScriptFormatInfo> {
@@ -251,6 +333,52 @@ mod tests {
         let error = finish(&mut task).unwrap_err();
         assert!(error.starts_with("job.js: "), "{error}");
         assert!(error.contains("script cancelled"), "{error}");
+    }
+
+    #[test]
+    fn the_menu_keeps_folders_and_their_scripts() {
+        let script = |name: &str| super::super::scripts::Entry {
+            name: name.into(),
+            path: PathBuf::from(name),
+            children: None,
+        };
+        let entries = vec![
+            super::super::scripts::Entry {
+                name: "tools".into(),
+                path: PathBuf::from("tools"),
+                children: Some(vec![script("a.js")]),
+            },
+            script("b.js"),
+        ];
+        let entry = |name: &str, children| ScriptMenuEntry {
+            name: String::from(name),
+            path: PathBuf::from(name),
+            children,
+        };
+        assert_eq!(
+            menu(entries),
+            [
+                entry("tools", Some(vec![entry("a.js", None)])),
+                entry("b.js", None)
+            ]
+        );
+    }
+
+    #[test]
+    fn extensions_install_into_the_profile_skins_once() {
+        let profile = tempfile::tempdir().unwrap();
+        let archive = profile.path().join("theme.aseprite-extension");
+        std::fs::write(&archive, "not an archive").unwrap();
+        let skins = profile.path().join("skins").join("theme");
+        let error = install_extension_into(&archive, profile.path()).unwrap_err();
+        #[cfg(not(feature = "extensions"))]
+        assert!(error.contains("--features extensions"), "{error}");
+        #[cfg(feature = "extensions")]
+        assert!(!error.is_empty());
+        assert!(!skins.exists());
+        // One already there is kept as it is.
+        std::fs::create_dir_all(&skins).unwrap();
+        assert_eq!(install_extension_into(&archive, profile.path()), Ok(skins));
     }
 
     #[test]

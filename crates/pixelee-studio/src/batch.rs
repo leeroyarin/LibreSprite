@@ -350,6 +350,10 @@ struct OpenDocument {
 }
 
 pub fn run(actions: Vec<Action>) -> Result<()> {
+    // LibreSprite's batch mode scans the script folders and raises
+    // `app_boot` first, so the formats bundled scripts register are ready.
+    #[cfg(feature = "scripting")]
+    crate::scripting::scripts::boot_headless();
     let mut options = atlas::Options::default();
     let mut filters = Filters::default();
     let mut documents = Vec::<OpenDocument>::new();

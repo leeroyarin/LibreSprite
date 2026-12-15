@@ -96,6 +96,7 @@ fn editor() -> Editor {
         dialog_changes: take_changes,
         dialog_input,
         formats: crate::desktop::ScriptFormats::NONE,
+        folders: crate::desktop::ScriptFolders::NONE,
     };
     Editor::with_profile(Vec::new(), None, Some(runner), None, String::new())
 }

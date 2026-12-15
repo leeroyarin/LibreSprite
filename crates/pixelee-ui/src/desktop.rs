@@ -5,6 +5,7 @@ mod frame_host;
 mod handles;
 mod layout;
 mod script_format;
+mod script_menu;
 mod script_run;
 #[cfg(test)]
 mod timeline_range;
@@ -69,6 +70,7 @@ impl DroppedFile for SdlDroppedFile {
 }
 
 pub use script_format::{FormatTask, ScriptFormatInfo, ScriptFormats};
+pub use script_menu::{DispatchFn, ScriptFolders, ScriptMenuEntry};
 pub use script_run::{ScriptRunner, ScriptTask};
 
 pub enum SheetOperation {
@@ -1199,6 +1201,10 @@ struct Editor {
     script_dialogs: script_run::ScriptDialogs,
     /// Script codec requests for files being opened or exported.
     format_tasks: Vec<script_format::Pending>,
+    /// The Scripts menu, from the last scan.
+    script_menu: Vec<ScriptMenuEntry>,
+    /// `///listen` events waiting for their scripts.
+    script_events: script_menu::ScriptEvents,
     timeline_visible: bool,
     layout_mode: layout::Mode,
     layout: layout::Preferences,
@@ -1335,6 +1341,8 @@ impl Editor {
             #[cfg(feature = "scripting")]
             script_dialogs: Default::default(),
             format_tasks: Vec::new(),
+            script_menu: Vec::new(),
+            script_events: script_menu::ScriptEvents::default(),
             timeline_visible: true,
             layout_mode: layout::Mode::default(),
             layout,
@@ -1362,6 +1370,9 @@ impl Editor {
                 Err(error) => app.append_status(&format!("Could not load recent files. {error}")),
             }
         }
+        // LibreSprite raises `app_boot` before it opens the command line's
+        // files; here the boot scripts run on the next frames.
+        app.boot_scripts();
         if !paths.is_empty() {
             app.open_paths(paths);
         }
@@ -1659,6 +1670,12 @@ impl Editor {
             self.status.clear();
             self.record_recent(&path);
             return true;
+        }
+        if self.script_runner.is_some() && extension(&path) == "js" {
+            return self.install_script(&path);
+        }
+        if extension(&path) == "aseprite-extension" {
+            return self.install_extension(&path);
         }
         if self.open_with_script_format(&path) {
             return true;
@@ -2858,6 +2875,7 @@ impl Editor {
                     }
                 });
             }
+            self.scripts_menu(ui);
             ui.separator();
             for spec in COMMANDS.iter().filter(|spec| spec.toolbar) {
                 if self.command_available(spec.command)

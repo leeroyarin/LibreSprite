@@ -133,7 +133,7 @@ impl ScriptDialogs {
     /// Queues input for a script. A change or resize replaces the one
     /// still waiting for the same widget or window, so a drag does not pile
     /// up events.
-    fn push(&mut self, script: &Path, input: DialogInput) {
+    pub(in crate::desktop) fn push(&mut self, script: &Path, input: DialogInput) {
         if let Some(last) = self.queue.back_mut()
             && last.input.dialog == input.dialog
             && match (&last.input.action, &input.action) {

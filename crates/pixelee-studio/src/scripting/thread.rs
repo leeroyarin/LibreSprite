@@ -174,10 +174,6 @@ enum Request {
         cancel: Arc<AtomicBool>,
         reply: Sender<Outcome>,
     },
-    #[allow(
-        dead_code,
-        reason = "dialogs (A11), formats (A14) and boot events (A15) send events"
-    )]
     Dispatch {
         script: PathBuf,
         event: Vec<Event>,
@@ -264,10 +260,6 @@ impl ScriptThread {
     }
 
     /// Queues `event` for the loaded `script`, against `target`.
-    #[allow(
-        dead_code,
-        reason = "dialogs (A11), formats (A14) and boot events (A15) send events"
-    )]
     pub(crate) fn dispatch(
         &self,
         script: &Path,
@@ -590,6 +582,12 @@ fn start(envs: &mut HashMap<PathBuf, Env>, run: Run, presenter: &Sender<Presente
         .run(&source, &[])
         .map(|sprite| with_steps(&mut env, sprite))
         .map_err(|error| format!("{name}: {error}"));
+    // A run that ended well counts as loaded for `///listen` events.
+    if outcome.is_ok()
+        && let Some(script) = &script
+    {
+        super::scripts::mark_loaded(script);
+    }
     // As in LibreSprite, a failed run keeps its environment: what it set up
     // before the error still answers events.
     match script {

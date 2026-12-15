@@ -24,6 +24,14 @@ function Copy-Into([string]$Directory, [string[]]$Files) {
     Copy-Item -LiteralPath $Files -Destination $Directory
 }
 
+# Scripting builds ship LibreSprite's bundled scripts, whose app_boot
+# formats register at startup.
+function Copy-Scripts([string]$Data) {
+    if ($Features -ne 'desktop,scripting') { return }
+    New-Item -ItemType Directory -Force -Path $Data | Out-Null
+    Copy-Item -LiteralPath (Join-Path $root 'data/scripts') -Destination $Data -Recurse
+}
+
 function Copy-Notices([string]$Directory, [string[]]$Audit, [string]$Target) {
     Copy-Into $Directory @('LICENSE.txt', 'CONTRIBUTORS.md', 'README.md')
     $Audit | Set-Content -Encoding utf8 (Join-Path $Directory 'dependency-audit.txt')
@@ -80,6 +88,7 @@ try {
         $payload = Join-Path $stage 'payload'
         Copy-Into $payload @($binary)
         Copy-Into (Join-Path $payload 'data/fonts') $fonts
+        Copy-Scripts (Join-Path $payload 'data')
         $notices = Join-Path $payload 'licenses'
         Copy-Notices $notices $audit $target
         $profile | Set-Content -Encoding utf8 (Join-Path $notices 'build-profile.txt')
@@ -92,6 +101,7 @@ try {
         Copy-Into (Join-Path $app 'Contents/MacOS') @($binary)
         Invoke-Native chmod @('755', (Join-Path $app 'Contents/MacOS/pixelee-studio'))
         Copy-Into (Join-Path $resources 'data/fonts') $fonts
+        Copy-Scripts (Join-Path $resources 'data')
         $notices = Join-Path $resources 'licenses'
         Copy-Notices $notices $audit $target
         $profile | Set-Content -Encoding utf8 (Join-Path $notices 'build-profile.txt')
@@ -109,6 +119,7 @@ try {
         Invoke-Native chmod @('755', $installedBinary)
         $share = Join-Path $payload 'usr/share'
         Copy-Into (Join-Path $share 'pixelee-studio/data/fonts') $fonts
+        Copy-Scripts (Join-Path $share 'pixelee-studio/data')
         Copy-Into (Join-Path $share 'applications') @("packaging/pixelee/linux/$id.desktop")
         Copy-Into (Join-Path $share 'metainfo') @("packaging/pixelee/linux/$id.metainfo.xml")
         Copy-Into (Join-Path $share 'icons/hicolor/64x64/apps') @("packaging/pixelee/linux/$id.png")

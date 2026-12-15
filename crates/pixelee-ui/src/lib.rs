@@ -34,8 +34,8 @@ pub mod view;
 
 #[cfg(feature = "desktop")]
 pub use desktop::{
-    FormatTask, ScriptFormatInfo, ScriptFormats, ScriptRunner, ScriptTask, SheetOperation,
-    SheetRunner, run, run_with_hook, run_with_sheets,
+    DispatchFn, FormatTask, ScriptFolders, ScriptFormatInfo, ScriptFormats, ScriptMenuEntry,
+    ScriptRunner, ScriptTask, SheetOperation, SheetRunner, run, run_with_hook, run_with_sheets,
 };
 #[cfg(feature = "desktop")]
 pub use dialogs::output::{SheetLayout, SheetSettings};

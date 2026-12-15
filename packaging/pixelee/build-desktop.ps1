@@ -141,4 +141,15 @@ if (-not $AuditOnly) {
     if ($LASTEXITCODE -ne 0) {
         throw "Could not build the audited desktop profile for $Target."
     }
+    if ($Features -eq 'desktop,scripting') {
+        # The bundled scripts sit beside the binary, where the Scripts menu
+        # and the app_boot formats look for them.
+        $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+        $targetDir = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $root 'target' }
+        $data = Join-Path $targetDir "$Target/release/data"
+        $scripts = Join-Path $data 'scripts'
+        if (Test-Path -LiteralPath $scripts) { Remove-Item -LiteralPath $scripts -Recurse -Force }
+        New-Item -ItemType Directory -Force -Path $data | Out-Null
+        Copy-Item -LiteralPath (Join-Path $root 'data/scripts') -Destination $data -Recurse
+    }
 }

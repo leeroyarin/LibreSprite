@@ -95,6 +95,14 @@ try {
     'if (!app.activeSprite) throw new Error("The batch sprite is missing");' | Set-Content -LiteralPath $script
     if ('Features: desktop,scripting' -in $profile) {
         Run $exe @('--batch', (Join-Path $root 'data/splash.ase'), '--script', $script)
+        # The bundled formats register at startup through app_boot.
+        $bundled = Join-Path (Split-Path -Parent (Split-Path -Parent $font)) 'scripts/formats/ppm.js'
+        if (!(Test-Path -LiteralPath $bundled -PathType Leaf)) { throw "Missing installed payload: $bundled" }
+        $ppm = Join-Path $scratch 'smoke.ppm'
+        Run $exe @('--batch', (Join-Path $root 'data/splash.ase'), '--save-as', $ppm)
+        if (!(Test-Path -LiteralPath $ppm -PathType Leaf) -or [IO.File]::ReadAllBytes($ppm)[0] -ne [byte][char]'P') {
+            throw 'The installed executable did not save through the bundled ppm.js format.'
+        }
     } elseif ('Features: desktop' -in $profile) {
         & $exe --batch (Join-Path $root 'data/splash.ase') --script $script 2>$null
         if ($LASTEXITCODE -eq 0) { throw 'The desktop-only profile unexpectedly ran a script.' }

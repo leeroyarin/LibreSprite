@@ -99,6 +99,7 @@ fn editor() -> Editor {
                 task(Ok(None))
             },
         },
+        folders: crate::desktop::ScriptFolders::NONE,
     };
     Editor::with_profile(Vec::new(), None, Some(runner), None, String::new())
 }

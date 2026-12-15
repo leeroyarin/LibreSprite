@@ -3,6 +3,7 @@
 pub mod formats;
 pub mod grants;
 pub mod native;
+pub mod scripts;
 pub(crate) mod thread;
 mod tools;
 

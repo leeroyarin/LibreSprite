@@ -1584,9 +1584,11 @@ In Pixelee:
    - A script format cannot be used from a script on the scripting thread;
      the call fails instead of waiting for itself. `sprite.save` and
      `sprite.saveAs` are not available to scripts yet.
-   - Scripts register their formats when they run: until boot scripts
-     (`///listen app_boot`) are ported, run `ppm.js` or `c_array.js` first,
-     for example with `--script ppm.js` before `--save-as out.ppm`.
+   - Scripts register their formats when they run. The bundled formats
+     listen for `app_boot`, so they register at startup when the bundled
+     scripts are installed beside the program (see Scripts Menu). Other
+     format scripts can still be run first, for example with
+     `--script ppm.js` before `--save-as out.ppm`.
 
 # Script Events
 
@@ -1611,6 +1613,51 @@ name as its first argument, followed by the event's payload.
 
 Other events carry their own payload (for example, dialog buttons raise
 `<id>_click` with a modifier-mask argument).
+
+In Pixelee:
+   - Only `app_boot` is raised from `///listen` lines. The UI events
+     LibreSprite raises to listening scripts (key and mouse messages) are
+     not raised yet.
+   - A listening script is loaded by its first event, once per scan. A
+     script that fails to load gets no event. Rescan forgets which scripts
+     ran, so the next event loads them again; scripts that already ran
+     keep their state, as in LibreSprite.
+   - Batch runs raise `app_boot` before any other option is handled.
+     Scripts asking for permissions are granted them with a warning, as
+     in LibreSprite's headless mode.
+   - The desktop raises `app_boot` on the frames after it opens, against
+     the active document, and asks for permissions as for any other run.
+     Files from the command line are opened first, so a file in a script
+     format cannot be opened from the command line in the desktop.
+
+# Scripts Menu
+
+The Scripts menu lists the scripts in the user scripts folder and then the
+bundled scripts. Folders come first and become submenus; files are sorted
+by name, with numbers compared by value. Only `.js` files are listed.
+Clicking a script runs it.
+
+   - Open Folder: opens the user scripts folder, creating it if needed.
+   - Rescan scripts: reads the folders again, rebuilds the menu and
+     re-reads the `///listen` lines.
+
+Folders:
+   - The user scripts folder is `scripts` in the profile folder. Batch
+     runs read it but do not create it.
+   - The bundled scripts are `data/scripts` beside the program, under
+     `../share/pixelee-studio/data/scripts` in Linux packages, or in
+     `../Resources/data/scripts` in a macOS bundle.
+
+Dropping a `.js` file on the window (or opening it) installs it: the file
+is copied into the user scripts folder and the folders are scanned again.
+If the script asks for permissions, the permission prompt opens at once;
+LibreSprite shows no prompt at install. Without scripting support, `.js`
+files open as ordinary files.
+
+Dropping a `.aseprite-extension` file extracts it into `skins/<name>` in
+the profile folder, as LibreSprite does for themes. Pixelee does not load
+LibreSprite themes, so it does not switch the theme or ask for a restart.
+This needs a build with the `extensions` feature.
 
 # Script Permissions
 

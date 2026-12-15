@@ -45,6 +45,8 @@ pub struct ScriptRunner {
     pub dialog_input: DialogInputFn,
     /// The file formats scripts registered.
     pub formats: super::ScriptFormats,
+    /// The script folders, their `///listen` events and installs.
+    pub folders: super::ScriptFolders,
 }
 
 /// Sends dialog input to a script; see [`ScriptRunner::dialog_input`].
@@ -91,6 +93,60 @@ pub(super) enum ScriptRun {
         task: Box<dyn ScriptTask>,
         cancelled: bool,
     },
+    /// Asking which permissions a script just installed gets, without
+    /// running it.
+    Granting {
+        path: PathBuf,
+        choices: Vec<(&'static str, bool)>,
+    },
+}
+
+/// What the permission prompt's buttons asked for, if anything yet.
+enum Answer {
+    Waiting,
+    Ok,
+    Cancel,
+}
+
+/// Shows LibreSprite's permission prompt for `path`.
+fn permission_prompt(
+    ctx: &egui::Context,
+    path: &Path,
+    choices: &mut [(&'static str, bool)],
+) -> Answer {
+    let response = egui::Modal::new(egui::Id::unique("script_permissions")).show(ctx, |ui| {
+        ui.heading("Script Permissions");
+        ui.label(file_name(path));
+        ui.label("requests the following permissions:");
+        for (name, checked) in choices.iter_mut() {
+            ui.checkbox(checked, permission_label(name));
+        }
+        ui.horizontal(|ui| {
+            if ui.button("OK").clicked() {
+                Some(true)
+            } else if ui.button("Cancel").clicked() {
+                Some(false)
+            } else {
+                None
+            }
+        })
+        .inner
+    });
+    match response.inner {
+        Some(true) => Answer::Ok,
+        Some(false) => Answer::Cancel,
+        None if response.should_close() => Answer::Cancel,
+        None => Answer::Waiting,
+    }
+}
+
+/// The permissions checked in a prompt.
+fn chosen(choices: &[(&'static str, bool)]) -> Vec<&'static str> {
+    choices
+        .iter()
+        .filter(|(_, checked)| *checked)
+        .map(|(name, _)| *name)
+        .collect()
 }
 
 fn file_name(path: &Path) -> String {
@@ -166,42 +222,30 @@ impl Editor {
         #[cfg(feature = "scripting")]
         self.script_dialogs_ui(ctx);
         self.poll_format_tasks(ctx);
+        self.script_events_ui(ctx);
         match self.script_run.take() {
             None => {}
             Some(ScriptRun::Asking {
                 path,
                 doc_id,
                 mut choices,
-            }) => {
-                let response =
-                    egui::Modal::new(egui::Id::unique("script_permissions")).show(ctx, |ui| {
-                        ui.heading("Script Permissions");
-                        ui.label(file_name(&path));
-                        ui.label("requests the following permissions:");
-                        for (name, checked) in &mut choices {
-                            ui.checkbox(checked, permission_label(name));
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.button("OK").clicked() {
-                                Some(true)
-                            } else if ui.button("Cancel").clicked() {
-                                Some(false)
-                            } else {
-                                None
-                            }
-                        })
-                        .inner
+            }) => match permission_prompt(ctx, &path, &mut choices) {
+                Answer::Ok => self.grant_and_launch(path, doc_id, &choices),
+                Answer::Cancel => {}
+                Answer::Waiting => {
+                    self.script_run = Some(ScriptRun::Asking {
+                        path,
+                        doc_id,
+                        choices,
                     });
-                match response.inner {
-                    Some(true) => self.grant_and_launch(path, doc_id, &choices),
-                    Some(false) => {}
-                    None if response.should_close() => {}
-                    None => {
-                        self.script_run = Some(ScriptRun::Asking {
-                            path,
-                            doc_id,
-                            choices,
-                        });
+                }
+            },
+            Some(ScriptRun::Granting { path, mut choices }) => {
+                match permission_prompt(ctx, &path, &mut choices) {
+                    Answer::Ok => self.grant(&path, &choices),
+                    Answer::Cancel => {}
+                    Answer::Waiting => {
+                        self.script_run = Some(ScriptRun::Granting { path, choices })
                     }
                 }
             }
@@ -238,18 +282,19 @@ impl Editor {
     }
 
     fn grant_and_launch(&mut self, path: PathBuf, doc_id: usize, choices: &[(&'static str, bool)]) {
-        let chosen: Vec<&'static str> = choices
-            .iter()
-            .filter(|(_, checked)| *checked)
-            .map(|(name, _)| *name)
-            .collect();
+        self.grant(&path, choices);
+        self.launch_script(path, doc_id);
+    }
+
+    /// Saves the permissions checked in a prompt for `path`.
+    pub(super) fn grant(&mut self, path: &Path, choices: &[(&'static str, bool)]) {
+        let chosen = chosen(choices);
         if let Some(runner) = self.script_runner
             && !chosen.is_empty()
-            && let Err(error) = (runner.grant)(&path, &chosen)
+            && let Err(error) = (runner.grant)(path, &chosen)
         {
             self.status = format!("Could not save the script permissions. {error}");
         }
-        self.launch_script(path, doc_id);
     }
 
     fn finish_script(
@@ -376,6 +421,7 @@ mod tests {
             #[cfg(feature = "scripting")]
             dialog_input: |_, _, _, _| unreachable!("no dialogs in these tests"),
             formats: crate::desktop::ScriptFormats::NONE,
+            folders: crate::desktop::ScriptFolders::NONE,
         };
         Editor::with_profile(Vec::new(), None, Some(runner), None, String::new())
     }
