@@ -3,13 +3,15 @@
 //! Clipboard commands, ported from LibreSprite's `src/app/util/clipboard.cpp`,
 //! `src/app/util/new_image_from_mask.cpp`, `src/app/cmd/clear_mask.cpp`,
 //! `src/app/cmd/trim_cel.cpp`, `src/app/cmd/copy_cel.cpp` and the paste
-//! placement in `Editor::pasteImage`.
+//! placement in `Editor::pasteImage`. New Layer via Copy, New Layer via
+//! Cut and Paste As New Sprite follow Aseprite's public documentation.
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
 use pixelee_codecs::{Error, Result};
 use pixelee_core::convert::{IndexedPalette, to_rgba};
+use pixelee_core::ink::Pixel;
 use pixelee_core::{
     Cel, CelData, Depth, Image, Ink, InkPaint, Layer, LayerFlag, LayerId, Mask, PaletteEntry, Rect,
     Rgba, Selection, Sprite, TiledMode,
@@ -164,6 +166,24 @@ impl ClipboardImage {
     }
 }
 
+impl ClipboardContent {
+    /// A new sprite the size of a copied image, like Aseprite's Paste As
+    /// New Sprite, or `None` for copied cels. Indexed images keep their
+    /// palette. The sprite has one transparent layer, so pixels outside the
+    /// copied selection stay transparent.
+    pub fn to_sprite(&self) -> Result<Option<Sprite>> {
+        let ClipboardContent::Image(copied) = self else {
+            return Ok(None);
+        };
+        let mut sprite = Sprite::from_image(copied.image.clone())?;
+        if copied.image.depth() == Depth::Indexed {
+            sprite.palettes.insert(0, copied.palette.clone());
+            sprite.transparent = copied.transparent;
+        }
+        Ok(Some(sprite))
+    }
+}
+
 /// Where a pasted image goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PasteTarget {
@@ -297,6 +317,66 @@ impl Session {
             Ok(Some(region.unwrap_or(Region::Metadata)))
         })?;
         Ok(Some((copied, edit.expect("cutting deselects"))))
+    }
+
+    /// Copies the selected pixels of a cel to a new layer just above it,
+    /// or moves them there when `cut`, as one undo step like Aseprite's New
+    /// Layer via Copy and New Layer via Cut. Without a shown selection the
+    /// whole cel is taken. Cut pixels of a background layer become
+    /// `background`, made opaque, as with Cut. The selection stays. Returns
+    /// the new layer, or `None` when the layer is not a shown image layer,
+    /// or for `cut` not an editable one.
+    pub fn new_layer_via(
+        &mut self,
+        frame: u16,
+        layer: LayerId,
+        cut: bool,
+        background: Rgba,
+    ) -> Result<Option<(LayerId, Edit)>> {
+        let sprite = self.sprite();
+        if usize::from(frame) >= sprite.frames().len() {
+            return Err(Error::Invalid("missing frame"));
+        }
+        if sprite.layer(layer).is_none_or(|info| {
+            info.is_group()
+                || info.is_tilemap()
+                || info.is_reference()
+                || info.is_smart_object()
+                || !sprite.layer_effectively_visible(layer)
+                || (cut && !sprite.layer_effectively_editable(layer))
+        }) {
+            return Ok(None);
+        }
+        let canvas = Rect {
+            x: 0,
+            y: 0,
+            w: sprite.width,
+            h: sprite.height,
+        };
+        let mask = match sprite.selection().active() {
+            Some(mask) => mask.intersect_rect(canvas),
+            None => Mask::from_rect(canvas),
+        };
+        let pixels = cel_pixels(sprite, frame, layer, &mask);
+        let name = next_layer_name(sprite);
+        let label = if cut {
+            "New Layer via Cut"
+        } else {
+            "New Layer via Copy"
+        };
+        let mut added = None;
+        let edit = self.named(label, |session| {
+            session.apply(|sprite| {
+                let new = sprite.insert_layer_after(Layer::image(name), Some(layer))?;
+                added = Some(new);
+                sprite.paint_native(frame, new, &pixels)?;
+                if cut {
+                    clear_mask(sprite, frame, layer, &mask, background)?;
+                }
+                Ok(Some(Region::Document))
+            })
+        })?;
+        Ok(added.zip(edit))
     }
 
     /// Pastes `content` as one undo step and selects the pasted pixels.
@@ -547,6 +627,45 @@ pub(crate) fn clear_mask(
         trim_cel(sprite, frame, layer)?;
     }
     Ok(region)
+}
+
+/// The pixels of a cel under `mask`, in canvas coordinates. `mask` must lie
+/// inside the canvas.
+fn cel_pixels(
+    sprite: &Sprite,
+    frame: u16,
+    layer: LayerId,
+    mask: &Mask,
+) -> Vec<((u16, u16), Pixel)> {
+    let (Some(bounds), Some(image)) =
+        (cel_bounds(sprite, frame, layer), sprite.image(frame, layer))
+    else {
+        return Vec::new();
+    };
+    let channels = sprite.depth.channels();
+    mask.spans()
+        .into_iter()
+        .flat_map(|(left, y, right)| (left..=right).map(move |x| (x, y)))
+        .filter(|&(x, y)| contains(bounds, x, y))
+        .filter_map(|(x, y)| {
+            let pixel = image.pixel((x - bounds.x) as u16, (y - bounds.y) as u16)?;
+            let mut value = [0; 4];
+            value[..channels].copy_from_slice(pixel);
+            Some(((x as u16, y as u16), value))
+        })
+        .collect()
+}
+
+/// The next free "Layer N" name. This repeats the private helper in
+/// `commands/layer.rs`, which another task holds.
+fn next_layer_name(sprite: &Sprite) -> String {
+    let last = sprite
+        .layers()
+        .iter()
+        .filter_map(|layer| layer.name().strip_prefix("Layer ")?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
+    format!("Layer {}", u64::from(last) + 1)
 }
 
 /// Shrinks a transparent layer's cel to its content, or removes it when it

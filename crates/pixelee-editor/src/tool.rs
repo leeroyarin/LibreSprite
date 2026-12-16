@@ -55,6 +55,16 @@ pub struct ToolSettings<'a> {
     pub freehand: Option<&'a mut FreehandAlgorithm>,
     pub ink: Option<ToolInk<'a>>,
     pub tolerance: Option<&'a mut u8>,
+    /// Whether a fill covers only the area connected to the pressed pixel.
+    pub contiguous: Option<&'a mut bool>,
+    /// Whether a contiguous fill also spreads to diagonal pixels.
+    pub connectivity: Option<&'a mut pixelee_core::floodfill::Connectivity>,
+    /// Whether a fill stays inside the grid cell of the pressed pixel.
+    pub stop_at_grid: Option<&'a mut bool>,
+    /// The corner radius of rectangles.
+    pub corner_radius: Option<&'a mut u16>,
+    /// The degrees, clockwise, that rectangles and ellipses turn.
+    pub shape_angle: Option<&'a mut i32>,
 }
 
 /// What a tool can read while it handles input.

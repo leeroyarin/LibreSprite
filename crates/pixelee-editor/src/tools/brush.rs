@@ -436,7 +436,7 @@ impl Tool for Brush {
             brush: Some(&mut self.shape),
             freehand: Some(&mut self.algorithm),
             ink: Some(ink),
-            tolerance: None,
+            ..ToolSettings::default()
         }
     }
 

@@ -4,6 +4,7 @@
 //! `src/app/transformation.cpp`, `src/app/ui/editor/pixels_movement.cpp`,
 //! `moving_pixels_state.cpp`, `moving_cel_state.cpp`, and the commands in
 //! `src/app/commands/cmd_flip.cpp`, `cmd_rotate.cpp` and `cmd_move_mask.cpp`.
+//! Skew follows Aseprite's public documentation.
 
 use std::f64::consts::PI;
 
@@ -45,14 +46,17 @@ impl From<Rect> for RectF {
     }
 }
 
-/// Where moving pixels are drawn: their unrotated bounds, turned by `angle`
-/// around `pivot`.
+/// Where moving pixels are drawn: their unrotated bounds, skewed and then
+/// turned by `angle` around `pivot`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transformation {
     pub bounds: RectF,
     pub pivot: (f64, f64),
     /// In radians. Positive angles turn counterclockwise on the canvas.
     pub angle: f64,
+    /// How far each pixel moves sideways per pixel above or below the
+    /// pivot, and down per pixel right of it, before the turn.
+    pub skew: (f64, f64),
 }
 
 impl Transformation {
@@ -63,20 +67,48 @@ impl Transformation {
             bounds,
             pivot: (bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0),
             angle: 0.0,
+            skew: (0.0, 0.0),
         }
     }
 
-    /// The turned corners: top left, top right, bottom right and bottom
-    /// left of the bounds.
+    fn skewed(&self) -> bool {
+        self.skew != (0.0, 0.0)
+    }
+
+    /// `point` skewed around the pivot.
+    fn skew_point(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        if !self.skewed() {
+            return (x, y);
+        }
+        let (kx, ky) = self.skew;
+        (x + kx * (y - self.pivot.1), y + ky * (x - self.pivot.0))
+    }
+
+    /// The offset that skews to `(dx, dy)`.
+    fn unskew_offset(&self, (dx, dy): (f64, f64)) -> (f64, f64) {
+        if !self.skewed() {
+            return (dx, dy);
+        }
+        let (kx, ky) = self.skew;
+        let det = 1.0 - kx * ky;
+        ((dx - kx * dy) / det, (dy - ky * dx) / det)
+    }
+
+    /// The skewed and turned corners: top left, top right, bottom right and
+    /// bottom left of the bounds.
     pub fn corners(&self) -> [(f64, f64); 4] {
         let RectF { x, y, w, h } = self.bounds;
         [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
-            .map(|corner| rotate_point(corner, self.pivot, self.angle))
+            .map(|corner| rotate_point(self.skew_point(corner), self.pivot, self.angle))
     }
 
     /// Moves the pivot and the bounds so the corners stay where they are.
     pub fn displace_pivot_to(&mut self, pivot: (f64, f64)) {
-        let origin = rotate_point(self.corners()[0], pivot, -self.angle);
+        let mut origin = rotate_point(self.corners()[0], pivot, -self.angle);
+        if self.skewed() {
+            let (dx, dy) = self.unskew_offset((origin.0 - pivot.0, origin.1 - pivot.1));
+            origin = (pivot.0 + dx, pivot.1 + dy);
+        }
         self.pivot = pivot;
         self.bounds.x = origin.0;
         self.bounds.y = origin.1;
@@ -105,6 +137,12 @@ pub fn rotate_point(point: (f64, f64), pivot: (f64, f64), angle: f64) -> (f64, f
             fixadd(fixmul(dy, cos), fixmul(dx, sin)),
         )),
     )
+}
+
+/// The skew that moves an edge `distance` pixels from the pivot by
+/// `movement`, or `None` for an edge through the pivot.
+fn edge_skew(distance: f64, movement: f64) -> Option<f64> {
+    (distance.abs() >= 0.5).then(|| movement / distance)
 }
 
 /// The union of one-pixel rectangles at each corner, truncated like
@@ -160,8 +198,14 @@ pub enum Handle {
     Move,
     Scale(Anchor),
     Rotate(Anchor),
+    /// Slides the edge of a side handle along itself around the pivot.
+    /// Corner anchors do nothing.
+    Skew(Anchor),
     Pivot,
 }
+
+/// The skew below which the bounds would fold flat.
+const MIN_SKEW_DETERMINANT: f64 = 0.05;
 
 /// How turned or scaled pixels are drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -332,8 +376,8 @@ impl MovingPixels {
             f64::from(at.0 - self.catch.0),
             f64::from(at.1 - self.catch.1),
         );
-        let mut dx = px * cos + py * -sin;
-        let mut dy = px * sin + py * cos;
+        let turned = (px * cos + py * -sin, px * sin + py * cos);
+        let (mut dx, mut dy) = self.current.unskew_offset(turned);
         let mut bounds = self.initial.bounds;
         let mut update_bounds = false;
         match handle {
@@ -437,6 +481,25 @@ impl MovingPixels {
                     angle = PI * KEY_ANGLES[closest] / 180.0;
                 }
                 self.current.angle = angle;
+            }
+            Handle::Skew(anchor) => {
+                let RectF { x, y, w, h } = bounds;
+                let (px, py) = self.initial.pivot;
+                let (kx, ky) = self.initial.skew;
+                // Sideways movement of the edge over its distance from the
+                // pivot.
+                let skew = match anchor {
+                    Anchor::Top => edge_skew(y - py, turned.0).map(|k| (kx + k, ky)),
+                    Anchor::Bottom => edge_skew(y + h - py, turned.0).map(|k| (kx + k, ky)),
+                    Anchor::Left => edge_skew(x - px, turned.1).map(|k| (kx, ky + k)),
+                    Anchor::Right => edge_skew(x + w - px, turned.1).map(|k| (kx, ky + k)),
+                    _ => None,
+                };
+                if let Some(skew) = skew
+                    && (1.0 - skew.0 * skew.1).abs() >= MIN_SKEW_DETERMINANT
+                {
+                    self.current.skew = skew;
+                }
             }
             Handle::Pivot => {
                 let pivot = (

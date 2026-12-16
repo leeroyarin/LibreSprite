@@ -138,11 +138,11 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 | Brightness/Contrast | Each slider at minimum, zero and maximum, with clamping. | `brightness_contrast_filter_options` | P24 | Covered |
 | Dynamics | Pressure and velocity for size, angle and gradient, with thresholds and minimum and maximum; a mouse uses velocity only. | `dynamics_map_pressure_and_velocity` | P25 | Observe first (8) |
 | Stabilizer | On and off; with it on, a jittery path is smoothed. | `stabilizer_smooths_strokes` | P25 | Observe first (8) |
-| 8-connected fill | 4- and 8-connected fill crossed with contiguous on and off and stop at grid. | `fill_connectivity_options` | P27 | Ignored (awaiting P27) |
-| Fill and stroke selection | Fill and stroke with and without a selection, and stroke with brush sizes 1 and 3. | `fill_and_stroke_selection` | P27 | Ignored (awaiting P27) |
-| Rounded rectangles | Corner radius 0, small and larger than half the side; filled and outline. | `rounded_rectangle_radius` | P27 | Ignored (awaiting P27) |
-| Rotated shapes | Rectangles and ellipses rotated by an angle, filled and outline. | `rotated_rectangle_and_ellipse` | P27 | Ignored (awaiting P27) |
-| Brush flip and rotate | A custom brush flipped on X, Y and the diagonal and rotated, then used to stamp. | `custom_brush_flip_and_rotate` | P27 | Ignored (awaiting P27) |
+| 8-connected fill | 4- and 8-connected fill crossed with contiguous on and off and stop at grid. | `fill_connectivity_options` | P27 | Covered (`pixelee-editor/tests/fill_options.rs`, `pixelee-core/tests/floodfill_connectivity.rs`, `toolbox::tests::context_fill_options_reach_the_bucket`) |
+| Fill and stroke selection | Fill and stroke with and without a selection, and stroke with brush sizes 1 and 3. | `fill_and_stroke_selection` | P27 | Covered (`pixelee-editor/tests/selection_layers.rs`, `edit_special::tests::edit_menu_fills_and_strokes_the_selection`); without a selection both do nothing, assumed, not observed |
+| Rounded rectangles | Corner radius 0, small and larger than half the side; filled and outline. | `rounded_rectangle_radius` | P27 | Covered (`pixelee-editor/tests/shape_options.rs`) |
+| Rotated shapes | Rectangles and ellipses rotated by an angle, filled and outline. | `rotated_rectangle_and_ellipse` | P27 | Covered (`pixelee-editor/tests/shape_options.rs`, `toolbox::tests::context_shape_options_reach_the_rectangle`); the angle is a context bar field, not an Alt drag |
+| Brush flip and rotate | A custom brush flipped on X, Y and the diagonal and rotated, then used to stamp. | `custom_brush_flip_and_rotate` | P27 | Covered (`pixelee-editor/tests/shape_options.rs`); context bar buttons, not Space shortcuts |
 | Shading ramp ends | Clamp or wrap at the ends of the ramp, and colors outside it, in each color mode. | `shading_ink_ramp_ends` | E02 | Observe first (2) |
 | Symmetry | A mid-pixel axis and reset to the view center. | `symmetry_mid_pixel_axis_and_view_reset` | E04 | Observe first (7) |
 
@@ -152,9 +152,9 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 | --- | --- | --- | --- | --- |
 | Intersect | Replace, add, subtract and intersect with each selection tool and with color range. | `selection_modes::selection_modes_with_every_tool`, `selection_modes::intersect_starts_from_the_shown_selection_only`, `selection_modes::intersect_keys_select_inside_the_selection_and_take_their_turn`, `selection_modes::color_range_honours_every_selection_mode` | P26 | Covered |
 | Range transform | With a range of layers, frames or cels, flip, rotate, scale and clear apply to every cel in one undo step; with no range only the active cel changes; the preference turns it off. | `range_transform::transform_applies_to_timeline_range`, `range_transform::without_a_range_or_with_range_transforms_off_only_the_active_cel_changes`, `range_transform::clear_hides_the_selection_and_reports_locked_layers` | P26 | Covered (the preference is the Document's `set_range_transforms` flag; its Preferences control belongs to U08) |
-| Skew | Skew from the handles with the default and a custom pivot. | `skew_with_pivot` | P27 | Ignored (awaiting P27) |
-| New layer via copy or cut | With and without a selection, and on a background layer. | `new_layer_via_copy_and_cut` | P27 | Ignored (awaiting P27) |
-| Paste Special | Paste as a new sprite, a new layer and a new reference layer. | `paste_special_targets` | P27 | Ignored (awaiting P27) |
+| Skew | Skew from the handles with the default and a custom pivot. | `skew_with_pivot` | P27 | Covered (`pixelee-editor/tests/skew.rs`); editor handle only, like scale and rotate, until the desktop draws pixel handles |
+| New layer via copy or cut | With and without a selection, and on a background layer. | `new_layer_via_copy_and_cut` | P27 | Covered (`pixelee-editor/tests/selection_layers.rs`, `edit_special::tests::edit_menu_makes_layers_via_copy_and_cut`) |
+| Paste Special | Paste as a new sprite, a new layer and a new reference layer. | `paste_special_targets` | P27 | Covered (`pixelee-editor/tests/selection_layers.rs`, `edit_special::tests::paste_special_commands`) |
 
 ## Timeline and playback
 

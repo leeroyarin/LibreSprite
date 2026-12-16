@@ -4,7 +4,7 @@ use super::brush::{Area, paint, symmetric};
 use super::ink::{InkOptions, ink_options};
 use super::tilemap;
 use crate::{Command, InkSource, Position, Tool, ToolContext, ToolGroup, ToolInk, ToolSettings};
-use pixelee_core::floodfill::{flood_fill, pixels_match};
+use pixelee_core::floodfill::{Connectivity, flood_fill_connected, pixels_match};
 use pixelee_core::{Depth, Image, LayerId, Mask, Sprite};
 
 /// Which pixels the paint bucket compares.
@@ -23,16 +23,21 @@ pub struct PaintBucket {
     tolerance: u8,
     contiguous: bool,
     reference: FillReference,
+    connectivity: Connectivity,
+    stop_at_grid: bool,
 }
 
 impl Default for PaintBucket {
-    /// LibreSprite's defaults: tolerance 0, contiguous, active layer.
+    /// LibreSprite's defaults: tolerance 0, contiguous, active layer,
+    /// 4-connected and not stopped by the grid.
     fn default() -> Self {
         Self {
             ink: InkOptions::default(),
             tolerance: 0,
             contiguous: true,
             reference: FillReference::ActiveLayer,
+            connectivity: Connectivity::Four,
+            stop_at_grid: false,
         }
     }
 }
@@ -62,6 +67,24 @@ impl PaintBucket {
 
     pub fn set_reference(&mut self, reference: FillReference) {
         self.reference = reference;
+    }
+
+    pub fn connectivity(&self) -> Connectivity {
+        self.connectivity
+    }
+
+    /// Whether a contiguous fill also spreads to diagonal pixels.
+    pub fn set_connectivity(&mut self, connectivity: Connectivity) {
+        self.connectivity = connectivity;
+    }
+
+    pub fn stop_at_grid(&self) -> bool {
+        self.stop_at_grid
+    }
+
+    /// Whether the fill stays inside the grid cell of the pressed pixel.
+    pub fn set_stop_at_grid(&mut self, stop_at_grid: bool) {
+        self.stop_at_grid = stop_at_grid;
     }
 }
 
@@ -157,7 +180,27 @@ fn source<'a>(context: &ToolContext<'a>, reference: FillReference) -> Option<Sou
 pub(crate) fn flood(
     context: &ToolContext,
     at: Position,
+    settings: (u8, bool, FillReference),
+    mask: Option<&Mask>,
+    hline: impl FnMut(i32, i32, i32),
+) {
+    flood_with(
+        context,
+        at,
+        settings,
+        (Connectivity::Four, false),
+        mask,
+        hline,
+    );
+}
+
+/// [`flood`] spreading as `connectivity` says, and with `stop_at_grid`
+/// kept inside the sprite grid's cell around the pressed pixel.
+fn flood_with(
+    context: &ToolContext,
+    at: Position,
     (tolerance, contiguous, reference): (u8, bool, FillReference),
+    (connectivity, stop_at_grid): (Connectivity, bool),
     mask: Option<&Mask>,
     hline: impl FnMut(i32, i32, i32),
 ) {
@@ -173,17 +216,34 @@ pub(crate) fn flood(
         return;
     }
     let seed = source.pixel(start.0, start.1).to_vec();
-    flood_fill(
+    let cell = grid_cell(sprite, start).filter(|_| stop_at_grid);
+    flood_fill_connected(
         sprite.width,
         sprite.height,
         start,
         contiguous,
+        connectivity,
         |x, y| {
-            mask.is_none_or(|mask| mask.contains(x, y))
+            cell.is_none_or(|(left, top, right, bottom)| {
+                (left..right).contains(&x) && (top..bottom).contains(&y)
+            }) && mask.is_none_or(|mask| mask.contains(x, y))
                 && pixels_match(depth, source.pixel(x, y), &seed, tolerance)
         },
         hline,
     );
+}
+
+/// The sprite grid cell holding `(x, y)`, as left, top, right and bottom
+/// with the right and bottom edges outside, or `None` without a grid.
+fn grid_cell(sprite: &Sprite, (x, y): Position) -> Option<(i32, i32, i32, i32)> {
+    let grid = sprite.grid();
+    if grid.is_empty() {
+        return None;
+    }
+    let (width, height) = (i32::from(grid.width()), i32::from(grid.height()));
+    let left = grid.x() + (x - grid.x()).div_euclid(width) * width;
+    let top = grid.y() + (y - grid.y()).div_euclid(height) * height;
+    Some((left, top, left + width, top + height))
 }
 
 impl Tool for PaintBucket {
@@ -195,6 +255,9 @@ impl Tool for PaintBucket {
         ToolSettings {
             ink: Some(ToolInk::Paint(&mut self.ink)),
             tolerance: Some(&mut self.tolerance),
+            contiguous: Some(&mut self.contiguous),
+            connectivity: Some(&mut self.connectivity),
+            stop_at_grid: Some(&mut self.stop_at_grid),
             ..ToolSettings::default()
         }
     }
@@ -238,9 +301,10 @@ impl Tool for PaintBucket {
         };
         // Like LibreSprite, the fill does not cross the selection edge.
         let settings = (self.tolerance, self.contiguous, self.reference);
+        let spread = (self.connectivity, self.stop_at_grid);
         // Each symmetry copy of the pressed point fills from the same pixels.
         for seed in symmetric(context, at, (1, 1)) {
-            flood(context, seed, settings, mask, |x1, y, x2| {
+            flood_with(context, seed, settings, spread, mask, |x1, y, x2| {
                 area.hline(x1, y, x2)
             });
         }

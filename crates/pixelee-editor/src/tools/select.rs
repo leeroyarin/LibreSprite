@@ -362,6 +362,7 @@ impl Tool for MagicWand {
     fn settings(&mut self) -> ToolSettings<'_> {
         ToolSettings {
             tolerance: Some(&mut self.tolerance),
+            contiguous: Some(&mut self.contiguous),
             ..ToolSettings::default()
         }
     }

@@ -8,7 +8,8 @@ use egui::{
     Ui, Vec2, WidgetInfo,
 };
 use pixelee_codecs::png_codec;
-use pixelee_core::{Brush, BrushType, FreehandAlgorithm, InkType, brush::MAX_SIZE};
+use pixelee_core::floodfill::Connectivity;
+use pixelee_core::{Brush, BrushTransform, BrushType, FreehandAlgorithm, InkType, brush::MAX_SIZE};
 use pixelee_editor::tools::Rotation;
 use pixelee_editor::{Document, Tool, ToolGroup, ToolInk};
 use quick_xml::{Reader, events::Event};
@@ -138,6 +139,14 @@ pub(crate) fn context(ui: &mut Ui, tool: &mut dyn Tool, doc: &mut Document) {
             if let Some(brush) = settings.brush {
                 brush_controls(ui, brush);
             }
+            if let Some(radius) = settings.corner_radius {
+                ui.label("Corner radius");
+                ui.add(DragValue::new(radius).range(0..=MAX_SIZE).suffix(" px"));
+            }
+            if let Some(angle) = settings.shape_angle {
+                ui.label("Rotation");
+                ui.add(DragValue::new(angle).range(-180..=180).suffix("°"));
+            }
             if let Some(algorithm) = settings.freehand {
                 choice(
                     ui,
@@ -176,6 +185,23 @@ pub(crate) fn context(ui: &mut Ui, tool: &mut dyn Tool, doc: &mut Document) {
                 ui.label("Tolerance");
                 ui.add(DragValue::new(tolerance).range(0..=255));
             }
+            if let Some(contiguous) = settings.contiguous {
+                ui.checkbox(contiguous, "Contiguous");
+            }
+            if let Some(connectivity) = settings.connectivity {
+                choice(
+                    ui,
+                    "Pixel connectivity",
+                    connectivity,
+                    &[
+                        (Connectivity::Four, "4-connected"),
+                        (Connectivity::Eight, "8-connected"),
+                    ],
+                );
+            }
+            if let Some(stop_at_grid) = settings.stop_at_grid {
+                ui.checkbox(stop_at_grid, "Stop at grid");
+            }
             if paints {
                 symmetry_controls(ui, doc);
             }
@@ -203,6 +229,31 @@ fn brush_controls(ui: &mut Ui, brush: &mut Brush) {
     }
     if (kind, size, angle) != (brush.kind(), brush.size(), brush.angle()) {
         *brush = Brush::new(kind, size, angle);
+    }
+    if brush.kind() == BrushType::Image {
+        for (transform, label, hint) in [
+            (
+                BrushTransform::FlipX,
+                "Flip X",
+                "Flip the brush horizontally",
+            ),
+            (BrushTransform::FlipY, "Flip Y", "Flip the brush vertically"),
+            (
+                BrushTransform::FlipDiagonal,
+                "Flip D",
+                "Flip the brush across its diagonal",
+            ),
+            (
+                BrushTransform::Rotate,
+                "Rotate",
+                "Turn the brush a quarter clockwise",
+            ),
+        ] {
+            if ui.button(label).on_hover_text(hint).clicked() {
+                // A flip or turn keeps the pixel count, so it cannot fail.
+                let _ = brush.transform(transform);
+            }
+        }
     }
 }
 
@@ -413,5 +464,50 @@ mod tests {
             })
         );
         assert!(!doc.session().dirty());
+    }
+
+    #[test]
+    fn context_fill_options_reach_the_bucket() {
+        // A diagonal pair of red pixels, split by a grid line at x = 2.
+        let source = |x, y| if x == y { RED } else { BLUE };
+        let mut bucket = tools::PaintBucket::default();
+        let settings = bucket.settings();
+        *settings.connectivity.unwrap() = Connectivity::Eight;
+        *settings.contiguous.unwrap() = true;
+        *settings.stop_at_grid.unwrap() = true;
+        let mut doc = document(4, 4, source);
+        let mut sprite = doc.sprite().clone();
+        sprite.set_grid(pixelee_core::SpriteGrid::new(0, 0, 2, 2));
+        doc.replace_sprite(sprite).unwrap();
+        doc.press(&mut bucket, (0, 0), [0, 255, 0, 255]).unwrap();
+        doc.release(&mut bucket, [0, 255, 0, 255]).unwrap();
+        let green = [0, 255, 0, 255];
+        assert_eq!(
+            [0, 1, 2, 3].map(|i| pixel(&doc, i, i)),
+            [green, green, RED, RED]
+        );
+        assert!(tools::MagicWand::default().settings().contiguous.is_some());
+    }
+
+    #[test]
+    fn context_shape_options_reach_the_rectangle() {
+        let mut doc = document(7, 7, |_, _| [0; 4]);
+        let mut rectangle = tools::ShapeTool::rectangle();
+        let settings = rectangle.settings();
+        *settings.corner_radius.unwrap() = 2;
+        *settings.shape_angle.unwrap() = 90;
+        doc.press(&mut rectangle, (0, 1), RED).unwrap();
+        doc.drag(&mut rectangle, (6, 5), RED).unwrap();
+        doc.release(&mut rectangle, RED).unwrap();
+        // The 7 by 5 outline stands upright as 5 by 7, without its corner
+        // pixels.
+        assert_eq!(pixel(&doc, 3, 0), RED);
+        assert_eq!(pixel(&doc, 1, 3), RED);
+        assert_eq!(pixel(&doc, 1, 0), [0; 4]);
+        assert_eq!(pixel(&doc, 5, 6), [0; 4]);
+        assert_eq!(pixel(&doc, 0, 3), [0; 4]);
+        let ellipse = &mut tools::ShapeTool::ellipse();
+        assert!(ellipse.settings().corner_radius.is_none());
+        assert!(ellipse.settings().shape_angle.is_some());
     }
 }

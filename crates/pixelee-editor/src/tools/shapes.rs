@@ -7,7 +7,7 @@ use crate::{
     Command, InkSource, Modifiers, Point, Position, Tool, ToolContext, ToolGroup, ToolInk,
     ToolSettings,
 };
-use pixelee_core::brush::{curve, ellipse, ellipse_fill, line, polygon, rectangle};
+use pixelee_core::brush::{curve, ellipse, ellipse_fill, line, polygon, rounded_rectangle};
 use pixelee_core::{Brush as Shape, Freehand, FreehandAlgorithm};
 use std::f64::consts::PI;
 
@@ -370,6 +370,8 @@ pub struct ShapeTool {
     always_filled: bool,
     filled: bool,
     preview_filled: bool,
+    corner_radius: u16,
+    angle: i32,
     shape: Shape,
     first: (i32, i32),
     stroke: [(i32, i32); 2],
@@ -384,6 +386,8 @@ impl ShapeTool {
             always_filled,
             filled: false,
             preview_filled: false,
+            corner_radius: 0,
+            angle: 0,
             shape: Shape::default(),
             first: (0, 0),
             stroke: [(0, 0); 2],
@@ -441,19 +445,89 @@ impl ShapeTool {
         self.preview_filled = preview_filled;
     }
 
+    /// The corner radius of rectangles; see [`rounded_rectangle`].
+    pub fn corner_radius(&self) -> u16 {
+        self.corner_radius
+    }
+
+    pub fn set_corner_radius(&mut self, radius: u16) {
+        self.corner_radius = radius;
+    }
+
+    /// The degrees that rectangles and ellipses turn about their middle,
+    /// clockwise on screen like brush angles.
+    pub fn angle(&self) -> i32 {
+        self.angle
+    }
+
+    pub fn set_angle(&mut self, angle: i32) {
+        self.angle = angle;
+    }
+
     fn movement(&mut self, point: (i32, i32), modifiers: Modifiers) {
         self.stroke = two_points(self.first, point, modifiers, self.outline == Outline::Line);
+    }
+
+    /// The corners of the stroke's turned rectangle, with points along its
+    /// rounded corners, or points along its turned ellipse.
+    fn turned_outline(&self, angle: i32) -> Vec<(i32, i32)> {
+        let [(x1, y1), (x2, y2)] = self.stroke;
+        let (left, right) = (f64::from(x1.min(x2)), f64::from(x1.max(x2)));
+        let (top, bottom) = (f64::from(y1.min(y2)), f64::from(y1.max(y2)));
+        let (cx, cy) = ((left + right) / 2.0, (top + bottom) / 2.0);
+        let (rx, ry) = ((right - left) / 2.0, (bottom - top) / 2.0);
+        let mut outline = Vec::new();
+        if self.outline == Outline::Ellipse {
+            let steps = ((rx + ry).ceil() as usize).max(2) * 4;
+            for step in 0..steps {
+                let t = 2.0 * PI * step as f64 / steps as f64;
+                outline.push((rx * t.cos(), ry * t.sin()));
+            }
+        } else {
+            let radius = f64::from(self.corner_radius)
+                .min(rx.floor())
+                .min(ry.floor());
+            let steps = (radius as usize) * 2;
+            for (quarter, (sx, sy)) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
+                .into_iter()
+                .enumerate()
+            {
+                for step in 0..=steps {
+                    let t = (quarter as f64 + step as f64 / steps.max(1) as f64) * PI / 2.0;
+                    outline.push((
+                        sx * (rx - radius) + radius * t.cos(),
+                        sy * (ry - radius) + radius * t.sin(),
+                    ));
+                }
+            }
+        }
+        let (sin, cos) = f64::from(angle).to_radians().sin_cos();
+        outline
+            .into_iter()
+            .map(|(dx, dy)| {
+                (
+                    (cx + dx * cos - dy * sin).round() as i32,
+                    (cy + dx * sin + dy * cos).round() as i32,
+                )
+            })
+            .collect()
     }
 
     /// The brush centers for the current stroke, outlined or filled.
     fn centers(&self, fill: bool) -> Vec<(i32, i32)> {
         let [(x1, y1), (x2, y2)] = self.stroke;
+        let angle = self.angle.rem_euclid(360);
+        if self.outline != Outline::Line && angle != 0 {
+            return lines(&self.turned_outline(angle), fill);
+        }
         let mut centers = Vec::new();
         let mut hline = |x1, y, x2| line(x1, y, x2, y, |x, y| centers.push((x, y)));
         match (self.outline, fill) {
             (Outline::Line, _) => line(x1, y1, x2, y2, |x, y| centers.push((x, y))),
             (Outline::Rectangle, fill) => {
-                rectangle((x1, y1), (x2, y2), fill, |x, y| centers.push((x, y)))
+                rounded_rectangle((x1, y1), (x2, y2), self.corner_radius, fill, |x, y| {
+                    centers.push((x, y))
+                })
             }
             (Outline::Ellipse, false) => {
                 ellipse(x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2), |x, y| {
@@ -525,9 +599,12 @@ impl Tool for ShapeTool {
     }
 
     fn settings(&mut self) -> ToolSettings<'_> {
+        let shaped = self.outline != Outline::Line;
         ToolSettings {
             brush: Some(&mut self.shape),
             ink: Some(ToolInk::Paint(&mut self.ink)),
+            corner_radius: (self.outline == Outline::Rectangle).then_some(&mut self.corner_radius),
+            shape_angle: shaped.then_some(&mut self.angle),
             ..ToolSettings::default()
         }
     }

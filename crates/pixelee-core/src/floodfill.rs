@@ -27,6 +27,16 @@ pub fn pixels_match(depth: Depth, a: &[u8], b: &[u8], tolerance: u8) -> bool {
     }
 }
 
+/// Which neighbours of a filled pixel a contiguous fill spreads to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Connectivity {
+    /// The pixels above, below, left and right, as LibreSprite fills.
+    #[default]
+    Four,
+    /// Those and the four diagonal pixels.
+    Eight,
+}
+
 /// Fills from `(x, y)` inside a `width` by `height` area, calling
 /// `hline(x1, y, x2)` once for each filled run.
 ///
@@ -37,8 +47,29 @@ pub fn pixels_match(depth: Depth, a: &[u8], b: &[u8], tolerance: u8) -> bool {
 pub fn flood_fill(
     width: u16,
     height: u16,
+    start: (i32, i32),
+    contiguous: bool,
+    matches: impl FnMut(i32, i32) -> bool,
+    hline: impl FnMut(i32, i32, i32),
+) {
+    flood_fill_connected(
+        width,
+        height,
+        start,
+        contiguous,
+        Connectivity::Four,
+        matches,
+        hline,
+    );
+}
+
+/// [`flood_fill`] with a choice of `connectivity` for a contiguous fill.
+pub fn flood_fill_connected(
+    width: u16,
+    height: u16,
     (x, y): (i32, i32),
     contiguous: bool,
+    connectivity: Connectivity,
     mut matches: impl FnMut(i32, i32) -> bool,
     mut hline: impl FnMut(i32, i32, i32),
 ) {
@@ -80,11 +111,16 @@ pub fn flood_fill(
         }
         filled[index(left)..=index(right)].fill(true);
         hline(left, y, right);
+        // Diagonal neighbours reach one pixel past each end of the run.
+        let (first, last) = match connectivity {
+            Connectivity::Four => (left, right),
+            Connectivity::Eight => ((left - 1).max(0), (right + 1).min(width - 1)),
+        };
         for row in [y - 1, y + 1] {
             if !(0..height).contains(&row) {
                 continue;
             }
-            for column in left..=right {
+            for column in first..=last {
                 if !filled[(row * width + column) as usize] {
                     seeds.push((column, row));
                 }

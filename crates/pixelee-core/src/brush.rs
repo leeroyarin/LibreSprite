@@ -5,15 +5,31 @@
 //! (`src/doc/algo.cpp`), the polygon fill (`src/doc/algorithm/polygon.cpp`),
 //! and the freehand intertwiners (`src/app/tools/intertwiners.h`). Image
 //! brushes follow `Brush::setImage` and `Brush::setImageColor`, and their
-//! shape follows `doc::CompressedImage`.
+//! shape follows `doc::CompressedImage`. Rounded rectangles and brush flips
+//! and quarter turns follow Aseprite's public documentation.
 
 use crate::ink::{Ink, Pixel};
-use crate::{Depth, Image, Rect};
+use crate::rotate::{Flip, Turn, flip_image, turn_image};
+use crate::{Depth, Image, Rect, Result};
 use std::f64::consts::PI;
 use std::sync::Arc;
 
 pub const MIN_SIZE: u16 = 1;
 pub const MAX_SIZE: u16 = 256;
+
+/// A flip or a quarter turn of a brush.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BrushTransform {
+    /// Mirrors left and right.
+    FlipX,
+    /// Mirrors top and bottom.
+    FlipY,
+    /// Mirrors across the diagonal from the top-left corner, swapping width
+    /// and height.
+    FlipDiagonal,
+    /// Turns a quarter clockwise.
+    Rotate,
+}
 
 /// The brush shapes. `Image` is a custom brush made from pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -206,6 +222,32 @@ impl Brush {
         })
     }
 
+    /// Flips or turns the brush. Image brushes move their pixels, keeping
+    /// the original pixels and colors in step. Generated brushes change
+    /// their angle, which runs clockwise on screen, so line and square
+    /// brushes turn within the rounding of their mask.
+    pub fn transform(&mut self, transform: BrushTransform) -> Result<()> {
+        let Some(data) = self.image.as_mut() else {
+            let angle = match transform {
+                BrushTransform::FlipX => 180 - self.angle,
+                BrushTransform::FlipY => -self.angle,
+                BrushTransform::FlipDiagonal => 90 - self.angle,
+                BrushTransform::Rotate => self.angle + 90,
+            };
+            let (pattern, origin) = (self.pattern, self.pattern_origin);
+            *self = Self::new(self.kind, self.size, angle.rem_euclid(360));
+            self.pattern = pattern;
+            self.pattern_origin = origin;
+            return Ok(());
+        };
+        data.image = Arc::new(transformed(&data.image, transform)?);
+        if let Some(original) = &data.original {
+            data.original = Some(Arc::new(transformed(original, transform)?));
+        }
+        self.reshape();
+        Ok(())
+    }
+
     /// Recolors an image brush, like `Brush::setImageColor`, which
     /// LibreSprite calls when the foreground or background color changes.
     /// `color` is in the image's format. Each call starts again from the
@@ -245,6 +287,31 @@ impl Brush {
         self.height = height;
         self.bits = bits;
     }
+}
+
+/// An image flipped or turned a quarter clockwise. The diagonal flip is a
+/// quarter turn followed by a left-right flip.
+fn transformed(image: &Image, transform: BrushTransform) -> Result<Image> {
+    let mut image = match transform {
+        BrushTransform::FlipDiagonal | BrushTransform::Rotate => {
+            turn_image(image, Turn::Clockwise)?
+        }
+        BrushTransform::FlipX | BrushTransform::FlipY => image.clone(),
+    };
+    let bounds = Rect {
+        x: 0,
+        y: 0,
+        w: image.width(),
+        h: image.height(),
+    };
+    match transform {
+        BrushTransform::FlipX | BrushTransform::FlipDiagonal => {
+            flip_image(&mut image, bounds, Flip::Horizontal)
+        }
+        BrushTransform::FlipY => flip_image(&mut image, bounds, Flip::Vertical),
+        BrushTransform::Rotate => {}
+    }
+    Ok(image)
 }
 
 /// Whether a pixel is the mask color of an image brush.
@@ -780,6 +847,63 @@ pub fn rectangle(
     for y in y1..=y2 {
         pixel(x1, y);
         pixel(x2, y);
+    }
+}
+
+/// Visits the brush centers of a rectangle between two corners with
+/// corners rounded by quarter circles of `radius`. The radius is clamped so
+/// the corners fit, so a radius past half the shorter side gives round ends.
+/// A radius of 0 is [`rectangle`]. Pixels may repeat.
+pub fn rounded_rectangle(
+    (x1, y1): (i32, i32),
+    (x2, y2): (i32, i32),
+    radius: u16,
+    filled: bool,
+    mut pixel: impl FnMut(i32, i32),
+) {
+    let (left, right) = (x1.min(x2), x1.max(x2));
+    let (top, bottom) = (y1.min(y2), y1.max(y2));
+    let radius = i32::from(radius)
+        .min((right - left) / 2)
+        .min((bottom - top) / 2);
+    if radius == 0 {
+        return rectangle((x1, y1), (x2, y2), filled, pixel);
+    }
+    // A point of the circle around (radius, radius) goes to each corner on
+    // its side; points on the middle row or column go to both.
+    let place = |offset: i32, low: i32, high: i32| {
+        let mut places = Vec::with_capacity(2);
+        if offset <= 0 {
+            places.push(low + radius + offset);
+        }
+        if offset >= 0 {
+            places.push(high - radius + offset);
+        }
+        places
+    };
+    if filled {
+        ellipse_fill(0, 0, 2 * radius, 2 * radius, |x1, y, x2| {
+            for y in place(y - radius, top, bottom) {
+                line(left + x1, y, right - 2 * radius + x2, y, &mut pixel);
+            }
+        });
+        for y in top + radius + 1..bottom - radius {
+            line(left, y, right, y, &mut pixel);
+        }
+        return;
+    }
+    ellipse(0, 0, 2 * radius, 2 * radius, |x, y| {
+        for y in place(y - radius, top, bottom) {
+            for x in place(x - radius, left, right) {
+                pixel(x, y);
+            }
+        }
+    });
+    line(left + radius, top, right - radius, top, &mut pixel);
+    line(left + radius, bottom, right - radius, bottom, &mut pixel);
+    for y in top + radius..=bottom - radius {
+        pixel(left, y);
+        pixel(right, y);
     }
 }
 

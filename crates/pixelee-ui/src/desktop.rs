@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 mod canvas;
+mod edit_special;
 mod frame_host;
 mod handles;
 mod layout;
@@ -30,7 +31,7 @@ use pixelee_codecs::{
     Format, FormatId, Project, encode_frame_bytes, extension, format_by_id, read_extensions,
 };
 use pixelee_core::{CelRange, Image, LayerId, PickMode, RangePick, Rgba, Sprite, TiledMode};
-use pixelee_editor::commands::clipboard::MemoryClipboard;
+use pixelee_editor::commands::clipboard::{MemoryClipboard, PasteTarget};
 use pixelee_editor::commands::frame::{CelAddress, FrameCommand, TimelineImport};
 use pixelee_editor::commands::layer::LayerCommand;
 use pixelee_editor::commands::palette::{PaletteCommand, palette_remap, remap_is_for_8bit};
@@ -2327,6 +2328,19 @@ impl Editor {
 
     fn paste(&mut self) {
         self.finish_gesture();
+        let Some(image) = self.clipboard_image() else {
+            return;
+        };
+        let result = self.doc_mut().editor.paste(image);
+        match result {
+            Ok(edit) => self.record_active_doc_edit(edit),
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    /// The image to paste: the system clipboard's PNG or BMP image, or else the last image
+    /// copied here.
+    fn clipboard_image(&self) -> Option<Image> {
         let mut image = self.clipboard.clone();
         if let Some(video) = &self.video {
             let decoded = [("png", c"image/png"), ("bmp", c"image/bmp")]
@@ -2339,12 +2353,7 @@ impl Editor {
                 image = decoded;
             }
         }
-        let Some(image) = image else { return };
-        let result = self.doc_mut().editor.paste(image);
-        match result {
-            Ok(edit) => self.record_active_doc_edit(edit),
-            Err(error) => self.status = error.to_string(),
-        }
+        image
     }
 
     fn command_available(&self, command: Command) -> bool {
@@ -2377,7 +2386,12 @@ impl Editor {
                 let editor = &self.doc().editor;
                 !editor.sprite().palette(editor.frame()).is_empty()
             }
-            Command::SelectionAsGrid => self.doc().editor.selection().is_some(),
+            Command::SelectionAsGrid | Command::FillSelection | Command::StrokeSelection => {
+                self.doc().editor.selection().is_some()
+            }
+            Command::NewLayerViaCopy | Command::NewLayerViaCut => {
+                self.doc().editor.layer().is_some()
+            }
             Command::LayerProperties | Command::LayerVisibility => {
                 self.doc().editor.layer().is_some()
             }
@@ -2476,6 +2490,15 @@ impl Editor {
             Command::Copy => self.copy_selection(),
             Command::Cut => self.cut(),
             Command::Paste => self.paste(),
+            Command::PasteAsNewSprite => self.paste_special(None),
+            Command::PasteAsNewLayer => self.paste_special(Some(PasteTarget::NewLayer)),
+            Command::PasteAsNewReferenceLayer => {
+                self.paste_special(Some(PasteTarget::ReferenceLayer))
+            }
+            Command::FillSelection => self.paint_selection(false),
+            Command::StrokeSelection => self.paint_selection(true),
+            Command::NewLayerViaCopy => self.new_layer_via(false),
+            Command::NewLayerViaCut => self.new_layer_via(true),
             Command::Deselect => self.escape(),
             Command::Timeline => {
                 self.timeline_visible = !self.timeline_visible;

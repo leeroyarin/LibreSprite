@@ -17,8 +17,8 @@ use crate::{
 use pixelee_codecs::{Project, Result};
 use pixelee_core::ink::wrap;
 use pixelee_core::{
-    CelRange, CelRef, CelTarget, Image, Layer, LayerId, Mask, Rect, Rgba, SelectionMode, Sprite,
-    TileEntry, TiledMode,
+    Brush, CelRange, CelRef, CelTarget, Image, Layer, LayerId, Mask, Rect, Rgba, SelectionMode,
+    Sprite, TileEntry, TiledMode,
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -956,6 +956,54 @@ impl Document {
             return Ok(None);
         };
         clipboard.set(ClipboardContent::Image(image));
+        Ok(Some(edit))
+    }
+
+    /// Fills the shown selection on the current cel with `color`; see
+    /// [`Session::paint_selection`].
+    pub fn fill_selection(&mut self, color: Rgba) -> Result<Option<Edit>> {
+        self.paint_selection(color, None)
+    }
+
+    /// Strokes the edge of the shown selection on the current cel with
+    /// `brush`.
+    pub fn stroke_selection(&mut self, color: Rgba, brush: &Brush) -> Result<Option<Edit>> {
+        self.paint_selection(color, Some(brush))
+    }
+
+    fn paint_selection(&mut self, color: Rgba, stroke: Option<&Brush>) -> Result<Option<Edit>> {
+        self.finish();
+        let Some(layer) = self.layer else {
+            return Ok(None);
+        };
+        self.session
+            .paint_selection(self.frame, layer, color, stroke)
+    }
+
+    /// Copies the selected pixels of the current cel, or the whole cel
+    /// without a shown selection, to a new layer above it, which becomes
+    /// the current layer; see [`Session::new_layer_via`].
+    pub fn new_layer_via_copy(&mut self) -> Result<Option<Edit>> {
+        self.new_layer_via(false)
+    }
+
+    /// Like [`Document::new_layer_via_copy`], and clears the pixels it took.
+    pub fn new_layer_via_cut(&mut self) -> Result<Option<Edit>> {
+        self.new_layer_via(true)
+    }
+
+    fn new_layer_via(&mut self, cut: bool) -> Result<Option<Edit>> {
+        self.finish();
+        let Some(layer) = self.layer else {
+            return Ok(None);
+        };
+        let Some((added, edit)) =
+            self.session
+                .new_layer_via(self.frame, layer, cut, self.background)?
+        else {
+            return Ok(None);
+        };
+        self.layer = Some(added);
         Ok(Some(edit))
     }
 
