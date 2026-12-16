@@ -12,10 +12,10 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Face table | Check TOP, DOWN, FRONT, BACK, RIGHT and LEFT against the documented names, colors, grid slots and camera presets. | `face_table_preserves_six_orientations` | S01 | Ignored (awaiting S01) |
-| Axes and names | Use asymmetric corner pixels to verify each u/v-to-model mapping. Match each prefix, mixed case and the Bottom alias. Reject unknown names. | `face_axes_and_aliases_resolve` | S01 | Ignored (awaiting S01) |
-| Face rects | Use the frame-zero key when present. Otherwise derive six equal rectangles from width ÷ 3 and height ÷ 2. | `face_rect_uses_zero_key_or_grid` | S01 | Ignored (awaiting S01) |
-| Sheet grid and limits | Verify column and row maxima with unequal shapes and no gaps. W/H come from Front and D from Right. Check face 1–1024 and model 1–256 boundaries. | `face_layout_uses_exact_sheet_bounds` | S01 | Ignored (awaiting S01) |
+| Face table | Check TOP, DOWN, FRONT, BACK, RIGHT and LEFT against the documented names, colors, grid slots and camera presets. | `face_table_preserves_six_orientations` | S01 | Covered (`pixelee-model3d/tests/surface.rs`) |
+| Axes and names | Use asymmetric corner pixels to verify each u/v-to-model mapping. Match each prefix, mixed case and the Bottom alias. Reject unknown names. | `face_axes_and_aliases_resolve` | S01 | Covered (`pixelee-model3d/tests/surface.rs`); the first matching slice wins, and only one prefix is stripped |
+| Face rects | Use the frame-zero key when present. Otherwise derive six equal rectangles from width ÷ 3 and height ÷ 2. | `face_rect_uses_zero_key_or_grid` | S01 | Covered (`pixelee-model3d/tests/surface.rs`); a canvas under 3×2 gives 1×1 faces |
+| Sheet grid and limits | Verify column and row maxima with unequal shapes and no gaps. W/H come from Front and D from Right. Check face 1–1024 and model 1–256 boundaries. | `face_layout_uses_exact_sheet_bounds` | S01 | Covered (`pixelee-model3d/tests/surface.rs`); a linked resize clamps only the new sides to 256 |
 
 ### [S02](../tasks/S02.md) · sampling, Base clip, symmetric fallback, depth decode
 

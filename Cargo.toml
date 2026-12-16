@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/pixelee-core", "crates/pixelee-codecs", "crates/pixelee-scripting", "crates/pixelee-editor", "crates/pixelee-platform", "crates/pixelee-studio", "crates/pixelee-ui", "crates/pixelee-web", "crates/pixelee-android", "crates/unicode-general-category"]
+members = ["crates/pixelee-core", "crates/pixelee-codecs", "crates/pixelee-scripting", "crates/pixelee-editor", "crates/pixelee-model3d", "crates/pixelee-platform", "crates/pixelee-studio", "crates/pixelee-ui", "crates/pixelee-web", "crates/pixelee-android", "crates/unicode-general-category"]
 default-members = ["crates/pixelee-studio"]
 resolver = "3"
 
@@ -13,6 +13,7 @@ license = "GPL-2.0-only"
 pixelee-core = { path = "crates/pixelee-core" }
 pixelee-codecs = { path = "crates/pixelee-codecs" }
 pixelee-editor = { path = "crates/pixelee-editor" }
+pixelee-model3d = { path = "crates/pixelee-model3d" }
 pixelee-platform = { path = "crates/pixelee-platform" }
 pixelee-ui = { path = "crates/pixelee-ui" }
 egui = { version = "0.38", default-features = false }

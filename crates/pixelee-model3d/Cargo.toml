@@ -1,0 +1,9 @@
+[package]
+name = "pixelee-model3d"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+pixelee-core.workspace = true

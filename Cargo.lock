@@ -1664,6 +1664,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pixelee-model3d"
+version = "0.1.0"
+dependencies = [
+ "pixelee-core",
+]
+
+[[package]]
 name = "pixelee-platform"
 version = "0.1.0"
 dependencies = [
