@@ -9,6 +9,7 @@ pub mod commands;
 mod document;
 pub mod filters;
 mod geometry;
+pub mod observer;
 pub mod recovery;
 mod session;
 pub mod smart_object;
@@ -18,7 +19,7 @@ pub mod tools;
 
 pub use document::{Document, Feedback};
 pub use geometry::{Point, Position, line, rect_between};
-pub use session::{ActionStatus, Edit, Region, ScriptEdit, Session};
+pub use session::{ActionStatus, DEFAULT_LABEL, Edit, Region, ScriptEdit, Session};
 pub use tool::{
     Button, Command, InkSource, Modifiers, TilePixelMode, TilemapMode, Tool, ToolContext,
     ToolGroup, ToolInk, ToolSettings,

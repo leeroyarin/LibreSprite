@@ -330,6 +330,7 @@ impl Document {
             let stroke = self.start_stroke(tool)?;
             if tool.edits() {
                 self.session.begin_gesture();
+                self.session.label_gesture(tool.label());
             }
             stroke
         };
@@ -767,7 +768,10 @@ impl Document {
         command: crate::commands::layer::LayerCommand,
     ) -> Result<Option<Edit>> {
         self.finish();
-        let (edit, selected) = self.session.edit_layer(command)?;
+        let label = layer_label(&command);
+        let (edit, selected) = self
+            .session
+            .named(label, |session| session.edit_layer(command))?;
         if let Some(layer) = selected {
             self.layer = Some(layer);
         } else if self
@@ -791,7 +795,10 @@ impl Document {
         command: crate::commands::frame::FrameCommand,
     ) -> Result<Option<Edit>> {
         self.finish();
-        let (edit, selected) = self.session.edit_frame(command)?;
+        let label = frame_label(&command);
+        let (edit, selected) = self
+            .session
+            .named(label, |session| session.edit_frame(command))?;
         if let Some(frame) = selected {
             self.set_frame(frame);
         }
@@ -1450,6 +1457,49 @@ fn first_layer(sprite: &Sprite) -> Option<LayerId> {
         .rfind(|layer| !layer.is_group() && layer.visible())
         .or_else(|| sprite.layers().first())
         .map(Layer::id)
+}
+
+/// LibreSprite's undo label for a layer command.
+fn layer_label(command: &crate::commands::layer::LayerCommand) -> &'static str {
+    use crate::commands::layer::LayerCommand;
+    match command {
+        LayerCommand::New { group: true, .. } => "New Group",
+        LayerCommand::New { .. } => "New Layer",
+        LayerCommand::Remove(_) => "Remove Layer",
+        LayerCommand::Duplicate(_) => "Layer Duplication",
+        LayerCommand::MergeDown(_) => "Merge Down Layer",
+        LayerCommand::Flatten => "Flatten Layers",
+        LayerCommand::Properties { .. } => "Set Layer Properties",
+        LayerCommand::SetLocked { .. } => "Layer Lock",
+        LayerCommand::ToBackground { .. } => "Background from Layer",
+        LayerCommand::FromBackground(_) => "Layer from Background",
+        LayerCommand::ToTilemap { .. } => "Convert to Tilemap",
+        LayerCommand::Move { .. } => "Move Layer",
+    }
+}
+
+/// LibreSprite's undo label for a frame, cel or tag command.
+fn frame_label(command: &crate::commands::frame::FrameCommand) -> &'static str {
+    use crate::commands::frame::FrameCommand;
+    match command {
+        FrameCommand::Import { .. } => "Import Frames",
+        FrameCommand::Insert { .. } | FrameCommand::Duplicate { .. } => "New Frame",
+        FrameCommand::Remove(_) => "Remove Frame",
+        FrameCommand::Move { .. } => "Move Frame",
+        FrameCommand::Reverse(_) => "Reverse Frames",
+        FrameCommand::Duration { .. } => "Frame Duration",
+        FrameCommand::CopyCel { .. } => "Copy Cel",
+        FrameCommand::MoveCel { .. } => "Cel Movement",
+        FrameCommand::LinkCel { .. } => "Link Cels",
+        FrameCommand::UnlinkCel(_) => "Unlink Cel",
+        FrameCommand::ClearCel { .. } => "Clear Cel",
+        FrameCommand::CelProperties { .. } => "Set Cel Properties",
+        FrameCommand::AddTag(_) => "New Frames Tag",
+        FrameCommand::EditTag { .. } => "Change Frame Tag Properties",
+        FrameCommand::DeleteTag(_) => "Remove Frame Tag",
+        FrameCommand::Loop(Some(_)) => "Set Loop Range",
+        FrameCommand::Loop(None) => "Remove Loop",
+    }
 }
 
 #[cfg(test)]

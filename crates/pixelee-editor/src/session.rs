@@ -5,6 +5,7 @@ use pixelee_codecs::{EncodedFile, Error, Project, Result};
 use pixelee_core::{
     Cel, Depth, History, Image, InkPaint, Layer, LayerId, Rect, Rgba, Sprite, TileEntry,
 };
+use std::collections::VecDeque;
 use std::io::{Seek, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -118,13 +119,26 @@ pub struct Session {
     next_action: u64,
     /// The scripted action the next recorded step belongs to.
     tag: Option<Tag>,
+    /// The undo label for steps recorded now, set by `with_label`.
+    label: Option<Arc<str>>,
+    /// Undo steps recorded since the session began.
+    committed: u64,
+    /// The labels of the latest recorded steps, oldest first.
+    recent: VecDeque<Arc<str>>,
 }
+
+/// The undo label of a step nothing named.
+pub const DEFAULT_LABEL: &str = "Change";
+
+/// How many recorded steps keep their label for `labels_since`.
+const RECENT_LABELS: usize = 64;
 
 struct Gesture {
     before: Sprite,
     state_revision: u64,
     region: Option<Region>,
     tag: Option<Tag>,
+    label: Option<Arc<str>>,
 }
 
 #[derive(Clone)]
@@ -133,6 +147,7 @@ struct HistoryStep {
     before: u64,
     after: u64,
     tag: Option<Tag>,
+    label: Arc<str>,
 }
 
 /// Marks an undo step as one step of a scripted action.
@@ -161,6 +176,9 @@ impl Session {
             gesture: None,
             next_action: 1,
             tag: None,
+            label: None,
+            committed: 0,
+            recent: VecDeque::new(),
         }
     }
 
@@ -229,8 +247,67 @@ impl Session {
                 state_revision: self.state_revision,
                 region: None,
                 tag: None,
+                label: self.label.clone(),
             });
         }
+    }
+
+    /// Names the open gesture's undo step, such as after the tool that
+    /// draws it. Does nothing outside a gesture.
+    pub fn label_gesture(&mut self, label: &str) {
+        if let Some(gesture) = &mut self.gesture {
+            gesture.label = Some(label.into());
+        }
+    }
+
+    /// Runs `edit` with `label` as the undo label of the steps it records,
+    /// as LibreSprite's transactions name theirs. A gesture still unnamed
+    /// takes the label too.
+    pub fn with_label<T>(&mut self, label: &str, edit: impl FnOnce(&mut Self) -> T) -> T {
+        let label: Arc<str> = label.into();
+        if let Some(gesture) = &mut self.gesture {
+            gesture.label.get_or_insert_with(|| label.clone());
+        }
+        let outer = self.label.replace(label);
+        let result = edit(self);
+        self.label = outer;
+        result
+    }
+
+    /// `with_label`, unless a label is set already.
+    pub(crate) fn named<T>(&mut self, label: &str, edit: impl FnOnce(&mut Self) -> T) -> T {
+        if self.label.is_some() {
+            edit(self)
+        } else {
+            self.with_label(label, edit)
+        }
+    }
+
+    /// The label of the step Undo would take back.
+    pub fn undo_label(&self) -> Option<&str> {
+        self.history.undo_steps().next().map(|step| &*step.label)
+    }
+
+    /// The label of the step Redo would put back.
+    pub fn redo_label(&self) -> Option<&str> {
+        self.history.redo_steps().next().map(|step| &*step.label)
+    }
+
+    /// How many undo steps were recorded since the session began. Undo and
+    /// redo do not count.
+    pub fn committed(&self) -> u64 {
+        self.committed
+    }
+
+    /// The labels of the steps recorded after the first `committed`, oldest
+    /// first. Only the latest 64 are kept.
+    pub fn labels_since(&self, committed: u64) -> impl Iterator<Item = &str> {
+        let newer = self.committed.saturating_sub(committed);
+        let skip = self
+            .recent
+            .len()
+            .saturating_sub(usize::try_from(newer).unwrap_or(usize::MAX));
+        self.recent.iter().skip(skip).map(|label| &**label)
     }
 
     /// The document when the open gesture began, or now outside a gesture.
@@ -245,7 +322,14 @@ impl Session {
         if let Some(gesture) = self.gesture.take()
             && let Some(region) = gesture.region
         {
-            self.record(gesture.before, gesture.state_revision, region, gesture.tag);
+            let label = gesture.label;
+            self.record(
+                gesture.before,
+                gesture.state_revision,
+                region,
+                gesture.tag,
+                label,
+            );
         }
     }
 
@@ -860,9 +944,11 @@ impl Session {
 
     pub fn add_layer(&mut self) -> Result<(LayerId, Edit)> {
         let mut layer = None;
-        let edit = self.apply(|sprite| {
-            layer = Some(sprite.add_image_layer()?);
-            Ok(Some(Region::Document))
+        let edit = self.named("New Layer", |session| {
+            session.apply(|sprite| {
+                layer = Some(sprite.add_image_layer()?);
+                Ok(Some(Region::Document))
+            })
         })?;
         Ok((
             layer.expect("adding a layer assigns its ID"),
@@ -872,62 +958,72 @@ impl Session {
 
     pub fn add_frame(&mut self) -> Result<(u16, Edit)> {
         let mut index = 0;
-        let edit = self.apply(|sprite| {
-            index = sprite.append_frame(100)?;
-            Ok(Some(Region::Document))
+        let edit = self.named("New Frame", |session| {
+            session.apply(|sprite| {
+                index = sprite.append_frame(100)?;
+                Ok(Some(Region::Document))
+            })
         })?;
         Ok((index, edit.expect("adding a frame changes the document")))
     }
 
     pub fn set_layer_visible(&mut self, layer: LayerId, visible: bool) -> Result<Option<Edit>> {
-        self.apply(|sprite| {
-            Ok(sprite
-                .set_layer_visible(layer, visible)?
-                .then_some(Region::Document))
+        self.named("Layer Visibility", |session| {
+            session.apply(|sprite| {
+                Ok(sprite
+                    .set_layer_visible(layer, visible)?
+                    .then_some(Region::Document))
+            })
         })
     }
 
     pub fn show_all_layers(&mut self) -> Result<Option<Edit>> {
-        self.apply(|sprite| Ok(sprite.show_all_layers().then_some(Region::Document)))
+        self.named("Show All Layers", |session| {
+            session.apply(|sprite| Ok(sprite.show_all_layers().then_some(Region::Document)))
+        })
     }
 
     pub fn scale(&mut self, factor: f64) -> Result<Option<Edit>> {
         let mut scaled = self.sprite().clone();
         scaled.scale(factor)?;
-        self.replace_sprite(scaled)
+        self.named("Sprite Size", |session| session.replace_sprite(scaled))
     }
 
     pub fn set_frame_duration(&mut self, frame: u16, duration: u16) -> Result<Option<Edit>> {
-        self.apply(|sprite| {
-            if duration == 0 {
-                return Err(Error::Invalid("frame duration must be at least 1 ms"));
-            }
-            Ok(sprite
-                .set_frame_duration(frame, duration)?
-                .then_some(Region::Metadata))
+        self.named("Frame Duration", |session| {
+            session.apply(|sprite| {
+                if duration == 0 {
+                    return Err(Error::Invalid("frame duration must be at least 1 ms"));
+                }
+                Ok(sprite
+                    .set_frame_duration(frame, duration)?
+                    .then_some(Region::Metadata))
+            })
         })
     }
 
     /// Adds a layer that holds `image` at (`x`, `y`) in `frame`.
     pub fn paste(&mut self, frame: u16, image: Image, x: i32, y: i32) -> Result<(LayerId, Edit)> {
         let mut layer = None;
-        let edit = self.apply(|sprite| {
-            if sprite.depth != Depth::Rgba || image.depth() != Depth::Rgba {
-                return Err(Error::Invalid(
-                    "Pasting RGBA images is available in RGBA documents.",
-                ));
-            }
-            if usize::from(frame) >= sprite.frames().len() {
-                return Err(Error::Invalid("missing frame"));
-            }
-            let mut cel = Cel::image(image);
-            let outside = || Error::Invalid("the paste position is outside the canvas range");
-            cel.x = i16::try_from(x).map_err(|_| outside())?;
-            cel.y = i16::try_from(y).map_err(|_| outside())?;
-            let id = sprite.add_image_layer()?;
-            sprite.set_cel(frame, id, cel)?;
-            layer = Some(id);
-            Ok(Some(Region::Document))
+        let edit = self.named("Paste", |session| {
+            session.apply(|sprite| {
+                if sprite.depth != Depth::Rgba || image.depth() != Depth::Rgba {
+                    return Err(Error::Invalid(
+                        "Pasting RGBA images is available in RGBA documents.",
+                    ));
+                }
+                if usize::from(frame) >= sprite.frames().len() {
+                    return Err(Error::Invalid("missing frame"));
+                }
+                let mut cel = Cel::image(image);
+                let outside = || Error::Invalid("the paste position is outside the canvas range");
+                cel.x = i16::try_from(x).map_err(|_| outside())?;
+                cel.y = i16::try_from(y).map_err(|_| outside())?;
+                let id = sprite.add_image_layer()?;
+                sprite.set_cel(frame, id, cel)?;
+                layer = Some(id);
+                Ok(Some(Region::Document))
+            })
         })?;
         Ok((
             layer.expect("pasting assigns a layer ID"),
@@ -987,7 +1083,10 @@ impl Session {
             self.state_revision = change.revision;
         }
         match (before, &mut self.gesture) {
-            (Some(before), _) => self.record(before, prior_state, region, self.tag.clone()),
+            (Some(before), _) => {
+                let (tag, label) = (self.tag.clone(), self.label.clone());
+                self.record(before, prior_state, region, tag, label);
+            }
             (None, Some(gesture)) => {
                 gesture.region = Some(
                     gesture
@@ -1000,14 +1099,35 @@ impl Session {
         Ok(Some(change))
     }
 
-    fn record(&mut self, before: Sprite, previous_revision: u64, region: Region, tag: Option<Tag>) {
+    /// Records one undo step. A scripted step takes its script's label,
+    /// others `label`, or `DEFAULT_LABEL` when nothing named them.
+    fn record(
+        &mut self,
+        before: Sprite,
+        previous_revision: u64,
+        region: Region,
+        tag: Option<Tag>,
+        label: Option<Arc<str>>,
+    ) {
+        let label = tag
+            .as_ref()
+            .map(|tag| tag.label.clone())
+            .or(label)
+            .unwrap_or_else(|| DEFAULT_LABEL.into());
         let step = HistoryStep {
             region,
             before: previous_revision,
             after: self.state_revision,
             tag,
+            label: label.clone(),
         };
-        if !self.history.record(before, step) {
+        if self.history.record(before, step) {
+            self.committed += 1;
+            if self.recent.len() == RECENT_LABELS {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(label);
+        } else {
             self.state_revision = previous_revision;
         }
     }

@@ -111,12 +111,17 @@ Where aseprite2 names an environment variable `ASEPRITE_*`, the Rust port uses `
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Undo labels | Every committed edit has a label, and undo and redo report it. Cover a paint stroke, a layer command and a scripted transaction. | `edit_history_steps_have_labels` | R02 | Ignored (awaiting R02) |
-| Command events | Each executed command reports its id, name and parameters; a cancelled command is marked cancelled. | `observer_reports_commands_and_cancellation` | R02 | Ignored (awaiting R02) |
-| Edit events | Each committed edit reports its undo label once. A gesture with many pointer events reports one edit. | `observer_reports_one_edit_per_gesture` | R02 | Ignored (awaiting R02) |
-| Site events | Changing the document, layer, frame or tool reports a site event with file, size, layer, frame (1-based) and tool. Repeating the same site reports nothing. | `observer_deduplicates_site_events` | R02 | Ignored (awaiting R02) |
-| Active document | Only the active document's edits are reported, and the observer follows the active document when it changes. | `observer_follows_active_document` | R02 | Ignored (awaiting R02) |
-| Lifetime | Closing a document or editor while observed is safe, and later events do not refer to it. | `observer_survives_closed_document_and_editor` | R02 | Ignored (awaiting R02) |
+| Undo labels | Every committed edit has a label, and undo and redo report it. Cover a paint stroke, a layer command and a scripted transaction. | `edit_history_steps_have_labels` | R02 | Covered |
+| Command events | Each executed command reports its id, name and parameters; a cancelled command is marked cancelled. | `observer_reports_commands_and_cancellation` | R02 | Covered |
+| Edit events | Each committed edit reports its undo label once. A gesture with many pointer events reports one edit. | `observer_reports_one_edit_per_gesture` | R02 | Covered |
+| Site events | Changing the document, layer, frame or tool reports a site event with file, size, layer, frame (1-based) and tool. Repeating the same site reports nothing. | `observer_deduplicates_site_events` | R02 | Covered |
+| Active document | Only the active document's edits are reported, and the observer follows the active document when it changes. | `observer_follows_active_document` | R02 | Covered |
+| Lifetime | Closing a document or editor while observed is safe, and later events do not refer to it. | `observer_survives_closed_document_and_editor` | R02 | Covered |
+| Undo labels | Layer, frame, cel and tag commands take LibreSprite's transaction names; a group is "New Group". | `layer_and_frame_commands_take_libresprite_labels` | R02 | Covered |
+| Undo labels | Session commands have default labels (New Layer, New Frame, Layer Visibility, Show All Layers, Sprite Size, Frame Duration, Paste); a caller's label wins; the first label names an unnamed gesture; a no-op records nothing. | `observer::tests::session_commands_have_default_labels`, `observer::tests::labels_scope_to_their_edits` | R02 | Covered |
+| Edit events | Only the latest 64 labels are kept between two reads. | `observer::tests::only_the_latest_labels_are_kept` | R02 | Covered |
+| Tool and view events | A tool is reported only when it changes. Each editor's first view is a baseline; later changes report zoom, scroll and face; a non-finite zoom is written as null. | `observer::tests::tools_report_only_changes`, `observer::tests::views_report_changes_after_a_baseline_per_editor` | R02 | Covered |
+| Event JSON | Events serialise in the recorder's schema without `t` and `time`; parameters keep their order and strings are escaped. | `observer::tests::command_params_keep_their_order`, `observer::tests::json_strings_are_escaped` | R02 | Covered |
 
 ### [R03](../tasks/R03.md) · Studio wiring
 

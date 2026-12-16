@@ -379,7 +379,7 @@ pub fn fnv1a_rect_hex(sprite: &Sprite, frame: u16, layer: LayerId, rect: Rect) -
     rect_pixel_stats(sprite, frame, layer, rect).hash_hex()
 }
 
-fn push_json_string(out: &mut String, text: &str) {
+pub(crate) fn push_json_string(out: &mut String, text: &str) {
     out.push('"');
     for ch in text.chars() {
         match ch {
