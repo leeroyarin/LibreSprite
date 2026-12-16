@@ -56,10 +56,10 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Setup lookup | Exercise exact name, Base/base, single image layer and no image layers. A lone layer is renamed with preserved pixels and zero extra layers. | `surface_setup_layer_lookup_preserves_single_layer` | S06 | Ignored (awaiting S06) |
-| Legacy layouts | Migrate each per-face Base and Texture, legacy group and _Group suffix, plus BOTTOM and Bottom aliases. Preserve contents, remove old layers and undo. | `surface_setup_migrates_each_legacy_layout` | S06 | Ignored (awaiting S06) |
-| Slices and starter content | Check existing slices and every missing UV slice's key and color. Cover normal starter, Easy one/two/three-pixel thresholds at 15/16 and 31/32, and Easy Start FG. | `surface_setup_creates_slices_and_starter_patterns` | S06 | Ignored (awaiting S06) |
-| Layer variants | Create Smart Object Texture, convert to groups, and direct setup with groups. Check layer shape, contents and one undo. | `surface_setup_variants_preserve_contents` | S06 | Ignored (awaiting S06) |
+| Setup lookup | Exercise exact name, Base/base, single image layer and no image layers. A lone layer is renamed with preserved pixels and zero extra layers. | `surface_setup_layer_lookup_preserves_single_layer` | S06 | Covered (`pixelee-editor/tests/easymetric_setup.rs`); the rename is part of the undo step, and a lone legacy per-face layer is migrated rather than renamed |
+| Legacy layouts | Migrate each per-face Base and Texture, legacy group and _Group suffix, plus BOTTOM and Bottom aliases. Preserve contents, remove old layers and undo. | `surface_setup_migrates_each_legacy_layout` | S06 | Covered (`pixelee-editor/tests/easymetric_setup.rs`, with `surface_setup_migration_edge_cases`); Depth sits under Base, and legacy BOTTOM, Bottom and Texture groups are removed too |
+| Slices and starter content | Check existing slices and every missing UV slice's key and color. Cover normal starter, Easy one/two/three-pixel thresholds at 15/16 and 31/32, and Easy Start FG. | `surface_setup_creates_slices_and_starter_patterns` | S06 | Covered (`pixelee-editor/tests/easymetric_setup.rs`, with `easy_start_keeps_pixels_outside_the_faces_and_flattens_depth` and `easy_start_keeps_other_frames_centred_on_the_model`) |
+| Layer variants | Create Smart Object Texture, convert to groups, and direct setup with groups. Check layer shape, contents and one undo. | `surface_setup_variants_preserve_contents` | S06 | Covered (`pixelee-editor/tests/easymetric_setup.rs`); the Smart Object source is saved at a path the caller gives |
 
 ### [S07](../tasks/S07.md) · Iso bake and OBJ, MTL and PNG export
 

@@ -1660,6 +1660,7 @@ version = "0.1.0"
 dependencies = [
  "pixelee-codecs",
  "pixelee-core",
+ "pixelee-model3d",
  "skrifa",
 ]
 
