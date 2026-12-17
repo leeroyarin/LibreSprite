@@ -354,7 +354,7 @@ Current Aseprite is proprietary under its EULA. This project is GPL-2.0-only. Th
 Run focused regressions for each behavior change and the applicable integrated checks below. For a worktree exception, record results before merging and rerun them on the shared checkout after removal. A documentation or inventory task records the checks relevant to its deliverable.
 
 ```sh
-export CARGO_TARGET_DIR=target/agent-A1   # use your own ID
+export CARGO_TARGET_DIR=target/shared CARGO_INCREMENTAL=0
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
 cargo test --locked --workspace --all-features
@@ -362,7 +362,7 @@ cargo run --locked -p pixelee-studio --example document_smoke
 cargo check --locked -p pixelee-studio --lib --target wasm32-unknown-unknown
 ```
 
-In PowerShell, set the build directory with `$env:CARGO_TARGET_DIR = 'target/agent-A1'`. The toolchain version comes from `rust-toolchain.toml`. Add the checks your task names, such as fixture comparisons, benchmarks, or target builds. Record exact commands or manual steps, revision, platform, profile where applicable, and results in the `DONE` entry and task record. Check results against the revision that will ship. A run amid concurrent input changes is provisional. WASI, browser compilation, browser runtime, Android compilation, emulator, physical device, and each native runtime have distinct evidence. Reuse the existing [Rust workflow](.github/workflows/pixelee-rust.yml) and [handoff commands](HANDOFF.md#verification-and-continuation).
+In PowerShell, set `$env:CARGO_TARGET_DIR = 'target/shared'` and `$env:CARGO_INCREMENTAL = '0'`. Every agent builds into the one shared directory, so the dependencies are compiled and stored once. Do not make a directory of your own, for a worktree, a mutation run or a release build. Cargo locks the directory while it builds, so a second agent waits for the first instead of corrupting it. Incremental caches are off because they roughly double the size and give little to full check runs. Each worktree path builds its own copy of the workspace crates, so reuse one worktree path per agent (such as `../pixelee-wt-a1`) rather than one per task. Delete an old per-agent directory under `target/` once your work no longer needs it. The toolchain version comes from `rust-toolchain.toml`. Add the checks your task names, such as fixture comparisons, benchmarks, or target builds. Record exact commands or manual steps, revision, platform, profile where applicable, and results in the `DONE` entry and task record. Check results against the revision that will ship. A run amid concurrent input changes is provisional. WASI, browser compilation, browser runtime, Android compilation, emulator, physical device, and each native runtime have distinct evidence. Reuse the existing [Rust workflow](.github/workflows/pixelee-rust.yml) and [handoff commands](HANDOFF.md#verification-and-continuation).
 
 ## 10. Definition of done
 
