@@ -1175,6 +1175,7 @@ struct Editor {
     tag_dialog: Option<(usize, u64, TagDraft)>,
     space_pan_armed: bool,
     space_panned: bool,
+    brush_drag_remainder: f32,
     preview: PreviewState,
     preview_playback: Option<Playback>,
     drop_position: Option<Pos2>,
@@ -1316,6 +1317,7 @@ impl Editor {
             tag_dialog: None,
             space_pan_armed: false,
             space_panned: false,
+            brush_drag_remainder: 0.0,
             preview: PreviewState::default(),
             preview_playback: None,
             drop_position: None,
@@ -2662,7 +2664,7 @@ impl Editor {
     }
 
     fn playback_uses_default_space(&self) -> bool {
-        if self.bindings.contains_key("PlayAnimation") {
+        if self.custom_binding("PlayAnimation").is_some() {
             return false;
         }
         let Some(profile) = &self.profile else {
@@ -2683,22 +2685,43 @@ impl Editor {
         actual.matches_exact(expected)
     }
 
+    fn selection_binding(&self, id: &str) -> Option<&Option<String>> {
+        self.selection_shortcut_context()
+            .then(|| crate::prefs::selection_binding_id(id))
+            .and_then(|key| self.bindings.get(&key))
+    }
+
+    fn custom_binding(&self, id: &str) -> Option<&Option<String>> {
+        self.selection_binding(id).or_else(|| self.bindings.get(id))
+    }
+
     fn take_shortcut(
         &self,
         ctx: &egui::Context,
         id: &str,
         defaults: impl IntoIterator<Item = (Modifiers, Key)>,
     ) -> bool {
-        if let Some(binding) = self.bindings.get(id) {
-            return binding
-                .as_deref()
-                .and_then(crate::profile::parse_shortcut)
-                .is_some_and(|(modifiers, key)| {
-                    ctx.input_mut(|input| {
-                        Self::modifiers_match_shortcut(input.modifiers, modifiers, key)
-                            && input.consume_key(modifiers, key)
-                    })
+        if let Some(binding) = self.custom_binding(id) {
+            let Some(binding) = binding.as_deref() else {
+                return false;
+            };
+            if binding.ends_with("Mouse X1") || binding.ends_with("Mouse X2") {
+                return ctx.input_mut(|input| {
+                    let Some(index) = input.events.iter().position(|event| {
+                        crate::prefs::mouse_binding(event).is_some_and(|pressed| pressed == binding)
+                    }) else {
+                        return false;
+                    };
+                    input.events.remove(index);
+                    true
                 });
+            }
+            return crate::profile::parse_shortcut(binding).is_some_and(|(modifiers, key)| {
+                ctx.input_mut(|input| {
+                    Self::modifiers_match_shortcut(input.modifiers, modifiers, key)
+                        && input.consume_key(modifiers, key)
+                })
+            });
         }
         let overrides = self
             .profile
@@ -2773,11 +2796,17 @@ impl Editor {
             self.space_panned = false;
         }
 
-        for (spec, custom) in [true, false]
-            .into_iter()
-            .flat_map(|custom| COMMANDS.iter().map(move |spec| (spec, custom)))
+        for (spec, priority) in
+            (0..=2).flat_map(|priority| COMMANDS.iter().map(move |spec| (spec, priority)))
         {
-            if self.bindings.contains_key(spec.legacy_id) != custom {
+            let binding_priority = if self.selection_binding(spec.legacy_id).is_some() {
+                0
+            } else if self.bindings.contains_key(spec.legacy_id) {
+                1
+            } else {
+                2
+            };
+            if binding_priority != priority {
                 continue;
             }
             if spec.command == Command::Playback && default_space_playback {
@@ -2805,11 +2834,14 @@ impl Editor {
         }
         if !self.home_open
             && !self.dragging()
-            && let Some(tool) = self.tools.iter().position(|tool| {
-                let name = tool.key().to_ascii_uppercase().to_string();
-                let defaults = Key::from_name(&name).map(|key| (Modifiers::NONE, key));
-                self.take_shortcut(ctx, tool.id(), defaults)
-            })
+            && let Some(tool) = (0..self.tools.len())
+                .map(|offset| (self.tool + 1 + offset) % self.tools.len())
+                .find(|&index| {
+                    let tool = &self.tools[index];
+                    let name = tool.key().to_ascii_uppercase().to_string();
+                    let defaults = Key::from_name(&name).map(|key| (Modifiers::NONE, key));
+                    self.take_shortcut(ctx, tool.id(), defaults)
+                })
         {
             self.finish_gesture();
             self.tool = tool;
@@ -3488,6 +3520,52 @@ impl Editor {
         });
     }
 
+    fn canvas_wheel_binding(&mut self, ctx: &egui::Context) -> bool {
+        let command = ctx.input_mut(|input| {
+            let (index, command) = input.events.iter().enumerate().find_map(|(index, event)| {
+                let pressed = crate::prefs::wheel_binding(event)?;
+                let command = COMMANDS
+                    .iter()
+                    .filter(|spec| {
+                        self.custom_binding(spec.legacy_id)
+                            .and_then(Option::as_deref)
+                            == Some(pressed.as_str())
+                            && self.command_available(spec.command)
+                    })
+                    .min_by_key(|spec| self.selection_binding(spec.legacy_id).is_none())?
+                    .command;
+                Some((index, command))
+            })?;
+            input.events.remove(index);
+            Some(command)
+        });
+        if let Some(command) = command {
+            self.dispatch(command, None);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn adjust_brush_drag(&mut self, delta: f32) {
+        let Some(brush) = self.tools[self.tool].settings().brush else {
+            self.brush_drag_remainder = 0.0;
+            return;
+        };
+        if brush.kind() == pixelee_core::BrushType::Image {
+            self.brush_drag_remainder = 0.0;
+            return;
+        }
+        let total = self.brush_drag_remainder + delta;
+        let steps = (total / 4.0).trunc();
+        self.brush_drag_remainder = total - steps * 4.0;
+        if steps != 0.0 {
+            let size = (f32::from(brush.size()) + steps)
+                .clamp(1.0, f32::from(pixelee_core::brush::MAX_SIZE)) as u16;
+            *brush = pixelee_core::Brush::new(brush.kind(), size, brush.angle());
+        }
+    }
+
     fn canvas(&mut self, ui: &mut egui::Ui) {
         if self.home_open {
             self.home_view(ui);
@@ -3513,6 +3591,31 @@ impl Editor {
         let painter = ui.painter_at(viewport_rect);
         painter.rect_filled(viewport_rect, 4.0, CANVAS);
 
+        let accepts_mouse_binding = viewport_resp.hovered()
+            && !self.dragging()
+            && self.preferences_dialog.is_none()
+            && !ui.ctx().egui_wants_keyboard_input();
+        if accepts_mouse_binding && self.canvas_wheel_binding(ui.ctx()) {
+            self.brush_drag_remainder = 0.0;
+            ui.ctx().request_repaint();
+            return;
+        }
+        let brush_drag = accepts_mouse_binding
+            .then(|| {
+                ui.input(|input| {
+                    crate::prefs::brush_drag_delta(
+                        &self.bindings,
+                        input.modifiers,
+                        input.pointer.delta(),
+                    )
+                })
+            })
+            .flatten();
+        if let Some(delta) = brush_drag {
+            self.adjust_brush_drag(delta);
+        } else {
+            self.brush_drag_remainder = 0.0;
+        }
         if viewport_resp.hovered() {
             let (scroll_delta, zoom_delta, pointer_pos) = ui.input(|input| {
                 (
@@ -5660,6 +5763,186 @@ mod tests {
             .clear();
         assert!(editor.view().view.show_grid);
         assert!(editor.view().view.show_pixel_grid);
+    }
+
+    #[test]
+    fn selection_context_binding_overrides_and_falls_back() {
+        let mut editor = test_editor(Vec::new());
+        editor.new_document();
+        let global = "Ctrl+G";
+        let contextual = "Shift+G";
+        let ctx_key = crate::prefs::selection_binding_id("ShowGrid");
+        editor
+            .bindings
+            .insert("ShowGrid".into(), Some(global.into()));
+        editor
+            .bindings
+            .insert(ctx_key.clone(), Some(contextual.into()));
+        assert_eq!(
+            editor.custom_binding("ShowGrid").unwrap().as_deref(),
+            Some(global)
+        );
+        editor.tool = editor
+            .tools
+            .iter()
+            .position(|tool| tool.group() == pixelee_editor::ToolGroup::Selection)
+            .unwrap();
+        editor
+            .doc_mut()
+            .editor
+            .set_selection(Some(pixelee_core::Rect {
+                x: 0,
+                y: 0,
+                w: 1,
+                h: 1,
+            }));
+        assert_eq!(
+            editor.custom_binding("ShowGrid").unwrap().as_deref(),
+            Some(contextual)
+        );
+        editor.bindings.insert(ctx_key, None);
+        assert_eq!(editor.custom_binding("ShowGrid"), Some(&None));
+        editor.doc_mut().editor.set_selection(None);
+        assert_eq!(
+            editor.custom_binding("ShowGrid").unwrap().as_deref(),
+            Some(global)
+        );
+    }
+
+    #[test]
+    fn canvas_wheel_dispatches_the_configured_command_once() {
+        let mut editor = test_editor(Vec::new());
+        editor.new_document();
+        let ctx = egui::Context::default();
+        let grid = COMMANDS
+            .iter()
+            .find(|spec| spec.command == Command::ShowGrid)
+            .unwrap();
+        editor
+            .bindings
+            .insert(grid.legacy_id.into(), Some("Alt+Wheel Up".into()));
+        let initial = editor.view().view.show_grid;
+        let event = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::Y,
+            modifiers: Modifiers::ALT,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            },
+            |_| {
+                assert!(editor.canvas_wheel_binding(&ctx));
+                assert!(!editor.canvas_wheel_binding(&ctx));
+            },
+        )
+        .textures_delta
+        .clear();
+        assert_ne!(editor.view().view.show_grid, initial);
+    }
+
+    #[test]
+    fn brush_drag_accumulates_motion_in_four_point_steps() {
+        let mut editor = test_editor(Vec::new());
+        editor.new_document();
+        let index = editor
+            .tools
+            .iter_mut()
+            .position(|tool| tool.settings().brush.is_some())
+            .unwrap();
+        editor.tool = index;
+        let size = editor.tools[index].settings().brush.unwrap().size();
+        editor.adjust_brush_drag(2.0);
+        assert_eq!(editor.tools[index].settings().brush.unwrap().size(), size);
+        editor.adjust_brush_drag(3.0);
+        assert_eq!(
+            editor.tools[index].settings().brush.unwrap().size(),
+            size + 1
+        );
+        assert_eq!(editor.brush_drag_remainder, 1.0);
+        editor.adjust_brush_drag(-1000.0);
+        assert_eq!(editor.tools[index].settings().brush.unwrap().size(), 1);
+    }
+
+    #[test]
+    fn side_buttons_respect_event_modifiers_and_consume_one_press() {
+        let mut editor = test_editor(Vec::new());
+        editor.new_document();
+        let ctx = egui::Context::default();
+        editor
+            .bindings
+            .insert("ShowGrid".into(), Some("Shift+Mouse X1".into()));
+        for (button, pressed, modifiers, expected) in [
+            (egui::PointerButton::Extra2, true, Modifiers::SHIFT, false),
+            (egui::PointerButton::Extra1, false, Modifiers::SHIFT, false),
+            (egui::PointerButton::Extra1, true, Modifiers::NONE, false),
+            (egui::PointerButton::Extra1, true, Modifiers::SHIFT, true),
+        ] {
+            let event = egui::Event::PointerButton {
+                pos: Pos2::ZERO,
+                button,
+                pressed,
+                modifiers,
+            };
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![event],
+                    ..Default::default()
+                },
+                |_| {
+                    assert_eq!(editor.take_shortcut(&ctx, "ShowGrid", []), expected);
+                    assert!(!editor.take_shortcut(&ctx, "ShowGrid", []));
+                },
+            )
+            .textures_delta
+            .clear();
+        }
+    }
+
+    #[test]
+    fn tools_with_a_shared_binding_cycle_from_the_active_tool() {
+        let mut editor = test_editor(Vec::new());
+        editor.new_document();
+        let tools = [
+            editor.tools[0].id().to_owned(),
+            editor.tools[1].id().to_owned(),
+        ];
+        for id in tools {
+            editor.bindings.insert(id, Some("Shift+F9".into()));
+        }
+        editor.tool = 0;
+        let ctx = egui::Context::default();
+        for expected in [1, 0, 1] {
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::ModifiersChanged(Modifiers::SHIFT),
+                        egui::Event::Key {
+                            key: Key::F9,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: Modifiers::SHIFT,
+                        },
+                        egui::Event::Key {
+                            key: Key::F9,
+                            physical_key: None,
+                            pressed: false,
+                            repeat: false,
+                            modifiers: Modifiers::SHIFT,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |_| editor.shortcuts(&ctx, None),
+            )
+            .textures_delta
+            .clear();
+            assert_eq!(editor.tool, expected);
+        }
     }
 
     #[test]

@@ -185,7 +185,7 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Wheel and drag bindings | Wheel and drag-value actions, context-aware keys, X1 and X2 buttons and search by shortcut; conflicting bindings are reported. | `input_bindings_options` | P33 | Ignored (awaiting P33) |
+| Wheel and drag bindings | Wheel and drag-value actions, context-aware keys, X1 and X2 buttons and search by shortcut; conflicting bindings are reported. | `input_bindings_options` | P33 | Partial. Desktop tests cover shortcut labels, tool cycling, side buttons, wheel dispatch, selection context and brush-size drag. Additional drag values and context options are pending. |
 | Key file schema | The key file format. | `key_file_schema` | P33 | Observe first (13) |
 | Extensions | Install, disable and uninstall each contribution type (theme, palette, keys, language, dithering matrix, script); preferences survive a reinstall. | `extension_lifecycle` | P34 | Ignored (awaiting P34) |
 | Package schema | The package manifest fields. | `extension_package_schema` | P34 | Observe first (13) |

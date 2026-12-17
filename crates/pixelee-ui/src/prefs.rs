@@ -41,6 +41,8 @@ pub(crate) struct Draft {
     selected: usize,
     shortcut_page: bool,
     recording: bool,
+    shortcut_search: String,
+    selection_binding: bool,
 }
 
 impl Draft {
@@ -51,6 +53,8 @@ impl Draft {
             selected: 0,
             shortcut_page: false,
             recording: false,
+            shortcut_search: String::new(),
+            selection_binding: false,
         }
     }
 }
@@ -216,50 +220,70 @@ fn general(ui: &mut egui::Ui, draft: &mut Preferences, imported_skin: bool) {
     });
 }
 
+pub(crate) fn selection_binding_id(action: &str) -> String {
+    format!("Selection:{action}")
+}
+
 fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft) {
+    ui.checkbox(
+        &mut draft.selection_binding,
+        "Selection tool with active selection",
+    )
+    .on_hover_text(
+        "Set an override used while a selection tool is active and the document has a selection.",
+    );
+    ui.add(
+        egui::TextEdit::singleline(&mut draft.shortcut_search)
+            .hint_text("Search commands or shortcuts"),
+    );
+    let query = draft.shortcut_search.trim().to_ascii_lowercase();
     let spec = &COMMANDS[draft.selected];
     egui::ComboBox::from_id_salt("shortcut-command")
         .selected_text(spec.label)
         .show_ui(ui, |ui| {
             for (index, command) in COMMANDS.iter().enumerate() {
-                ui.selectable_value(&mut draft.selected, index, command.label);
+                if command.label.to_ascii_lowercase().contains(&query)
+                    || shortcut_labels(command, &draft.bindings, draft.selection_binding)
+                        .iter()
+                        .any(|label| label.to_ascii_lowercase().contains(&query))
+                {
+                    ui.selectable_value(&mut draft.selected, index, command.label);
+                }
             }
         });
-    let action = COMMANDS[draft.selected].legacy_id;
+    let legacy_id = COMMANDS[draft.selected].legacy_id;
+    let selection_id = selection_binding_id(legacy_id);
+    let action = if draft.selection_binding {
+        selection_id.as_str()
+    } else {
+        legacy_id
+    };
     if draft.recording {
         let pressed = ui.input_mut(|input| {
-            let index = input.events.iter().position(|event| {
-                matches!(
-                    event,
-                    egui::Event::Key {
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    }
-                )
-            })?;
-            match input.events.remove(index) {
-                egui::Event::Key { key, modifiers, .. } => Some((key, modifiers)),
-                _ => None,
-            }
+            let index = input
+                .events
+                .iter()
+                .position(|event| recorded_binding(event).is_some())?;
+            recorded_binding(&input.events.remove(index))
         });
-        if let Some((key, modifiers)) = pressed {
-            if key != egui::Key::Escape {
-                let mut text = String::new();
-                for (pressed, name) in [
-                    (modifiers.ctrl, "Ctrl+"),
-                    (modifiers.mac_cmd, "Cmd+"),
-                    (modifiers.alt, "Alt+"),
-                    (modifiers.shift, "Shift+"),
-                ] {
-                    if pressed {
-                        text.push_str(name);
-                    }
-                }
-                text.push_str(key.name());
-                draft.bindings.insert(action.into(), Some(text));
+        if let Some(binding) = pressed {
+            if let Some(binding) = binding {
+                draft.bindings.insert(action.into(), Some(binding));
             }
             draft.recording = false;
+        }
+    }
+    if let Some(Some(binding)) = draft.bindings.get(action) {
+        for spec in COMMANDS.iter().filter(|spec| spec.legacy_id != legacy_id) {
+            if shortcut_labels(spec, &draft.bindings, draft.selection_binding)
+                .iter()
+                .any(|label| label.eq_ignore_ascii_case(binding))
+            {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("Also assigned to {}", spec.label),
+                );
+            }
         }
     }
     ui.horizontal(|ui| {
@@ -269,7 +293,7 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft) {
             None => "Profile default",
         };
         let label = if draft.recording {
-            "Press a shortcut"
+            "Press a key, side button, or scroll the wheel"
         } else {
             label
         };
@@ -290,4 +314,203 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft) {
             draft.bindings.remove(action);
         }
     });
+    ui.separator();
+    ui.label("Drag brush size");
+    let current = draft.bindings.get(BRUSH_SIZE_DRAG).cloned().flatten();
+    egui::ComboBox::from_id_salt("drag-brush-size")
+        .selected_text(current.as_deref().unwrap_or("Disabled"))
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(current.is_none(), "Disabled").clicked() {
+                draft.bindings.remove(BRUSH_SIZE_DRAG);
+            }
+            for binding in ["Ctrl+Alt+Horizontal", "Ctrl+Alt+Vertical", "Alt+Shift+Horizontal", "Alt+Shift+Vertical"] {
+                if ui.selectable_label(current.as_deref() == Some(binding), binding).clicked() {
+                    draft.bindings.insert(BRUSH_SIZE_DRAG.into(), Some(binding.into()));
+                }
+            }
+        }).response.on_hover_text("Hold the modifiers and move the pointer over the canvas. Four points change the size by one pixel.");
+}
+
+pub(crate) const BRUSH_SIZE_DRAG: &str = "DragBrushSize";
+
+pub(crate) fn brush_drag_delta(
+    bindings: &Bindings,
+    modifiers: egui::Modifiers,
+    delta: egui::Vec2,
+) -> Option<f32> {
+    let binding = bindings.get(BRUSH_SIZE_DRAG)?.as_deref()?;
+    if binding == format_binding(modifiers, "Horizontal") {
+        return Some(delta.x);
+    }
+    if binding == format_binding(modifiers, "Vertical") {
+        return Some(-delta.y);
+    }
+    None
+}
+
+pub(crate) fn wheel_binding(event: &egui::Event) -> Option<String> {
+    let egui::Event::MouseWheel {
+        delta,
+        modifiers,
+        source: egui::MouseWheelSource::Wheel,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let name = if delta.y.abs() >= delta.x.abs() && delta.y != 0.0 {
+        if delta.y > 0.0 {
+            "Wheel Up"
+        } else {
+            "Wheel Down"
+        }
+    } else if delta.x != 0.0 {
+        if delta.x > 0.0 {
+            "Wheel Right"
+        } else {
+            "Wheel Left"
+        }
+    } else {
+        return None;
+    };
+    Some(format_binding(*modifiers, name))
+}
+
+fn format_binding(modifiers: egui::Modifiers, name: &str) -> String {
+    let mut text = String::new();
+    for (pressed, prefix) in [
+        (modifiers.ctrl, "Ctrl+"),
+        (modifiers.mac_cmd, "Cmd+"),
+        (modifiers.alt, "Alt+"),
+        (modifiers.shift, "Shift+"),
+    ] {
+        if pressed {
+            text.push_str(prefix);
+        }
+    }
+    text.push_str(name);
+    text
+}
+
+pub(crate) fn mouse_binding(event: &egui::Event) -> Option<String> {
+    let egui::Event::PointerButton {
+        button,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let name = match button {
+        egui::PointerButton::Extra1 => "Mouse X1",
+        egui::PointerButton::Extra2 => "Mouse X2",
+        _ => return None,
+    };
+    Some(format_binding(*modifiers, name))
+}
+
+fn recorded_binding(event: &egui::Event) -> Option<Option<String>> {
+    if let egui::Event::Key {
+        key,
+        pressed: true,
+        repeat: false,
+        modifiers,
+        ..
+    } = event
+    {
+        return Some((*key != egui::Key::Escape).then(|| format_binding(*modifiers, key.name())));
+    }
+    mouse_binding(event)
+        .or_else(|| wheel_binding(event))
+        .map(Some)
+}
+
+fn shortcut_labels(
+    spec: &crate::command::CommandSpec,
+    bindings: &Bindings,
+    selection: bool,
+) -> Vec<String> {
+    use crate::command::Modifiers;
+    let custom = selection
+        .then(|| selection_binding_id(spec.legacy_id))
+        .and_then(|key| bindings.get(&key))
+        .or_else(|| bindings.get(spec.legacy_id));
+    match custom {
+        Some(binding) => binding.iter().cloned().collect(),
+        None => {
+            let primary = if cfg!(target_os = "macos") {
+                "Cmd+"
+            } else {
+                "Ctrl+"
+            };
+            spec.shortcuts
+                .iter()
+                .map(|shortcut| {
+                    let prefix = match shortcut.modifiers {
+                        Modifiers::None => String::new(),
+                        Modifiers::Primary => primary.to_owned(),
+                        Modifiers::PrimaryShift => format!("{primary}Shift+"),
+                        Modifiers::Shift => "Shift+".into(),
+                        Modifiers::AltShift => "Alt+Shift+".into(),
+                        Modifiers::PrimaryAlt => format!("{primary}Alt+"),
+                        Modifiers::PrimaryAltShift => format!("{primary}Alt+Shift+"),
+                    };
+                    prefix + shortcut.key
+                })
+                .collect()
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn shortcut_search_labels_include_modifiers_and_honor_overrides() {
+    let save = COMMANDS
+        .iter()
+        .find(|spec| spec.command == crate::command::Command::Save)
+        .unwrap();
+    let mut bindings = Bindings::new();
+    let expected = if cfg!(target_os = "macos") {
+        "Cmd+S"
+    } else {
+        "Ctrl+S"
+    };
+    assert!(
+        shortcut_labels(save, &bindings, false)
+            .iter()
+            .any(|label| label == expected)
+    );
+    bindings.insert(save.legacy_id.into(), Some("Shift+Mouse X2".into()));
+    assert_eq!(shortcut_labels(save, &bindings, false), ["Shift+Mouse X2"]);
+    bindings.insert(save.legacy_id.into(), None);
+    assert!(shortcut_labels(save, &bindings, false).is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn wheel_and_brush_drag_match_modifiers_and_axes() {
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -1.0),
+        modifiers: egui::Modifiers::SHIFT,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    assert_eq!(
+        recorded_binding(&wheel),
+        Some(Some("Shift+Wheel Down".into()))
+    );
+    let mut bindings = Bindings::new();
+    let ctrl_alt = egui::Modifiers::CTRL | egui::Modifiers::ALT;
+    let motion = egui::vec2(8.0, -12.0);
+    assert_eq!(brush_drag_delta(&bindings, ctrl_alt, motion), None);
+    bindings.insert(BRUSH_SIZE_DRAG.into(), Some("Ctrl+Alt+Horizontal".into()));
+    assert_eq!(brush_drag_delta(&bindings, ctrl_alt, motion), Some(8.0));
+    assert_eq!(
+        brush_drag_delta(&bindings, ctrl_alt | egui::Modifiers::SHIFT, motion),
+        None
+    );
+    bindings.insert(BRUSH_SIZE_DRAG.into(), Some("Ctrl+Alt+Vertical".into()));
+    assert_eq!(brush_drag_delta(&bindings, ctrl_alt, motion), Some(12.0));
 }
