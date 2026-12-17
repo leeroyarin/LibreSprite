@@ -2,29 +2,38 @@
 
 //! Face slices and the Keep resize of the shared sheets.
 
-use pixelee_codecs::Result;
+use pixelee_codecs::{Error, Result};
 use pixelee_core::{Cel, CelData, Depth, Image, Rect, Slice, SliceBounds, SliceKey, Sprite};
 use pixelee_model3d::{Face, FaceSizes, Layout, UvCoord};
 
-use super::lookup::shared_layers;
+use super::lookup::{
+    ROOT_KEY, face_slice, object_groups, object_layers, object_slice_name, shared_layers,
+};
 
 pub(crate) fn bounds(rect: Rect) -> SliceBounds {
     SliceBounds::new(rect.x, rect.y, u32::from(rect.w), u32::from(rect.h))
 }
 
-/// Sets each face slice's frame-zero key to its rect in `layout`. A missing face slice is created
-/// with the face's slice name and colour. Keys on other frames are kept.
-pub(crate) fn write_slices(sprite: &mut Sprite, layout: &Layout) -> Result<()> {
+/// Sets the frame-zero key of each face slice of the object `key` to its rect in `layout`, moved
+/// down by `band_y`. A missing slice is created with the object's slice name and the face colour.
+/// Keys on other frames are kept.
+pub(crate) fn write_slices(
+    sprite: &mut Sprite,
+    key: &str,
+    layout: &Layout,
+    band_y: i32,
+) -> Result<()> {
     for face in Face::ALL {
-        let key = SliceKey::new(0, bounds(layout.face_rect(face)));
-        let index = sprite
-            .slices()
-            .iter()
-            .position(|slice| Face::from_name(slice.name()) == Some(face));
-        match index {
-            Some(index) => sprite.edit_slice(index, |slice| slice.set_key(key))?,
+        let rect = layout.face_rect(face);
+        let bounds = bounds(Rect {
+            y: rect.y + band_y,
+            ..rect
+        });
+        let slice_key = SliceKey::new(0, bounds);
+        match face_slice(sprite, key, face) {
+            Some(index) => sprite.edit_slice(index, |slice| slice.set_key(slice_key))?,
             None => {
-                let mut slice = Slice::with_keys(face.slice_name(), vec![key]);
+                let mut slice = Slice::with_keys(object_slice_name(key, face), vec![slice_key]);
                 slice.set_color(Some(face.color()));
                 sprite.add_slice(slice);
             }
@@ -41,29 +50,74 @@ pub(crate) fn set_canvas(sprite: &mut Sprite, layout: &Layout) {
     sprite.height = sheet.h as u16;
 }
 
-/// Each face's current rect: its frame-zero slice key, or its cell in the exact layout of the
-/// fallback sizes when it has no slice.
-fn current_rects(sprite: &Sprite) -> [Rect; 6] {
-    let layout = FaceSizes::from_sprite(sprite).layout();
-    Face::ALL.map(|face| {
-        sprite
-            .slices()
-            .iter()
-            .find(|slice| Face::from_name(slice.name()) == Some(face))
-            .and_then(|slice| slice.key_at(0))
-            .map(|key| key.bounds())
-            .filter(|bounds| !bounds.is_empty())
-            .map_or(layout.face_rect(face), |b| Rect {
-                x: b.x(),
-                y: b.y(),
-                w: b.width().min(u32::from(u16::MAX)) as u16,
-                h: b.height().min(u32::from(u16::MAX)) as u16,
-            })
+/// The frame-zero key of the object's slice for `face`, if it is not empty.
+fn slice_rect(sprite: &Sprite, key: &str, face: Face) -> Option<Rect> {
+    let index = face_slice(sprite, key, face)?;
+    let bounds = sprite.slices()[index].key_at(0)?.bounds();
+    (!bounds.is_empty()).then(|| Rect {
+        x: bounds.x(),
+        y: bounds.y(),
+        w: bounds.width().min(u32::from(u16::MAX)) as u16,
+        h: bounds.height().min(u32::from(u16::MAX)) as u16,
     })
 }
 
+/// The face sizes of the object `key`, from its slices. The root falls back like
+/// [`FaceSizes::from_sprite`]; an object falls back to the root's sizes.
+pub fn object_sizes(sprite: &Sprite, key: &str) -> FaceSizes {
+    let mut sizes = FaceSizes::from_sprite(sprite);
+    if key != ROOT_KEY {
+        for face in Face::ALL {
+            if let Some(rect) = slice_rect(sprite, key, face) {
+                sizes.set(face, u32::from(rect.w), u32::from(rect.h));
+            }
+        }
+    }
+    sizes
+}
+
+/// Top of the object's band on the canvas: the frame-zero `y` of its TOP slice. The root's band,
+/// and that of an object without a TOP slice, is at 0.
+pub fn band_y(sprite: &Sprite, key: &str) -> i32 {
+    if key == ROOT_KEY {
+        return 0;
+    }
+    face_slice(sprite, key, Face::Top)
+        .and_then(|index| sprite.slices()[index].key_at(0))
+        .map_or(0, |slice_key| slice_key.bounds().y())
+}
+
+/// Each face's current rect in the object `key`: its frame-zero slice key, or its cell in the
+/// exact layout of the object's sizes, in its band, when it has no slice.
+pub fn object_rects(sprite: &Sprite, key: &str) -> [Rect; 6] {
+    let layout = object_sizes(sprite, key).layout();
+    let band = band_y(sprite, key);
+    Face::ALL.map(|face| {
+        slice_rect(sprite, key, face).unwrap_or_else(|| {
+            let rect = layout.face_rect(face);
+            Rect {
+                y: rect.y + band,
+                ..rect
+            }
+        })
+    })
+}
+
+/// The canvas size the root and every object's band need, from the current slices.
+pub fn atlas_size(sprite: &Sprite) -> (u32, u32) {
+    let sheet = object_sizes(sprite, ROOT_KEY).layout().sheet_size();
+    let (mut w, mut h) = (sheet.w, sheet.h);
+    for (_, meta) in object_groups(sprite) {
+        let band = object_sizes(sprite, &meta.key).layout().sheet_size();
+        w = w.max(band.w);
+        let bottom = i64::from(band_y(sprite, &meta.key)) + i64::from(band.h);
+        h = h.max(bottom.clamp(0, i64::from(u32::MAX)) as u32);
+    }
+    (w, h)
+}
+
 /// Rounds half of `v` toward negative infinity.
-fn floor_half(v: i32) -> i32 {
+pub(crate) fn floor_half(v: i32) -> i32 {
     v.div_euclid(2)
 }
 
@@ -106,50 +160,77 @@ pub(crate) fn copy_face_keep(target: &mut Image, to: Rect, source: &Image, from:
     }
 }
 
-/// Resizes the faces to `sizes`, keeping each face's pixels centred on the model axes (Keep).
-/// Every pixel cel of Base, Texture and Depth is rebuilt on every frame, the canvas becomes the
-/// new sheet size and the face slices move to the new rects. Returns false, changing nothing,
-/// when the sprite has neither Base nor Texture.
+/// Resizes the faces of the root and of every object to `sizes`, keeping each face's pixels
+/// centred on the model axes (Keep), and lays the models out in bands: the root at the top, then
+/// the objects in creation order, each one sheet high. Every pixel cel of each model's Base,
+/// Texture and Depth is rebuilt on every frame and keeps only its own faces; the canvas becomes
+/// the atlas size and the face slices move to the new rects. Returns false, changing nothing,
+/// when there are no objects and the root has neither Base nor Texture.
 pub(crate) fn rebuild_sheets(sprite: &mut Sprite, sizes: &FaceSizes) -> Result<bool> {
-    let shared = shared_layers(sprite);
-    if shared.base.is_none() && shared.texture.is_none() {
+    let mut keys = vec![ROOT_KEY.to_owned()];
+    keys.extend(object_groups(sprite).into_iter().map(|(_, meta)| meta.key));
+    let root = shared_layers(sprite);
+    if keys.len() == 1 && root.base.is_none() && root.texture.is_none() {
         return Ok(false);
     }
-    let old = current_rects(sprite);
     let layout = sizes.layout();
     let sheet = layout.sheet_size();
-    for layer in [shared.base, shared.texture, shared.depth]
-        .into_iter()
-        .flatten()
-    {
-        for frame in 0..sprite.frames().len() as u16 {
-            let Some(cel) = sprite.cel(frame, layer) else {
-                continue;
-            };
-            let CelData::Pixels(image) = &cel.data else {
-                continue;
-            };
-            let mut rebuilt = Image::blank(sheet.w as u16, sheet.h as u16, image.depth(), 0)?;
-            for face in Face::ALL {
-                // Old rects are canvas coordinates; read them through the cel offset.
-                let from = Rect {
-                    x: old[face.index()].x - i32::from(cel.x),
-                    y: old[face.index()].y - i32::from(cel.y),
-                    ..old[face.index()]
+    let atlas_h = u16::try_from(u64::from(sheet.h) * keys.len() as u64)
+        .map_err(|_| Error::Invalid("the objects do not fit on one canvas"))?;
+    let items: Vec<_> = keys
+        .iter()
+        .enumerate()
+        .map(|(band, key)| {
+            (
+                key.as_str(),
+                (band as u32 * sheet.h) as i32,
+                object_layers(sprite, key),
+                object_rects(sprite, key),
+            )
+        })
+        .collect();
+    for &(_, band, layers, old) in &items {
+        for layer in [layers.base, layers.texture, layers.depth]
+            .into_iter()
+            .flatten()
+        {
+            for frame in 0..sprite.frames().len() as u16 {
+                let Some(cel) = sprite.cel(frame, layer) else {
+                    continue;
                 };
-                copy_face_keep(&mut rebuilt, layout.face_rect(face), image, from, face);
+                let CelData::Pixels(image) = &cel.data else {
+                    continue;
+                };
+                let mut rebuilt = Image::blank(sheet.w as u16, atlas_h, image.depth(), 0)?;
+                for face in Face::ALL {
+                    // Old rects are canvas coordinates; read them through the cel offset.
+                    let from = Rect {
+                        x: old[face.index()].x - i32::from(cel.x),
+                        y: old[face.index()].y - i32::from(cel.y),
+                        ..old[face.index()]
+                    };
+                    let to = layout.face_rect(face);
+                    let to = Rect {
+                        y: to.y + band,
+                        ..to
+                    };
+                    copy_face_keep(&mut rebuilt, to, image, from, face);
+                }
+                let cel = Cel {
+                    x: 0,
+                    y: 0,
+                    data: CelData::Pixels(rebuilt),
+                    ..cel.clone()
+                };
+                sprite.set_cel(frame, layer, cel)?;
             }
-            let cel = Cel {
-                x: 0,
-                y: 0,
-                data: CelData::Pixels(rebuilt),
-                ..cel.clone()
-            };
-            sprite.set_cel(frame, layer, cel)?;
         }
     }
-    set_canvas(sprite, &layout);
-    write_slices(sprite, &layout)?;
+    sprite.width = sheet.w as u16;
+    sprite.height = atlas_h;
+    for &(key, band, _, _) in &items {
+        write_slices(sprite, key, &layout, band)?;
+    }
     Ok(true)
 }
 

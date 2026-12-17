@@ -3,12 +3,12 @@
 //! Laying out a box-shaped block across the six faces.
 
 use pixelee_codecs::{Error, Result};
-use pixelee_core::{Cel, CelData, Rgba, Sprite};
+use pixelee_core::{Cel, CelData, Rect, Rgba, Sprite};
 use pixelee_model3d::{Face, FaceSizes, MODEL_SIZE_MAX, UvCoord};
 
-use super::lookup::shared_layers;
+use super::lookup::object_layers;
 use super::setup::{Seed, setup};
-use super::sheets::{blank_canvas, rebuild_sheets};
+use super::sheets::{atlas_size, band_y, blank_canvas, object_sizes, rebuild_sheets};
 
 /// A block centred in a model cell, per model axis X, Y and Z.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,14 +37,27 @@ impl BlockPlan {
         plan
     }
 
+    /// A `block` at `origin` in a `cell` of the model size. The cell is at least 1 on each axis,
+    /// the block is clamped to 1..=cell and the origin to 0..=cell-block.
+    pub fn at(block: [u32; 3], origin: [i32; 3], cell: [u32; 3]) -> Self {
+        let mut plan = BlockPlan {
+            cell: [1; 3],
+            block: [1; 3],
+            origin: [0; 3],
+        };
+        for axis in 0..3 {
+            let room = cell[axis].max(1);
+            plan.cell[axis] = room;
+            plan.block[axis] = block[axis].clamp(1, room);
+            let free = i64::from(room - plan.block[axis]);
+            plan.origin[axis] = i64::from(origin[axis]).clamp(0, free) as u32;
+        }
+        plan
+    }
+
     /// Face sizes that hold the cell: each face shows the cell's two axes it maps.
     pub fn face_sizes(&self) -> FaceSizes {
-        let mut sizes = FaceSizes::uniform(1, 1);
-        for face in Face::ALL {
-            let [u, v] = face.axes().map(|map| self.cell[map.axis as usize]);
-            sizes.set(face, u, v);
-        }
-        sizes
+        box_face_sizes(self.cell)
     }
 
     /// First pixel and length of the block along one face coordinate.
@@ -65,11 +78,24 @@ impl BlockPlan {
     }
 }
 
+/// Face sizes of a model box X, Y, Z: TOP and DOWN are X×Z, FRONT and BACK X×Y, RIGHT and
+/// LEFT Z×Y.
+pub fn box_face_sizes(model: [u32; 3]) -> FaceSizes {
+    let mut sizes = FaceSizes::uniform(1, 1);
+    for face in Face::ALL {
+        let [u, v] = face.axes().map(|map| model[map.axis as usize]);
+        sizes.set(face, u, v);
+    }
+    sizes
+}
+
 /// Replaces the content of every face on `frame` with the block: Base gets the block in `color`,
-/// Texture is cleared and Depth is flat grey. The faces are resized to the cell first (Keep).
-/// Pixels outside the faces stay. A sprite without sheets is set up first, unseeded.
+/// Texture is cleared and Depth is flat grey, in the object `key`. The faces of every model are
+/// resized to the cell first (Keep). Pixels outside the object's faces stay. Without sheets,
+/// the root is set up first, unseeded.
 pub(crate) fn start_from_block(
     sprite: &mut Sprite,
+    key: &str,
     frame: u16,
     plan: &BlockPlan,
     color: Rgba,
@@ -77,22 +103,22 @@ pub(crate) fn start_from_block(
     if usize::from(frame) >= sprite.frames().len() {
         return Err(Error::Invalid("missing frame"));
     }
-    let mut shared = shared_layers(sprite);
+    let mut shared = object_layers(sprite, key);
     if shared.base.is_none() && shared.texture.is_none() {
         setup(sprite, Seed::None)?;
-        shared = shared_layers(sprite);
+        shared = object_layers(sprite, key);
     }
     let Some(base) = shared.base else {
         return Err(Error::Invalid("no Surface_Base layer"));
     };
     let sizes = plan.face_sizes();
-    let layout = sizes.layout();
-    let sheet = layout.sheet_size();
-    if FaceSizes::from_sprite(sprite) != sizes
-        || (u32::from(sprite.width), u32::from(sprite.height)) != (sheet.w, sheet.h)
+    if object_sizes(sprite, key) != sizes
+        || (u32::from(sprite.width), u32::from(sprite.height)) != atlas_size(sprite)
     {
         rebuild_sheets(sprite, &sizes)?;
     }
+    let layout = sizes.layout();
+    let band = band_y(sprite, key);
     let color = [color[0], color[1], color[2], 255];
     for (layer, block, fill) in [
         (Some(base), true, [0; 4]),
@@ -116,6 +142,10 @@ pub(crate) fn start_from_block(
         }
         for face in Face::ALL {
             let rect = layout.face_rect(face);
+            let rect = Rect {
+                y: rect.y + band,
+                ..rect
+            };
             let (u0, ul) = plan.range(face, UvCoord::U);
             let (v0, vl) = plan.range(face, UvCoord::V);
             for v in 0..u32::from(rect.h) {

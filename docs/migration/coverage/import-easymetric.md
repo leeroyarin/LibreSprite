@@ -73,10 +73,10 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Object model | Check root and group names, child order, metadata key, zero offsets, rank, creation order, namespaced slices and canvas bands. Verify save/reopen and undo. | `surface_object_model_round_trips` | S08 | Ignored (awaiting S08) |
-| Priority and visibility | Check Auto and manual ranks 0–9, ties by volume and creation order, hidden objects and near-35% fade with Show others. | `surface_object_priority_and_ghost_visibility` | S08 | Ignored (awaiting S08) |
-| Delete and focus | Reject root deletion. Cover first and later objects, confirmation naming, all-frame deletion, timeline/script deletion and undo of focused creation. | `surface_delete_updates_focus_and_all_frames` | S08 | Ignored (awaiting S08) |
-| Placement | Exercise above, below, left, right, front, back and center for painted and empty references. Verify name/key/root targeting and block confined to its selected zero-based frame. | `surface_new_object_respects_bounds_and_frame` | S08 | Ignored (awaiting S08) |
+| Object model | Check root and group names, child order, metadata key, zero offsets, rank, creation order, namespaced slices and canvas bands. Verify save/reopen and undo. | `surface_object_model_round_trips` | S08 | Covered (`pixelee-editor/tests/easymetric_objects.rs`); save and reopen through ASE, and New Object removes slices left by a group removed elsewhere |
+| Priority and visibility | Check Auto and manual ranks 0–9, ties by volume and creation order, hidden objects and near-35% fade with Show others. | `surface_object_priority_and_ghost_visibility` | S08 | Covered (`pixelee-editor/tests/easymetric_objects.rs`); hiding a group is part of the undoable Edit step, and the overlay is checked as a rule (alpha 90) because the studio panels are S13 onwards |
+| Delete and focus | Reject root deletion. Cover first and later objects, confirmation naming, all-frame deletion, timeline/script deletion and undo of focused creation. | `surface_delete_updates_focus_and_all_frames` | S08 | Covered (`pixelee-editor/tests/easymetric_objects.rs`); focus is checked through `focus_after` with the list last shown, and `reconcile_surface_objects` closes a band gap left by timeline or script removal |
+| Placement | Exercise above, below, left, right, front, back and center for painted and empty references. Verify name/key/root targeting and block confined to its selected zero-based frame. | `surface_new_object_respects_bounds_and_frame` | S08 | Covered (`pixelee-editor/tests/easymetric_objects.rs`) |
 
 ### [S09](../tasks/S09.md) · Keep/Stretch, linked dimensions, block layout, unify
 

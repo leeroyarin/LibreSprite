@@ -6,12 +6,20 @@ use pixelee_core::user_data::PropertyValue;
 use pixelee_core::{Layer, LayerId, Sprite};
 use pixelee_model3d::Face;
 
+use super::meta::ObjectMeta;
+
 pub const BASE: &str = "Surface_Base";
 pub const TEXTURE: &str = "Surface_Texture";
 pub const DEPTH: &str = "Surface_DEPTH";
 
 /// User property that marks a group as an Easymetric object.
-pub(crate) const OBJECT_PROPERTY: &str = "easymetric";
+pub const OBJECT_PROPERTY: &str = "easymetric";
+/// Sprite user property holding the root object's settings.
+pub const ROOT_PROPERTY: &str = "easymetric_root";
+/// Name prefix of object groups.
+pub const OBJECT_PREFIX: &str = "Object: ";
+/// Key of the root object, "Object 1", which has no group.
+pub const ROOT_KEY: &str = "";
 
 /// The shared sheets of the root model.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,15 +34,114 @@ fn is_image(layer: &Layer) -> bool {
     !layer.is_group() && !layer.is_tilemap()
 }
 
+/// The object text of a group, whatever it holds.
+fn object_text(layer: &Layer) -> Option<&str> {
+    if !layer.is_group() {
+        return None;
+    }
+    match layer
+        .user_data()
+        .user_properties()
+        .and_then(|map| map.get(OBJECT_PROPERTY))
+    {
+        Some(PropertyValue::String(text)) => Some(text),
+        _ => None,
+    }
+}
+
+/// A group with the object property, even one without a key.
 fn is_object_group(layer: &Layer) -> bool {
-    layer.is_group()
-        && matches!(
-            layer
-                .user_data()
-                .user_properties()
-                .and_then(|map| map.get(OBJECT_PROPERTY)),
-            Some(PropertyValue::String(_))
-        )
+    object_text(layer).is_some()
+}
+
+/// The settings of a top-level object group with a non-empty key.
+pub fn object_meta(layer: &Layer) -> Option<ObjectMeta> {
+    if layer.level() != 0 {
+        return None;
+    }
+    Some(ObjectMeta::parse(object_text(layer)?)).filter(ObjectMeta::is_valid)
+}
+
+/// The object groups in creation order: by `order`, then bottom to top.
+pub fn object_groups(sprite: &Sprite) -> Vec<(LayerId, ObjectMeta)> {
+    let mut groups: Vec<_> = sprite
+        .layers()
+        .iter()
+        .filter_map(|layer| Some((layer.id(), object_meta(layer)?)))
+        .collect();
+    groups.sort_by_key(|(_, meta)| meta.order);
+    groups
+}
+
+/// The first object group in creation order with `key`. The root key finds none, since an
+/// object's key is never empty.
+pub fn find_object_group(sprite: &Sprite, key: &str) -> Option<LayerId> {
+    object_groups(sprite)
+        .into_iter()
+        .find(|(_, meta)| meta.key == key)
+        .map(|(id, _)| id)
+}
+
+/// A group's name without the `Object: ` prefix, or its whole name without one.
+pub fn display_name(group: &Layer) -> &str {
+    group
+        .name()
+        .strip_prefix(OBJECT_PREFIX)
+        .unwrap_or(group.name())
+}
+
+/// Name of an object's face slice, such as `Head:TOP`; the root's are the bare face names.
+pub fn object_slice_name(key: &str, face: Face) -> String {
+    if key == ROOT_KEY {
+        face.slice_name().to_owned()
+    } else {
+        format!("{key}:{}", face.slice_name())
+    }
+}
+
+/// Index of the first slice of `face` in the object `key`.
+pub(crate) fn face_slice(sprite: &Sprite, key: &str, face: Face) -> Option<usize> {
+    if key == ROOT_KEY {
+        return sprite
+            .slices()
+            .iter()
+            .position(|slice| Face::from_name(slice.name()) == Some(face));
+    }
+    let name = object_slice_name(key, face);
+    sprite
+        .slices()
+        .iter()
+        .position(|slice| slice.name() == name)
+}
+
+/// The sheets of the object `key`: the root's by [`shared_layers`], or the image layers named
+/// `Surface_Base`, `Surface_Texture` and `Surface_DEPTH` directly in the object's group.
+pub fn object_layers(sprite: &Sprite, key: &str) -> SharedLayers {
+    if key == ROOT_KEY {
+        return shared_layers(sprite);
+    }
+    let mut found = SharedLayers::default();
+    let Some(group) = find_object_group(sprite, key) else {
+        return found;
+    };
+    let layers = sprite.layers();
+    let Some(index) = layers.iter().position(|layer| layer.id() == group) else {
+        return found;
+    };
+    for child in layers[index + 1..]
+        .iter()
+        .take_while(|layer| layer.level() > 0)
+        .filter(|layer| layer.level() == 1 && is_image(layer))
+    {
+        let slot = match child.name() {
+            BASE => &mut found.base,
+            TEXTURE => &mut found.texture,
+            DEPTH => &mut found.depth,
+            _ => continue,
+        };
+        slot.get_or_insert(child.id());
+    }
+    found
 }
 
 /// Whether any ancestor of the layer at `index` is an object group.

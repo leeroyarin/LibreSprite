@@ -6,8 +6,11 @@ use pixelee_codecs::{Error, Result};
 use pixelee_core::{Cel, CelData, Depth, Image, Layer, LayerId, Rect, Sprite};
 use pixelee_model3d::{Face, FaceSizes, Layout};
 
-use super::lookup::{BASE, DEPTH, SharedLayers, TEXTURE, find_layer, legacy_face, shared_layers};
-use super::sheets::{rebuild_sheets, set_canvas, write_slices};
+use super::lookup::{
+    BASE, DEPTH, ROOT_KEY, SharedLayers, TEXTURE, find_layer, legacy_face, object_groups,
+    shared_layers,
+};
+use super::sheets::{atlas_size, rebuild_sheets, set_canvas, write_slices};
 use super::starter::{paint_easy_seed, paint_starter};
 
 /// What a migration paints into a Base sheet that received no pixels.
@@ -76,12 +79,10 @@ fn setup_shared(sprite: &mut Sprite, shared: SharedLayers) -> Result<()> {
         sprite.edit_layer(base, |layer| layer.set_name(BASE))?;
     }
     let sizes = FaceSizes::from_sprite(sprite);
-    let layout = sizes.layout();
-    let sheet = layout.sheet_size();
-    if (u32::from(sprite.width), u32::from(sprite.height)) != (sheet.w, sheet.h) {
+    if (u32::from(sprite.width), u32::from(sprite.height)) != atlas_size(sprite) {
         rebuild_sheets(sprite, &sizes)?;
     }
-    write_slices(sprite, &layout)
+    write_slices(sprite, ROOT_KEY, &sizes.layout(), 0)
 }
 
 /// A frame-zero pixel image of `layer`, as drawn; the cel offset is not applied.
@@ -165,13 +166,17 @@ fn migrate(sprite: &mut Sprite, seed: Seed) -> Result<()> {
     install(sprite, DEPTH, depth)?;
     install(sprite, BASE, base)?;
     install(sprite, TEXTURE, texture)?;
-    write_slices(sprite, &layout)?;
+    write_slices(sprite, ROOT_KEY, &layout, 0)?;
 
     for id in removed {
         // A group removed earlier takes its children with it.
         if sprite.layer(id).is_some() {
             sprite.remove_layer(id)?;
         }
+    }
+    if !object_groups(sprite).is_empty() {
+        // Put the objects' bands back below the new root sheet.
+        rebuild_sheets(sprite, &sizes)?;
     }
     Ok(())
 }

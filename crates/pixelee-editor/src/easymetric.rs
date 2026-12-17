@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 //! Six Surface documents: shared Base, Texture and Depth sheets with one slice per face, set up
-//! from new sprites, single layers and the legacy per-face layouts.
+//! from new sprites, single layers and the legacy per-face layouts, and extra objects, each with
+//! its own sheets in a band below the root model's.
 
 mod block;
 mod lookup;
+mod meta;
+mod objects;
 mod setup;
 mod sheets;
 mod starter;
@@ -18,9 +21,22 @@ use pixelee_model3d::{Face, FaceSizes};
 use crate::smart_object::Sources;
 use crate::{Document, Edit, Region, Session};
 
-pub use block::BlockPlan;
-pub use lookup::{BASE, DEPTH, SharedLayers, TEXTURE, shared_layers};
+pub use block::{BlockPlan, box_face_sizes};
+pub use lookup::{
+    BASE, DEPTH, OBJECT_PREFIX, OBJECT_PROPERTY, ROOT_KEY, ROOT_PROPERTY, SharedLayers, TEXTURE,
+    display_name, find_object_group, object_groups, object_layers, object_meta, object_slice_name,
+    shared_layers,
+};
+pub use meta::{ObjectMeta, RootProps};
+pub use objects::{
+    BlockSpec, DRAWN_ALPHA, GHOST_ALPHA, NEW_OBJECT_COLOR, NewObject, ObjectEdit, ObjectInfo,
+    PaintedBox, Place, Placement, ROOT_NAME, composited_objects, delete_prompt, deleted_tip,
+    face_image, focus_after, ghost_overlay, is_drawn, model_box, object_name, painted_box,
+    place_block, previous_object_key, resolve_object_key, resolve_objects, root_props,
+    unique_object_key,
+};
 pub use setup::{Seed, SetupKind, setup_kind};
+pub use sheets::{atlas_size, band_y, object_rects, object_sizes};
 pub use starter::{easy_seed_size, starter_pixel};
 
 /// Undo label of [`Session::setup_surface_smart_objects`].
@@ -29,6 +45,14 @@ pub const SMART_OBJECTS_LABEL: &str = "Setup 2-Layer Smart Objects";
 pub const CONVERT_TO_GROUPS_LABEL: &str = "Convert to Groups";
 /// Undo label of [`Session::easy_start`].
 pub const EASY_START_LABEL: &str = "Start From Block";
+/// Undo label of [`Session::new_surface_object`].
+pub const NEW_OBJECT_LABEL: &str = "New Easymetric Object";
+/// Undo label of [`Session::set_surface_object`].
+pub const EDIT_OBJECT_LABEL: &str = "Edit Easymetric Object";
+/// Undo label of [`Session::delete_surface_object`].
+pub const DELETE_OBJECT_LABEL: &str = "Delete Easymetric Object";
+/// Undo label of [`Session::reconcile_surface_objects`].
+pub const RESIZE_OBJECTS_LABEL: &str = "Resize Easymetric Objects";
 
 impl Session {
     /// Runs `change` on a copy of the sprite and commits the result as one labelled step.
@@ -148,8 +172,47 @@ impl Session {
         let (front, right) = (sizes.get(Face::Front), sizes.get(Face::Right));
         let plan = BlockPlan::new([1; 3], [front.w, front.h, right.w]);
         self.edit_surfaces(EASY_START_LABEL, |sprite| {
-            block::start_from_block(sprite, frame, &plan, color)
+            block::start_from_block(sprite, ROOT_KEY, frame, &plan, color)
         })
+    }
+
+    /// Adds an object as one undo step and returns its key. The object is a top-level group
+    /// `Object: <name>` holding blank `Surface_DEPTH`, `Surface_Base` and `Surface_Texture`
+    /// sheets on every frame, with `<key>:<FACE>` slices in a new band below the others. Every
+    /// model takes the root model's size; the optional block is painted on its frame only. A
+    /// document without a root Base is set up first, unseeded, as its own step.
+    pub fn new_surface_object(&mut self, spec: &NewObject) -> Result<(String, Edit)> {
+        if object_layers(self.sprite(), ROOT_KEY).base.is_none() {
+            self.setup_six_surfaces(Seed::None)?;
+        }
+        let mut key = String::new();
+        let edit = self.edit_surfaces(NEW_OBJECT_LABEL, |sprite| {
+            key = objects::new_object(sprite, spec)?;
+            Ok(())
+        })?;
+        Ok((key, edit.expect("a new object changes the document")))
+    }
+
+    /// Deletes an object, with its sheets on every frame and its slices, and moves the later
+    /// bands up, as one undo step. The root, "Object 1", cannot be deleted.
+    pub fn delete_surface_object(&mut self, key: &str) -> Result<Option<Edit>> {
+        self.edit_surfaces(DELETE_OBJECT_LABEL, |sprite| {
+            objects::delete_object(sprite, key)
+        })
+    }
+
+    /// Changes an object's rank, visibility or name as one undo step. The root's rank and
+    /// visibility are stored on the sprite; a group's visibility is its layer's.
+    pub fn set_surface_object(&mut self, key: &str, edit: &ObjectEdit) -> Result<Option<Edit>> {
+        self.edit_surfaces(EDIT_OBJECT_LABEL, |sprite| {
+            objects::set_object(sprite, key, edit)
+        })
+    }
+
+    /// After object groups were removed some other way, removes their slices and closes the
+    /// gaps in the bands, as one undo step when anything changes.
+    pub fn reconcile_surface_objects(&mut self) -> Result<Option<Edit>> {
+        self.edit_surfaces(RESIZE_OBJECTS_LABEL, objects::reconcile)
     }
 }
 
@@ -185,5 +248,29 @@ impl Document {
     pub fn easy_start(&mut self, frame: u16, color: Rgba) -> Result<Option<Edit>> {
         self.finish();
         self.session_mut().easy_start(frame, color)
+    }
+
+    /// See [`Session::new_surface_object`].
+    pub fn new_surface_object(&mut self, spec: &NewObject) -> Result<(String, Edit)> {
+        self.finish();
+        self.session_mut().new_surface_object(spec)
+    }
+
+    /// See [`Session::delete_surface_object`].
+    pub fn delete_surface_object(&mut self, key: &str) -> Result<Option<Edit>> {
+        self.finish();
+        self.session_mut().delete_surface_object(key)
+    }
+
+    /// See [`Session::set_surface_object`].
+    pub fn set_surface_object(&mut self, key: &str, edit: &ObjectEdit) -> Result<Option<Edit>> {
+        self.finish();
+        self.session_mut().set_surface_object(key, edit)
+    }
+
+    /// See [`Session::reconcile_surface_objects`].
+    pub fn reconcile_surface_objects(&mut self) -> Result<Option<Edit>> {
+        self.finish();
+        self.session_mut().reconcile_surface_objects()
     }
 }
