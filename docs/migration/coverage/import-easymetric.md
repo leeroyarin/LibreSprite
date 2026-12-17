@@ -29,11 +29,11 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Volume shapes | Compare no active pair against a solid cube and one pair against a three-voxel slab at each pivot axis. | `active_pairs_choose_cube_or_slab` | S03 | Ignored (awaiting S03) |
-| Column union | Cover linked, unlinked, empty second face, and first painted Base with an asymmetric hole. Linked holes stay hollow and Base-first suppresses union. | `linked_and_base_first_faces_preserve_holes` | S03 | Ignored (awaiting S03) |
-| Sculpt | Check 128 on the face, brighter extending outward, darker inward, black to center and transparent through the volume. Verify offset rounding and outward padding. | `depth_sculpt_clips_or_pads_volume` | S03 | Ignored (awaiting S03) |
-| Opposite black texels | Resolve center pinch versus minimum thickness before asserting the center voxel. | `opposite_black_depth_follows_decision` | S03 | Decision needed (Q5) |
-| Grid and cache | Check grid 8–128 and nonuniform dimensions, including a downsampled 256-wide model. Content change invalidates, camera movement reuses, and a ninth distinct volume evicts. | `voxel_bounds_and_volume_cache` | S03 | Ignored (awaiting S03) |
+| Volume shapes | Compare no active pair against a solid cube and one pair against a three-voxel slab at each pivot axis. | `active_pairs_choose_cube_or_slab` | S03 | Covered (`pixelee-model3d/tests/carving.rs`); pivots outside 0..100 clamp into the box |
+| Column union | Cover linked, unlinked, empty second face, and first painted Base with an asymmetric hole. Linked holes stay hollow and Base-first suppresses union. | `linked_and_base_first_faces_preserve_holes` | S03 | Covered (`pixelee-model3d/tests/carving.rs`); all three columns; a linked column whose upper face is empty is inactive (decision in S03) |
+| Sculpt | Check 128 on the face, brighter extending outward, darker inward, black to center and transparent through the volume. Verify offset rounding and outward padding. | `depth_sculpt_clips_or_pads_volume` | S03 | Covered (`pixelee-model3d/tests/carving.rs`); growth past the 128 cap is cut |
+| Opposite black texels | Resolve center pinch versus minimum thickness before asserting the center voxel. | `opposite_black_depth_follows_decision` | S03 | Covered (`pixelee-model3d/tests/carving.rs`); Q5 decided in S03: the C++ pinch, empty on an even side and the centre voxel on an odd one, for review |
+| Grid and cache | Check grid 8–128 and nonuniform dimensions, including a downsampled 256-wide model. Content change invalidates, camera movement reuses, and a ninth distinct volume evicts. | `voxel_bounds_and_volume_cache` | S03 | Covered (`pixelee-model3d/tests/carving.rs`); the cache is a value the renderer owns (S04) |
 
 ### [S04](../tasks/S04.md) · raymarcher, camera, lighting, styles, normal and depth maps
 
