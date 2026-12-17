@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! What the preview camera shows: angles, pivot, style and cutouts.
+//! What the preview camera shows: angles, pivot, style, cutouts, outline, shades and grids.
 
 use crate::carve::{PIVOT_CENTER, Pivot};
+
+use super::grid::PanelGrid;
 
 /// How the Diffuse map is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -59,10 +61,19 @@ pub struct View {
     pub style: RenderStyle,
     /// Leave texels at alpha 16 or less empty (except in Colored Faces).
     pub cutouts: bool,
+    /// Show cut texels in magenta in Diffuse instead of leaving them empty.
+    pub show_cutouts: bool,
+    /// A one-pixel outline around the silhouette, and Top edges tinted.
+    pub outline: bool,
+    /// Light bands: 0 is smooth, 2 to 8 quantise the light into that many perceptual levels.
+    pub shades: u8,
+    /// The panel grids, by face index, drawn on objects that take grids.
+    pub grids: [PanelGrid; 6],
 }
 
 impl Default for View {
-    /// The preview's starting view: yaw 45, pitch 30, centred, Textured Lit, cutouts on.
+    /// The preview's starting view: yaw 45, pitch 30, centred, Textured Lit, cutouts on and
+    /// hidden, outline on, smooth light, grids off.
     fn default() -> Self {
         Self {
             yaw: 45,
@@ -70,6 +81,10 @@ impl Default for View {
             pivot: PIVOT_CENTER,
             style: RenderStyle::TexturedLit,
             cutouts: true,
+            show_cutouts: false,
+            outline: true,
+            shades: 0,
+            grids: [PanelGrid::default(); 6],
         }
     }
 }

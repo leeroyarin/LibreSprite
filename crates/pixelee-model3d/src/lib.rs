@@ -11,8 +11,10 @@ pub use carve::{
     column_of, is_upper, volume_key,
 };
 pub use render::{
-    LIGHT, MIN_MAP_DIM, RenderMaps, RenderStyle, View, WIRE_EDGE, box_half_extents, clamp_byte,
-    map_side, render, render_cached, render_half_extents,
+    CUTOUT_TINT, DEPTH_TIE, GRID_LINE, LIGHT, MIN_MAP_DIM, OUTLINE_DEPTH, OUTLINE_DIFFUSE,
+    OUTLINE_NORMAL, PanelGrid, PriorityInput, RenderMaps, RenderStyle, SceneObject, SceneRender,
+    TOP_EDGE_TINT, View, WIRE_EDGE, band_shade, box_half_extents, clamp_byte, grid_lines, map_side,
+    object_priorities, on_grid_line, render, render_cached, render_half_extents, render_scene,
 };
 pub use surface::{
     Axis, BOX_DIM_MAX, BOX_DIM_MIN, CameraPreset, DRAWN_ALPHA, DepthTexel, FACE_SIZE_MAX,

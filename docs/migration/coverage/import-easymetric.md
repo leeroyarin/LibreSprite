@@ -47,10 +47,10 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Cutouts and tint | Compare alpha 16 and 17, counts with Cutouts on and off, and Show cut voxels magenta. | `raymarch_cutouts_count_and_tint` | S05 | Ignored (awaiting S05) |
-| Shades | Compare smooth and 2–8 bands. Diffuse uses at most N perceptual levels and changes its hash. Normal/Depth stay equal. Compare preview and bake. | `raymarch_shades_only_quantize_diffuse` | S05 | Ignored (awaiting S05) |
-| Outlines and grids | Check one-pixel four-neighbor outlines and top-edge tint per map. Exercise grid color, width and clipping, with unchanged Normal/Depth. | `raymarch_outline_and_grids_preserve_maps` | S05 | Ignored (awaiting S05) |
-| Object overlap | Exercise real depth separation and ties within 0.5 px, then rank, Auto volume and creation order. Distinguish winner by color. | `raymarch_visibility_uses_depth_then_priority` | S05 | Ignored (awaiting S05) |
+| Cutouts and tint | Compare alpha 16 and 17, counts with Cutouts on and off, and Show cut voxels magenta. | `raymarch_cutouts_count_and_tint` | S05 | Covered (`pixelee-model3d/tests/scene.rs`); counted for every style but Colored Faces, the tint is Diffuse only, and an object behind shows through a hidden cut |
+| Shades | Compare smooth and 2–8 bands. Diffuse uses at most N perceptual levels and changes its hash. Normal/Depth stay equal. Compare preview and bake. | `raymarch_shades_only_quantize_diffuse` | S05 | Covered (`pixelee-model3d/tests/scene.rs`); the maps are compared rather than hashed (the preview hash is S12), and preview against bake is left to S07, which renders through the same function |
+| Outlines and grids | Check one-pixel four-neighbor outlines and top-edge tint per map. Exercise grid color, width and clipping, with unchanged Normal/Depth. | `raymarch_outline_and_grids_preserve_maps` | S05 | Covered (`pixelee-model3d/tests/scene.rs`); the outline also skips the map's outer ring, as the C++ |
+| Object overlap | Exercise real depth separation and ties within 0.5 px, then rank, Auto volume and creation order. Distinguish winner by color. | `raymarch_visibility_uses_depth_then_priority` | S05 | Covered (`pixelee-model3d/tests/scene.rs`); rank, Auto volume and creation order are ported as `object_priorities`, and the painted volumes that feed it are S08 |
 
 ### [S06](../tasks/S06.md) · setup, Easy variants, single-layer and legacy migration
 

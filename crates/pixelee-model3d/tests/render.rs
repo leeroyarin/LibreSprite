@@ -2,9 +2,9 @@
 
 use pixelee_core::{Depth, Image, Rgba};
 use pixelee_model3d::{
-    ColumnLinks, Face, FaceSizes, LIGHT, LinkedSamples, PIVOT_CENTER, RenderMaps, RenderStyle,
-    SheetImage, SheetInputs, SurfaceSamples, View, VolumeCache, WIRE_EDGE, carve, clamp_byte,
-    map_side, render, render_cached,
+    ColumnLinks, Face, FaceSizes, LIGHT, LinkedSamples, PIVOT_CENTER, PanelGrid, RenderMaps,
+    RenderStyle, SheetImage, SheetInputs, SurfaceSamples, View, VolumeCache, WIRE_EDGE, carve,
+    clamp_byte, map_side, render, render_cached,
 };
 
 const R: Rgba = [255, 0, 0, 255];
@@ -79,11 +79,13 @@ fn draw(samples: &SurfaceSamples, links: ColumnLinks, view: &View) -> RenderMaps
     render(&linked, &volume, view)
 }
 
+/// A view without the outline, so the maps show only hits.
 fn view(yaw: i32, pitch: i32, style: RenderStyle) -> View {
     View {
         yaw,
         pitch,
         style,
+        outline: false,
         ..View::default()
     }
 }
@@ -361,6 +363,10 @@ fn raymarch_all_styles_match_small_fixtures() {
             pivot: PIVOT_CENTER,
             style: RenderStyle::TexturedLit,
             cutouts: true,
+            show_cutouts: false,
+            outline: true,
+            shades: 0,
+            grids: [PanelGrid::default(); 6],
         }
     );
 
