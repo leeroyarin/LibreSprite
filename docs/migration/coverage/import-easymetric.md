@@ -21,9 +21,9 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Base and Texture | Composite partial-alpha Texture over Base. Cover absent or transparent Texture, Texture outside Base, and Base alpha at 16 and 17. Base defines solidity. | `surface_sampling_follows_base_silhouette` | S02 | Ignored (awaiting S02) |
-| Mirrored fallback | Exercise each empty opposite face and asymmetric colors. Top/Down flips v and Front/Back and Right/Left flip u. Cover both faces populated. | `empty_face_mirrors_only_its_opposite` | S02 | Ignored (awaiting S02) |
-| Depth samples | Distinguish absent depth, transparent holes, grayscale black, 128 and 255. | `surface_depth_distinguishes_flat_and_holes` | S02 | Ignored (awaiting S02) |
+| Base and Texture | Composite partial-alpha Texture over Base. Cover absent or transparent Texture, Texture outside Base, and Base alpha at 16 and 17. Base defines solidity. | `surface_sampling_follows_base_silhouette` | S02 | Covered (`pixelee-model3d/tests/surface_sampling.rs`); the sampler is headless and the preview and carving use it in later tasks (S03, S04); an opaque Texture keeps the Base alpha (decision in S02) |
+| Mirrored fallback | Exercise each empty opposite face and asymmetric colors. Top/Down flips v and Front/Back and Right/Left flip u. Cover both faces populated. | `empty_face_mirrors_only_its_opposite` | S02 | Covered (`pixelee-model3d/tests/surface_sampling.rs`) |
+| Depth samples | Distinguish absent depth, transparent holes, grayscale black, 128 and 255. | `surface_depth_distinguishes_flat_and_holes` | S02 | Covered (`pixelee-model3d/tests/surface_sampling.rs`); decode, D and the signed offset; carving with them is S03 |
 
 ### [S03](../tasks/S03.md) · carving, links, depth sculpt, padding, cache
 

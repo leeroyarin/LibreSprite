@@ -5,6 +5,8 @@
 pub mod surface;
 
 pub use surface::{
-    Axis, CameraPreset, FACE_SIZE_MAX, Face, FaceAxis, FaceSize, FaceSizes, Layout, MODEL_SIZE_MAX,
-    ModelSize, UvCoord,
+    Axis, BOX_DIM_MAX, BOX_DIM_MIN, CameraPreset, DRAWN_ALPHA, DepthTexel, FACE_SIZE_MAX,
+    FLAT_GRAY, Face, FaceAxis, FaceSamples, FaceSize, FaceSizes, Layout, MODEL_SIZE_MAX, ModelSize,
+    SheetImage, SheetInputs, SurfaceSamples, UvCoord, box_dims, composite, decode_depth,
+    depth_gray, depth_half_extent, depth_offset,
 };
