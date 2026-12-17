@@ -100,9 +100,9 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Ghost | Use perpendicular missing content and face colors, exclude opposite pairs and linked lower faces, and cover grid-cell behavior, default-on and header toggle. | `surface_ghost_hints_use_perpendicular_faces` | S11 | Ignored (awaiting S11) |
-| Align and undo | Cover Front W/H and Top D references, equal length and offset at or below limit, mismatch, over-limit, reference edit, linked mirror, eraser, and disabled. Verify readouts, edge replication and separate named undo. | `surface_align_shifts_only_eligible_views` | S11 | Ignored (awaiting S11) |
-| Align limits | Check default enabled and limit 4, both counter bounds 0–16, shift and mismatch readouts. | `surface_align_reports_shift_and_mismatch` | S11 | Ignored (awaiting S11) |
+| Ghost | Use perpendicular missing content and face colors, exclude opposite pairs and linked lower faces, and cover grid-cell behavior, default-on and header toggle. | `surface_ghost_hints_use_perpendicular_faces` | S11 | Covered (`pixelee-editor/tests/easymetric_align.rs`); hints, band rects and colours, grid cells and the toggle texts are checked headlessly, and drawing the bands and the Preview header toggle go with the studio panels (S13 onwards) |
+| Align and undo | Cover Front W/H and Top D references, equal length and offset at or below limit, mismatch, over-limit, reference edit, linked mirror, eraser, and disabled. Verify readouts, edge replication and separate named undo. | `surface_align_shifts_only_eligible_views` | S11 | Covered (`pixelee-editor/tests/easymetric_align.rs`); align runs after a stroke committed through the session, and choosing which strokes qualify (paint or eraser in a panel) goes with the studio panels |
+| Align limits | Check default enabled and limit 4, both counter bounds 0–16, shift and mismatch readouts. | `surface_align_reports_shift_and_mismatch` | S11 | Covered (`pixelee-editor/tests/easymetric_align.rs`); the limit is clamped to 0–16 (S11 decision 7), and storing the preferences goes with the studio |
 
 ### [S12](../tasks/S12.md) · headless actions, state JSON and script bindings
 

@@ -4,7 +4,9 @@
 //! from new sprites, single layers and the legacy per-face layouts, and extra objects, each with
 //! its own sheets in a band below the root model's.
 
+mod align;
 mod block;
+mod ghost;
 mod lookup;
 mod meta;
 mod objects;
@@ -22,7 +24,12 @@ use pixelee_model3d::Face;
 use crate::smart_object::Sources;
 use crate::{Document, Edit, Region, Session};
 
+pub use align::{ALIGN_LIMIT_MAX, AlignPlan, AlignSettings, plan_align};
 pub use block::{BlockPlan, box_face_sizes};
+pub use ghost::{
+    FaceGrid, GHOST_BAND_ALPHA, GHOST_DEFAULT_ON, GHOST_TOOLTIP, GhostHints, Occupancy,
+    face_occupancy, ghost_hints, ghost_toggle_tip, grid_cells,
+};
 pub use lookup::{
     BASE, DEPTH, OBJECT_PREFIX, OBJECT_PROPERTY, ROOT_KEY, ROOT_PROPERTY, SharedLayers, TEXTURE,
     display_name, find_object_group, object_groups, object_layers, object_meta, object_slice_name,
@@ -70,6 +77,25 @@ pub const RESIZE_MODEL_LABEL: &str = "Resize Easymetric Model";
 pub const UNIFY_LABEL: &str = "Unify Easymetric Object Sizes";
 /// Undo label of [`Session::surface_block_layout`].
 pub const BLOCK_LAYOUT_LABEL: &str = "Start From Block";
+
+/// What [`Session::auto_align_surface`] did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlignOutcome {
+    pub plan: AlignPlan,
+    /// The `Align <Face> View` step, when the view moved.
+    pub edit: Option<Edit>,
+}
+
+impl AlignOutcome {
+    pub fn applied(&self) -> bool {
+        self.edit.is_some()
+    }
+
+    /// The tip text; empty when there is nothing to say.
+    pub fn message(&self) -> String {
+        self.plan.summary()
+    }
+}
 
 impl Session {
     /// Runs `change` on a copy of the sprite and commits the result as one labelled step.
@@ -292,6 +318,32 @@ impl Session {
         })
     }
 
+    /// Auto-align after a paint or eraser stroke in `face` of the object `key` on `frame`: plans
+    /// against the reference views ([`plan_align`]) and, when the view should move, shifts its
+    /// Base, Texture and Depth (and mirrors it into the lower face of a linked column) as its own
+    /// undo step, `Align <Face> View`. `None` when auto-align is off.
+    pub fn auto_align_surface(
+        &mut self,
+        key: &str,
+        frame: u16,
+        face: Face,
+        linked: [bool; 3],
+        settings: AlignSettings,
+    ) -> Result<Option<AlignOutcome>> {
+        if !settings.enabled {
+            return Ok(None);
+        }
+        let plan = plan_align(self.sprite(), key, frame, face, linked, settings.limit);
+        let edit = if plan.shifts() {
+            self.edit_surfaces(&plan.label(), |sprite| {
+                align::shift_face(sprite, key, frame, face, (plan.du, plan.dv), linked)
+            })?
+        } else {
+            None
+        };
+        Ok(Some(AlignOutcome { plan, edit }))
+    }
+
     /// Fits the sheets to a canvas resized some other way, as one undo step when anything
     /// changes. With objects, or slices of removed ones, those slices go, objects are unified if
     /// needed and the canvas and bands return to the exact atlas. Otherwise the model is rescaled
@@ -397,6 +449,20 @@ impl Document {
     pub fn unify_surface_objects(&mut self) -> Result<(Option<[u32; 3]>, Option<Edit>)> {
         self.finish();
         self.session_mut().unify_surface_objects()
+    }
+
+    /// See [`Session::auto_align_surface`].
+    pub fn auto_align_surface(
+        &mut self,
+        key: &str,
+        frame: u16,
+        face: Face,
+        linked: [bool; 3],
+        settings: AlignSettings,
+    ) -> Result<Option<AlignOutcome>> {
+        self.finish();
+        self.session_mut()
+            .auto_align_surface(key, frame, face, linked, settings)
     }
 
     /// See [`Session::reconcile_surface_canvas`].
