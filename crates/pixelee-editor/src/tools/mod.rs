@@ -3,6 +3,7 @@
 //! Built-in tools. Add a tool by writing a `Tool` and listing it in `all`.
 
 mod brush;
+mod depth;
 mod fill;
 mod gradient;
 mod ink;
@@ -16,6 +17,9 @@ mod symmetry;
 pub mod tilemap;
 
 pub use brush::Brush;
+pub use depth::{
+    STUDIO_EXIT_TOOL, STUDIO_GROUP, StudioTool, is_studio_tool, studio, tool_after_studio,
+};
 pub use fill::{FillReference, PaintBucket};
 pub use gradient::{Gradient, GradientDither, GradientOptions, GradientShape, GradientSpace};
 pub use ink::{InkOptions, Replace};

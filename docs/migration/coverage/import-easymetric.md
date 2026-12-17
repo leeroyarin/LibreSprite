@@ -91,10 +91,10 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Toolbar and ink | Depth group is visible only in studio. Check the no-op depth ink, brush size 5 and pencil size 1. | `surface_depth_tool_group_and_defaults` | S10 | Ignored (awaiting S10) |
-| Brush | Raise/lower by 128 per half-dimension. Each overlapped pixel changes at most once per stroke. One undo reverts. Lowering past black removes both depth and Base. | `surface_depth_brush_changes_each_pixel_once` | S10 | Ignored (awaiting S10) |
-| Pencil and fill | FG/BG luma and alpha at 16 and 17. Four-connected flood of equal depth counts transparent as 128. Every tool clips at face and Base boundaries. | `surface_depth_pencil_and_fill_respect_face_and_base` | S10 | Ignored (awaiting S10) |
-| Generation | Create missing Depth on first stroke, restack below Base, and keep visible. Generated Depth is 128 plus the other-view thickness gradient without changing the active layer. | `surface_depth_generates_and_restacks` | S10 | Ignored (awaiting S10) |
+| Toolbar and ink | Depth group is visible only in studio. Check the no-op depth ink, brush size 5 and pencil size 1. | `surface_depth_tool_group_and_defaults` | S10 | Covered (`pixelee-editor/tests/easymetric_depth.rs`); the studio-only list, exit rule, sizes and no-op ink are checked headlessly, and showing the group in the toolbar goes with the studio (S13 onwards) |
+| Brush | Raise/lower by 128 per half-dimension. Each overlapped pixel changes at most once per stroke. One undo reverts. Lowering past black removes both depth and Base. | `surface_depth_brush_changes_each_pixel_once` | S10 | Covered (`pixelee-editor/tests/easymetric_depth.rs`); strokes are given as the press point and pointer moves |
+| Pencil and fill | FG/BG luma and alpha at 16 and 17. Four-connected flood of equal depth counts transparent as 128. Every tool clips at face and Base boundaries. | `surface_depth_pencil_and_fill_respect_face_and_base` | S10 | Covered (`pixelee-editor/tests/easymetric_depth.rs`) |
+| Generation | Create missing Depth on first stroke, restack below Base, and keep visible. Generated Depth is 128 plus the other-view thickness gradient without changing the active layer. | `surface_depth_generates_and_restacks` | S10 | Covered (`pixelee-editor/tests/easymetric_depth.rs`), with the gradient in `surface_depth_generation_follows_the_other_views`; the first stroke also generates when Depth is blank, and the generator follows the face axes (decisions in S10) |
 
 ### [S11](../tasks/S11.md) · ghost hints and auto-align
 

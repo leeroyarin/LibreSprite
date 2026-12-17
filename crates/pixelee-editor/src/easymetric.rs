@@ -6,6 +6,7 @@
 
 mod align;
 mod block;
+mod depth;
 mod ghost;
 mod lookup;
 mod meta;
@@ -22,10 +23,15 @@ use pixelee_core::{LayerId, Rgba, Sprite};
 use pixelee_model3d::Face;
 
 use crate::smart_object::Sources;
-use crate::{Document, Edit, Region, Session};
+use crate::{Document, Edit, Position, Region, Session};
 
 pub use align::{ALIGN_LIMIT_MAX, AlignPlan, AlignSettings, plan_align};
 pub use block::{BlockPlan, box_face_sizes};
+pub use depth::{
+    DEPTH_LAYER_COLOR, DEPTH_SIZE_MAX, DepthStroke, DepthTool, DepthValue, FLAT_DEPTH,
+    GENERATE_DEPTH_LABEL, GENERATED_DEPTH_TIP, depth_footprint, depth_key, depth_line,
+    depth_normal_size, depth_step, depth_value,
+};
 pub use ghost::{
     FaceGrid, GHOST_BAND_ALPHA, GHOST_DEFAULT_ON, GHOST_TOOLTIP, GhostHints, Occupancy,
     face_occupancy, ghost_hints, ghost_toggle_tip, grid_cells,
@@ -356,6 +362,28 @@ impl Session {
         };
         self.edit_surfaces(label, resize::reconcile)
     }
+
+    /// Runs one depth stroke through canvas `points` (the press, then each pointer move) in a
+    /// panel's face of the object `key`, as one undo step named after the tool. A first stroke on
+    /// a frame whose Depth is missing or blank also generates Depth from Base in that step.
+    pub fn depth_stroke(
+        &mut self,
+        key: &str,
+        stroke: &DepthStroke,
+        points: &[Position],
+    ) -> Result<Option<Edit>> {
+        self.edit_surfaces(stroke.tool.undo_label(), |sprite| {
+            depth::stroke(sprite, key, stroke, points)
+        })
+    }
+
+    /// Generate Depth from Base for the object `key` on `frame`, replacing its Depth there, as one
+    /// undo step. `None` when there is no Base cel on `frame` or nothing changes.
+    pub fn generate_depth_from_base(&mut self, key: &str, frame: u16) -> Result<Option<Edit>> {
+        self.edit_surfaces(GENERATE_DEPTH_LABEL, |sprite| {
+            depth::generate(sprite, key, frame)
+        })
+    }
 }
 
 impl Document {
@@ -469,5 +497,22 @@ impl Document {
     pub fn reconcile_surface_canvas(&mut self) -> Result<Option<Edit>> {
         self.finish();
         self.session_mut().reconcile_surface_canvas()
+    }
+
+    /// See [`Session::depth_stroke`].
+    pub fn depth_stroke(
+        &mut self,
+        key: &str,
+        stroke: &DepthStroke,
+        points: &[Position],
+    ) -> Result<Option<Edit>> {
+        self.finish();
+        self.session_mut().depth_stroke(key, stroke, points)
+    }
+
+    /// See [`Session::generate_depth_from_base`].
+    pub fn generate_depth_from_base(&mut self, key: &str, frame: u16) -> Result<Option<Edit>> {
+        self.finish();
+        self.session_mut().generate_depth_from_base(key, frame)
     }
 }
