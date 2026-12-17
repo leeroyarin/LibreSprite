@@ -89,8 +89,8 @@ pub fn box_face_sizes(model: [u32; 3]) -> FaceSizes {
     sizes
 }
 
-/// Replaces the content of every face on `frame` with the block: Base gets the block in `color`,
-/// Texture is cleared and Depth is flat grey, in the object `key`. The faces of every model are
+/// Replaces the content of every face on `frame` with the block: Base gets the block in `color`
+/// (alpha included), Texture is cleared and Depth is flat grey, in the object `key`. The faces of every model are
 /// resized to the cell first (Keep). Pixels outside the object's faces stay. Without sheets,
 /// the root is set up first, unseeded.
 pub(crate) fn start_from_block(
@@ -119,7 +119,6 @@ pub(crate) fn start_from_block(
     }
     let layout = sizes.layout();
     let band = band_y(sprite, key);
-    let color = [color[0], color[1], color[2], 255];
     for (layer, block, fill) in [
         (Some(base), true, [0; 4]),
         (shared.texture, false, [0; 4]),

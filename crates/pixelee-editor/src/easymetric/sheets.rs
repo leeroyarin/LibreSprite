@@ -2,6 +2,8 @@
 
 //! Face slices and the Keep resize of the shared sheets.
 
+use std::collections::BTreeMap;
+
 use pixelee_codecs::{Error, Result};
 use pixelee_core::{Cel, CelData, Depth, Image, Rect, Slice, SliceBounds, SliceKey, Sprite};
 use pixelee_model3d::{Face, FaceSizes, Layout, UvCoord};
@@ -121,41 +123,82 @@ pub(crate) fn floor_half(v: i32) -> i32 {
     v.div_euclid(2)
 }
 
-/// Copies one face from `from` in `source` to `to` in `target` without scaling. The face stays
-/// centred on each model axis: a flipped axis keeps its centre from the far side, so the same 3D
-/// point stays in place on every face. Pixels that leave `to` are cropped.
-pub(crate) fn copy_face_keep(target: &mut Image, to: Rect, source: &Image, from: Rect, face: Face) {
-    let mut shift = [0i32; 2];
-    for map in face.axes() {
-        let (old, new, slot) = match map.along {
-            UvCoord::U => (i32::from(from.w), i32::from(to.w), 0),
-            UvCoord::V => (i32::from(from.h), i32::from(to.h), 1),
+/// How a face's drawing follows a size change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ResizeMode {
+    /// Pixels keep their size, centred on each model axis; the rest is empty or cropped.
+    #[default]
+    Keep,
+    /// Pixels are scaled to the new size with nearest-neighbour sampling in model space.
+    Stretch,
+}
+
+/// The source index for destination index `i` of `n`, from a source `len` long. Pixel centres are
+/// sampled in model space, so a face and its flipped opposite pick the same model pixels.
+fn stretch_index(i: i32, n: i32, len: i32, flipped: bool) -> i32 {
+    let m = if flipped { n - 1 - i } else { i };
+    let sm = ((2 * i64::from(m) + 1) * i64::from(len) / (2 * i64::from(n))) as i32;
+    if flipped { len - 1 - sm } else { sm }
+}
+
+/// Copies one face from `from` in `source` to `to` in `target`.
+///
+/// Keep copies without scaling. The old box's low corner lands at `origin` on each model axis, or
+/// centred when no origin is given (an odd leftover goes to the high side); a flipped axis is
+/// placed from the far side, so the same 3D point stays in place on every face. Pixels that
+/// leave `to` are cropped. Stretch fills `to` by nearest-neighbour sampling of `from`.
+pub(crate) fn copy_face(
+    target: &mut Image,
+    to: Rect,
+    source: &Image,
+    from: Rect,
+    face: Face,
+    mode: ResizeMode,
+    origin: Option<[i32; 3]>,
+) {
+    let axes = face.axes();
+    let along = |coord: UvCoord| {
+        axes.into_iter()
+            .find(|map| map.along == coord)
+            .expect("each face maps u and v")
+    };
+    let (map_u, map_v) = (along(UvCoord::U), along(UvCoord::V));
+    let mut put = |du: i32, dv: i32, su: i32, sv: i32| {
+        let (Ok(sx), Ok(sy)) = (u16::try_from(from.x + su), u16::try_from(from.y + sv)) else {
+            return;
         };
-        let offset = floor_half(new - old);
-        shift[slot] = if map.flipped {
-            new - offset - old
-        } else {
-            offset
+        let Some(pixel) = source.pixel(sx, sy) else {
+            return;
         };
+        let pixel = pixel.to_vec();
+        target.set_pixel((to.x + du) as u16, (to.y + dv) as u16, &pixel);
+    };
+    let (old_w, old_h) = (i32::from(from.w), i32::from(from.h));
+    let (new_w, new_h) = (i32::from(to.w), i32::from(to.h));
+    if mode == ResizeMode::Stretch {
+        for dv in 0..new_h {
+            let sv = stretch_index(dv, new_h, old_h, map_v.flipped);
+            for du in 0..new_w {
+                put(du, dv, stretch_index(du, new_w, old_w, map_u.flipped), sv);
+            }
+        }
+        return;
     }
-    for v in 0..i32::from(from.h) {
-        let dv = shift[1] + v;
-        if dv < 0 || dv >= i32::from(to.h) {
+    let shift = |map: pixelee_model3d::FaceAxis, old: i32, new: i32| {
+        let low = origin.map_or_else(|| floor_half(new - old), |origin| origin[map.axis as usize]);
+        if map.flipped { new - low - old } else { low }
+    };
+    let (shift_u, shift_v) = (shift(map_u, old_w, new_w), shift(map_v, old_h, new_h));
+    for v in 0..old_h {
+        let dv = shift_v + v;
+        if dv < 0 || dv >= new_h {
             continue;
         }
-        for u in 0..i32::from(from.w) {
-            let du = shift[0] + u;
-            if du < 0 || du >= i32::from(to.w) {
-                continue;
+        for u in 0..old_w {
+            let du = shift_u + u;
+            if du >= 0 && du < new_w {
+                put(du, dv, u, v);
             }
-            let (Ok(sx), Ok(sy)) = (u16::try_from(from.x + u), u16::try_from(from.y + v)) else {
-                continue;
-            };
-            let Some(pixel) = source.pixel(sx, sy) else {
-                continue;
-            };
-            let pixel = pixel.to_vec();
-            target.set_pixel((to.x + du) as u16, (to.y + dv) as u16, &pixel);
         }
     }
 }
@@ -167,6 +210,17 @@ pub(crate) fn copy_face_keep(target: &mut Image, to: Rect, source: &Image, from:
 /// the atlas size and the face slices move to the new rects. Returns false, changing nothing,
 /// when there are no objects and the root has neither Base nor Texture.
 pub(crate) fn rebuild_sheets(sprite: &mut Sprite, sizes: &FaceSizes) -> Result<bool> {
+    rebuild_with(sprite, sizes, ResizeMode::Keep, None)
+}
+
+/// [`rebuild_sheets`] in `mode`. With `origins`, Keep places each listed object's old box at its
+/// origin in the new box instead of centring it.
+pub(crate) fn rebuild_with(
+    sprite: &mut Sprite,
+    sizes: &FaceSizes,
+    mode: ResizeMode,
+    origins: Option<&BTreeMap<String, [i32; 3]>>,
+) -> Result<bool> {
     let mut keys = vec![ROOT_KEY.to_owned()];
     keys.extend(object_groups(sprite).into_iter().map(|(_, meta)| meta.key));
     let root = shared_layers(sprite);
@@ -189,7 +243,8 @@ pub(crate) fn rebuild_sheets(sprite: &mut Sprite, sizes: &FaceSizes) -> Result<b
             )
         })
         .collect();
-    for &(_, band, layers, old) in &items {
+    for &(key, band, layers, old) in &items {
+        let origin = origins.and_then(|origins| origins.get(key)).copied();
         for layer in [layers.base, layers.texture, layers.depth]
             .into_iter()
             .flatten()
@@ -214,7 +269,7 @@ pub(crate) fn rebuild_sheets(sprite: &mut Sprite, sizes: &FaceSizes) -> Result<b
                         y: to.y + band,
                         ..to
                     };
-                    copy_face_keep(&mut rebuilt, to, image, from, face);
+                    copy_face(&mut rebuilt, to, image, from, face, mode, origin);
                 }
                 let cel = Cel {
                     x: 0,

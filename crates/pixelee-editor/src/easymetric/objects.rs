@@ -14,9 +14,8 @@ use super::lookup::{
     find_object_group, object_groups, object_layers, object_meta, object_slice_name,
 };
 use super::meta::{ObjectMeta, RootProps};
-use super::sheets::{
-    atlas_size, band_y, blank_canvas, floor_half, object_rects, object_sizes, rebuild_sheets,
-};
+use super::resize::unify;
+use super::sheets::{band_y, blank_canvas, floor_half, object_rects, object_sizes, rebuild_sheets};
 
 /// Display name of the root object.
 pub const ROOT_NAME: &str = "Object 1";
@@ -47,7 +46,7 @@ pub fn model_box(sprite: &Sprite) -> [u32; 3] {
 }
 
 /// An object's box from its faces: the largest side each axis shows.
-fn object_box(sizes: &FaceSizes) -> [u32; 3] {
+pub(crate) fn object_box(sizes: &FaceSizes) -> [u32; 3] {
     let w = |face| sizes.get(face).w;
     let h = |face| sizes.get(face).h;
     [
@@ -137,6 +136,7 @@ pub(crate) fn new_object(sprite: &mut Sprite, spec: &NewObject) -> Result<String
     if sprite.depth != Depth::Rgba {
         return Err(Error::Invalid("Six Surface objects need an RGB sprite"));
     }
+    unify(sprite)?;
     let key = unique_object_key(sprite, &spec.name);
     let order = object_groups(sprite)
         .iter()
@@ -172,7 +172,8 @@ pub(crate) fn new_object(sprite: &mut Sprite, spec: &NewObject) -> Result<String
     if let Some(block) = &spec.block {
         let plan = BlockPlan::at(block.size, block.origin, model);
         let last = sprite.frames().len().saturating_sub(1) as u16;
-        start_from_block(sprite, &key, block.frame.min(last), &plan, block.color)?;
+        let [r, g, b, _] = block.color;
+        start_from_block(sprite, &key, block.frame.min(last), &plan, [r, g, b, 255])?;
     }
     Ok(key)
 }
@@ -199,6 +200,7 @@ pub(crate) fn delete_object(sprite: &mut Sprite, key: &str) -> Result<()> {
     let Some(group) = find_object_group(sprite, key) else {
         return Err(Error::Invalid("no such object"));
     };
+    unify(sprite)?;
     remove_object_slices(sprite, key)?;
     sprite.remove_layer(group)?;
     let sizes = FaceSizes::from_sprite(sprite);
@@ -572,37 +574,6 @@ pub fn delete_prompt(name: &str, previous: &str) -> [String; 2] {
 /// The tip shown after deleting `name`.
 pub fn deleted_tip(name: &str, previous: &str) -> String {
     format!("Deleted \"{name}\"; now on \"{previous}\" (undo to restore)")
-}
-
-/// Removes the slices of objects whose group is gone and closes the gaps their bands left.
-pub(crate) fn reconcile(sprite: &mut Sprite) -> Result<()> {
-    let keys: Vec<String> = object_groups(sprite)
-        .into_iter()
-        .map(|(_, meta)| meta.key)
-        .collect();
-    for index in (0..sprite.slices().len()).rev() {
-        let orphan = sprite.slices()[index]
-            .name()
-            .rsplit_once(':')
-            .is_some_and(|(key, face)| {
-                Face::ALL.iter().any(|f| f.slice_name() == face)
-                    && !keys.iter().any(|listed| listed == key)
-            });
-        if orphan {
-            sprite.remove_slice(index)?;
-        }
-    }
-    let sizes = FaceSizes::from_sprite(sprite);
-    let sheet_h = sizes.layout().sheet_size().h as i32;
-    let gap = keys
-        .iter()
-        .enumerate()
-        .any(|(index, key)| band_y(sprite, key) != (index as i32 + 1) * sheet_h);
-    let canvas = (u32::from(sprite.width), u32::from(sprite.height));
-    if gap || canvas != atlas_size(sprite) {
-        rebuild_sheets(sprite, &sizes)?;
-    }
-    Ok(())
 }
 
 /// One face of an object on `frame`: Base with Texture drawn over it. `None` without a Base or

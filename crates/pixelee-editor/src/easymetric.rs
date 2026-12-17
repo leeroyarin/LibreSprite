@@ -8,6 +8,7 @@ mod block;
 mod lookup;
 mod meta;
 mod objects;
+mod resize;
 mod setup;
 mod sheets;
 mod starter;
@@ -16,7 +17,7 @@ use std::path::Path;
 
 use pixelee_codecs::Result;
 use pixelee_core::{LayerId, Rgba, Sprite};
-use pixelee_model3d::{Face, FaceSizes};
+use pixelee_model3d::Face;
 
 use crate::smart_object::Sources;
 use crate::{Document, Edit, Region, Session};
@@ -35,8 +36,12 @@ pub use objects::{
     place_block, previous_object_key, resolve_object_key, resolve_objects, root_props,
     unique_object_key,
 };
+pub use resize::{
+    block_tip, links_legacy_faces, model_size_prompt, model_size_tip, needs_unify,
+    reconciles_objects, unify_tip,
+};
 pub use setup::{Seed, SetupKind, setup_kind};
-pub use sheets::{atlas_size, band_y, object_rects, object_sizes};
+pub use sheets::{ResizeMode, atlas_size, band_y, object_rects, object_sizes};
 pub use starter::{easy_seed_size, starter_pixel};
 
 /// Undo label of [`Session::setup_surface_smart_objects`].
@@ -51,8 +56,20 @@ pub const NEW_OBJECT_LABEL: &str = "New Easymetric Object";
 pub const EDIT_OBJECT_LABEL: &str = "Edit Easymetric Object";
 /// Undo label of [`Session::delete_surface_object`].
 pub const DELETE_OBJECT_LABEL: &str = "Delete Easymetric Object";
-/// Undo label of [`Session::reconcile_surface_objects`].
+/// Undo label of [`Session::link_surface_dims`] and [`Session::reconcile_surface_canvas`] when
+/// the document has objects.
 pub const RESIZE_OBJECTS_LABEL: &str = "Resize Easymetric Objects";
+/// Undo label of [`Session::link_surface_dims`] and [`Session::reconcile_surface_canvas`]
+/// without objects.
+pub const RESIZE_SHEET_LABEL: &str = "Resize Easymetric UV Sheet";
+/// Undo label of [`Session::link_surface_dims`] on legacy per-face layers.
+pub const RESIZE_FACES_LABEL: &str = "Resize Easymetric Surface Dimensions";
+/// Undo label of [`Session::resize_surface_model`].
+pub const RESIZE_MODEL_LABEL: &str = "Resize Easymetric Model";
+/// Undo label of [`Session::unify_surface_objects`].
+pub const UNIFY_LABEL: &str = "Unify Easymetric Object Sizes";
+/// Undo label of [`Session::surface_block_layout`].
+pub const BLOCK_LAYOUT_LABEL: &str = "Start From Block";
 
 impl Session {
     /// Runs `change` on a copy of the sprite and commits the result as one labelled step.
@@ -164,16 +181,82 @@ impl Session {
         })
     }
 
-    /// Easy Start: replaces the faces on `frame` with a 1×1×1 block of `color` (made opaque)
-    /// centred in a cell the size of the current model, as one undo step. Texture is cleared and
-    /// Depth becomes flat grey. A sprite without sheets is set up first, unseeded.
+    /// Easy Start: replaces the root's faces on `frame` with a 1×1×1 block of `color` (made
+    /// opaque) centred in a cell the size of the current model, as one undo step. Texture is
+    /// cleared and Depth becomes flat grey. A sprite without sheets is set up first, unseeded;
+    /// objects are unified first when needed.
     pub fn easy_start(&mut self, frame: u16, color: Rgba) -> Result<Option<Edit>> {
-        let sizes = FaceSizes::from_sprite(self.sprite());
-        let (front, right) = (sizes.get(Face::Front), sizes.get(Face::Right));
-        let plan = BlockPlan::new([1; 3], [front.w, front.h, right.w]);
+        let [r, g, b, _] = color;
         self.edit_surfaces(EASY_START_LABEL, |sprite| {
-            block::start_from_block(sprite, ROOT_KEY, frame, &plan, color)
+            resize::unify(sprite)?;
+            let plan = BlockPlan::new([1; 3], model_box(sprite));
+            block::start_from_block(sprite, ROOT_KEY, frame, &plan, [r, g, b, 255])
         })
+    }
+
+    /// Start From Block in the object `key`: resizes every model's faces to the plan's cell
+    /// (Keep), then replaces the object's faces on `frame` with the block in `color`, alpha
+    /// included, as one undo step. Texture is cleared and Depth becomes flat grey; pixels outside
+    /// the object's faces and other frames stay. Objects are unified first when needed.
+    pub fn surface_block_layout(
+        &mut self,
+        key: &str,
+        frame: u16,
+        plan: &BlockPlan,
+        color: Rgba,
+    ) -> Result<Option<Edit>> {
+        self.edit_surfaces(BLOCK_LAYOUT_LABEL, |sprite| {
+            if key != ROOT_KEY && find_object_group(sprite, key).is_none() {
+                return Err(pixelee_codecs::Error::Invalid("no such object"));
+            }
+            resize::unify(sprite)?;
+            block::start_from_block(sprite, key, frame, plan, color)
+        })
+    }
+
+    /// Resizes the shared model to `model` (each side 1..=256) on every frame of every object,
+    /// stretching or keeping each face's pixels, as one undo step. Objects are unified first when
+    /// needed. Nothing happens when the faces, the objects and the canvas already fit.
+    pub fn resize_surface_model(
+        &mut self,
+        model: [u32; 3],
+        mode: ResizeMode,
+    ) -> Result<Option<Edit>> {
+        self.edit_surfaces(RESIZE_MODEL_LABEL, |sprite| {
+            resize::resize_model(sprite, model, mode)
+        })
+    }
+
+    /// Sets `face` of the object `key` to `w` × `h` (each 1..=256), with every face that shows
+    /// the same model side following, on every object (Keep), as one undo step. A root without
+    /// sheets resizes its legacy per-face layers and slices instead.
+    pub fn link_surface_dims(
+        &mut self,
+        key: &str,
+        face: Face,
+        w: u32,
+        h: u32,
+    ) -> Result<Option<Edit>> {
+        let label = if links_legacy_faces(self.sprite(), key) {
+            RESIZE_FACES_LABEL
+        } else if object_groups(self.sprite()).is_empty() {
+            RESIZE_SHEET_LABEL
+        } else {
+            RESIZE_OBJECTS_LABEL
+        };
+        self.edit_surfaces(label, |sprite| resize::link_dims(sprite, key, face, w, h))
+    }
+
+    /// Gives objects from before the shared model size one model space, the union of their boxes
+    /// placed by their offsets, as one undo step. Drawings keep their size and place. Returns the
+    /// new model size, or `None` with no step when nothing needed unifying.
+    pub fn unify_surface_objects(&mut self) -> Result<(Option<[u32; 3]>, Option<Edit>)> {
+        let mut model = None;
+        let edit = self.edit_surfaces(UNIFY_LABEL, |sprite| {
+            model = resize::unify(sprite)?;
+            Ok(())
+        })?;
+        Ok((model, edit))
     }
 
     /// Adds an object as one undo step and returns its key. The object is a top-level group
@@ -209,10 +292,17 @@ impl Session {
         })
     }
 
-    /// After object groups were removed some other way, removes their slices and closes the
-    /// gaps in the bands, as one undo step when anything changes.
-    pub fn reconcile_surface_objects(&mut self) -> Result<Option<Edit>> {
-        self.edit_surfaces(RESIZE_OBJECTS_LABEL, objects::reconcile)
+    /// Fits the sheets to a canvas resized some other way, as one undo step when anything
+    /// changes. With objects, or slices of removed ones, those slices go, objects are unified if
+    /// needed and the canvas and bands return to the exact atlas. Otherwise the model is rescaled
+    /// by the canvas ratios: X and Z by the width's, Y by the height's, keeping pixels.
+    pub fn reconcile_surface_canvas(&mut self) -> Result<Option<Edit>> {
+        let label = if reconciles_objects(self.sprite()) {
+            RESIZE_OBJECTS_LABEL
+        } else {
+            RESIZE_SHEET_LABEL
+        };
+        self.edit_surfaces(label, resize::reconcile)
     }
 }
 
@@ -268,9 +358,50 @@ impl Document {
         self.session_mut().set_surface_object(key, edit)
     }
 
-    /// See [`Session::reconcile_surface_objects`].
-    pub fn reconcile_surface_objects(&mut self) -> Result<Option<Edit>> {
+    /// See [`Session::surface_block_layout`].
+    pub fn surface_block_layout(
+        &mut self,
+        key: &str,
+        frame: u16,
+        plan: &BlockPlan,
+        color: Rgba,
+    ) -> Result<Option<Edit>> {
         self.finish();
-        self.session_mut().reconcile_surface_objects()
+        self.session_mut()
+            .surface_block_layout(key, frame, plan, color)
+    }
+
+    /// See [`Session::resize_surface_model`].
+    pub fn resize_surface_model(
+        &mut self,
+        model: [u32; 3],
+        mode: ResizeMode,
+    ) -> Result<Option<Edit>> {
+        self.finish();
+        self.session_mut().resize_surface_model(model, mode)
+    }
+
+    /// See [`Session::link_surface_dims`].
+    pub fn link_surface_dims(
+        &mut self,
+        key: &str,
+        face: Face,
+        w: u32,
+        h: u32,
+    ) -> Result<Option<Edit>> {
+        self.finish();
+        self.session_mut().link_surface_dims(key, face, w, h)
+    }
+
+    /// See [`Session::unify_surface_objects`].
+    pub fn unify_surface_objects(&mut self) -> Result<(Option<[u32; 3]>, Option<Edit>)> {
+        self.finish();
+        self.session_mut().unify_surface_objects()
+    }
+
+    /// See [`Session::reconcile_surface_canvas`].
+    pub fn reconcile_surface_canvas(&mut self) -> Result<Option<Edit>> {
+        self.finish();
+        self.session_mut().reconcile_surface_canvas()
     }
 }

@@ -1262,7 +1262,7 @@ fn surface_delete_updates_focus_and_all_frames() {
     removed.add_slice(extra);
     assert_eq!(atlas_size(&removed), (u32::from(w), 4 * u32::from(h)));
     let mut doc = open_doc(&removed);
-    assert!(doc.reconcile_surface_objects().unwrap().is_some());
+    assert!(doc.reconcile_surface_canvas().unwrap().is_some());
     assert_eq!(doc.session().undo_label(), Some(RESIZE_OBJECTS_LABEL));
     let fixed = doc.sprite().clone();
     let mut expected = object_slices(ROOT_KEY, 0);
@@ -1287,7 +1287,7 @@ fn surface_delete_updates_focus_and_all_frames() {
         region(&image, whole(&image)),
         c_faces[1][Face::Down.index()]
     );
-    assert!(doc.reconcile_surface_objects().unwrap().is_none());
+    assert!(doc.reconcile_surface_canvas().unwrap().is_none());
 
     // Only the slices of the removed object go; a lone orphan slice is enough to change.
     let mut orphan = with_objects(&base, &["A"]);
@@ -1299,13 +1299,13 @@ fn surface_delete_updates_focus_and_all_frames() {
     stray.set_color(None);
     orphan.add_slice(stray);
     let mut doc = open_doc(&orphan);
-    assert!(doc.reconcile_surface_objects().unwrap().is_some());
+    assert!(doc.reconcile_surface_canvas().unwrap().is_some());
     assert_eq!(slices(doc.sprite()), slices(&with_objects(&base, &["A"])));
 
     // The last group removed: the canvas goes back to the root sheet, at the root's sizes.
     orphan.remove_layer(a_group).unwrap();
     let mut doc = open_doc(&orphan);
-    assert!(doc.reconcile_surface_objects().unwrap().is_some());
+    assert!(doc.reconcile_surface_canvas().unwrap().is_some());
     assert_eq!((doc.sprite().width, doc.sprite().height), (w, h));
     assert_eq!(slices(doc.sprite()), object_slices(ROOT_KEY, 0));
 
@@ -1313,11 +1313,11 @@ fn surface_delete_updates_focus_and_all_frames() {
     let mut last = sprite.clone();
     last.remove_layer(group_id(&sprite, "C")).unwrap();
     let mut doc = open_doc(&last);
-    assert!(doc.reconcile_surface_objects().unwrap().is_some());
+    assert!(doc.reconcile_surface_canvas().unwrap().is_some());
     assert_eq!((doc.sprite().width, doc.sprite().height), (w, 3 * h));
     assert!(
         open_doc(&sprite)
-            .reconcile_surface_objects()
+            .reconcile_surface_canvas()
             .unwrap()
             .is_none()
     );
