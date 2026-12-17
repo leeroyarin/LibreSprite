@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-use std::collections::HashMap;
-
 use egui::{Button, ComboBox, Context, Id, Modal, Response, Sense, StrokeKind, Ui};
 use pixelee_core::{BlendMode, Layer, LayerFlag, LayerId};
 use pixelee_editor::{Document, commands::layer::LayerCommand};
@@ -14,7 +12,6 @@ pub(crate) enum Action {
 
 #[derive(Default)]
 pub(crate) struct Panel {
-    collapsed: HashMap<(usize, LayerId), bool>,
     draft: Option<Properties>,
 }
 
@@ -41,7 +38,7 @@ impl Panel {
         });
 
         let layers = doc.sprite().layers();
-        let rows = self.rows(doc_id, layers);
+        let rows = rows(layers);
         let revision = doc.session().revision();
         egui::ScrollArea::vertical()
             .id_salt(("layers", doc_id))
@@ -59,7 +56,10 @@ impl Panel {
                                     ("▾", "Collapse group")
                                 };
                                 if ui.small_button(symbol).on_hover_text(tip).clicked() {
-                                    self.collapsed.insert((doc_id, id), !row.collapsed);
+                                    action = Some(Action::Edit(LayerCommand::SetCollapsed {
+                                        layer: id,
+                                        collapsed: !row.collapsed,
+                                    }));
                                 }
                             }
                             let mut visible = layer.visible();
@@ -81,8 +81,7 @@ impl Panel {
                                     locked: layer.editable(),
                                 }));
                             }
-                            let can_move = !layer.background()
-                                && !layer.flags().contains(LayerFlag::LockMovement);
+                            let can_move = Row::can_move(layer);
                             let response = ui.add_sized(
                                 [ui.available_width().max(1.0), ui.spacing().interact_size.y],
                                 Button::new(layer.name())
@@ -94,19 +93,7 @@ impl Panel {
                                         Sense::click()
                                     }),
                             );
-                            if can_move && response.drag_started() {
-                                let end = layers[row.index + 1..]
-                                    .iter()
-                                    .position(|next| next.level() <= layer.level())
-                                    .map_or(layers.len(), |offset| row.index + 1 + offset);
-                                response.dnd_set_drag_payload(Drag {
-                                    document: doc_id,
-                                    revision,
-                                    layer: id,
-                                    start: row.index,
-                                    end,
-                                });
-                            }
+                            row.start_drag(&response, layers, doc_id, revision);
                             if let Some(command) =
                                 row.drop_at(ui, &response, layer, doc_id, revision)
                             {
@@ -187,8 +174,6 @@ impl Panel {
     }
 
     pub(crate) fn forget_document(&mut self, doc_id: usize) {
-        self.collapsed
-            .retain(|&(document, _), _| document != doc_id);
         if self
             .draft
             .as_ref()
@@ -197,58 +182,54 @@ impl Panel {
             self.draft = None;
         }
     }
-
-    fn rows(&self, doc_id: usize, layers: &[Layer]) -> Vec<Row> {
-        // The model orders siblings bottom to top and stores groups before their children.
-        let root = layers.len();
-        let mut children = vec![Vec::new(); root + 1];
-        let mut groups: Vec<usize> = Vec::new();
-        for (index, layer) in layers.iter().enumerate() {
-            while groups
-                .last()
-                .is_some_and(|&group| layers[group].level() >= layer.level())
-            {
-                groups.pop();
-            }
-            children[groups.last().copied().unwrap_or(root)].push(index);
-            if layer.is_group() {
-                groups.push(index);
-            }
-        }
-
-        let mut pending = Vec::new();
-        let mut rows = Vec::new();
-        let append = |pending: &mut Vec<Row>, parent: usize| {
-            let siblings = &children[parent];
-            for (offset, &index) in siblings.iter().enumerate() {
-                let layer = &layers[index];
-                let collapsed = self
-                    .collapsed
-                    .get(&(doc_id, layer.id()))
-                    .copied()
-                    .unwrap_or_else(|| layer.flags().contains(LayerFlag::Collapsed));
-                pending.push(Row {
-                    index,
-                    collapsed,
-                    parent: layers.get(parent).map(Layer::id),
-                    above: siblings.get(offset + 1).map(|&index| layers[index].id()),
-                });
-            }
-        };
-        append(&mut pending, root);
-        while let Some(row) = pending.pop() {
-            if !row.collapsed {
-                append(&mut pending, row.index);
-            }
-            rows.push(row);
-        }
-        rows
-    }
 }
 
-struct Row {
-    index: usize,
-    collapsed: bool,
+pub(crate) fn rows(layers: &[Layer]) -> Vec<Row> {
+    // The model orders siblings bottom to top and stores groups before their children.
+    let root = layers.len();
+    let mut children = vec![Vec::new(); root + 1];
+    let mut groups: Vec<usize> = Vec::new();
+    for (index, layer) in layers.iter().enumerate() {
+        while groups
+            .last()
+            .is_some_and(|&group| layers[group].level() >= layer.level())
+        {
+            groups.pop();
+        }
+        children[groups.last().copied().unwrap_or(root)].push(index);
+        if layer.is_group() {
+            groups.push(index);
+        }
+    }
+
+    let mut pending = Vec::new();
+    let mut rows = Vec::new();
+    let append = |pending: &mut Vec<Row>, parent: usize| {
+        let siblings = &children[parent];
+        for (offset, &index) in siblings.iter().enumerate() {
+            let layer = &layers[index];
+            let collapsed = layer.flags().contains(LayerFlag::Collapsed);
+            pending.push(Row {
+                index,
+                collapsed,
+                parent: layers.get(parent).map(Layer::id),
+                above: siblings.get(offset + 1).map(|&index| layers[index].id()),
+            });
+        }
+    };
+    append(&mut pending, root);
+    while let Some(row) = pending.pop() {
+        if !row.collapsed {
+            append(&mut pending, row.index);
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+pub(crate) struct Row {
+    pub(crate) index: usize,
+    pub(crate) collapsed: bool,
     parent: Option<LayerId>,
     above: Option<LayerId>,
 }
@@ -270,7 +251,34 @@ enum Placement {
 }
 
 impl Row {
-    fn drop_at(
+    pub(crate) fn can_move(layer: &Layer) -> bool {
+        !layer.background() && !layer.flags().contains(LayerFlag::LockMovement)
+    }
+
+    pub(crate) fn start_drag(
+        &self,
+        response: &Response,
+        layers: &[Layer],
+        document: usize,
+        revision: u64,
+    ) {
+        let layer = &layers[self.index];
+        if Self::can_move(layer) && response.drag_started() {
+            let end = layers[self.index + 1..]
+                .iter()
+                .position(|next| next.level() <= layer.level())
+                .map_or(layers.len(), |offset| self.index + 1 + offset);
+            response.dnd_set_drag_payload(Drag {
+                document,
+                revision,
+                layer: layer.id(),
+                start: self.index,
+                end,
+            });
+        }
+    }
+
+    pub(crate) fn drop_at(
         &self,
         ui: &Ui,
         response: &Response,
@@ -428,41 +436,133 @@ mod tests {
     }
 
     #[test]
-    fn rows_show_parents_above_children_and_keep_collapse_per_document() {
-        let (mut sprite, [base, group, inner, child, top]) = fixture();
-        sprite
-            .edit_layer(inner, |layer| layer.set_flag(LayerFlag::Collapsed, true))
-            .unwrap();
-        let mut panel = Panel::default();
-        let ids = |panel: &Panel, document| {
-            panel
-                .rows(document, sprite.layers())
-                .into_iter()
-                .map(|row| sprite.layer_id_at(row.index).unwrap())
+    fn group_expand_collapse() {
+        let (sprite, [base, group, inner, child, top]) = fixture();
+        let mut doc = Document::new(pixelee_codecs::Project::new(sprite));
+        let ids = |doc: &Document| {
+            rows(doc.sprite().layers())
+                .iter()
+                .map(|row| doc.sprite().layer_id_at(row.index).unwrap())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(&panel, 1), [top, group, inner, base]);
-        panel.collapsed.insert((1, inner), false);
-        assert_eq!(ids(&panel, 1), [top, group, inner, child, base]);
-        assert_eq!(ids(&panel, 2), [top, group, inner, base]);
-        panel.collapsed.insert((1, group), true);
-        assert_eq!(ids(&panel, 1), [top, group, base]);
-        panel.forget_document(1);
-        assert_eq!(ids(&panel, 1), [top, group, inner, base]);
+        let collapse = |doc: &mut Document, layer, collapsed| {
+            doc.edit_layer(LayerCommand::SetCollapsed { layer, collapsed })
+                .unwrap();
+        };
+        assert_eq!(ids(&doc), [top, group, inner, child, base]);
+        collapse(&mut doc, inner, true);
+        assert_eq!(ids(&doc), [top, group, inner, base]);
+        collapse(&mut doc, group, true);
+        assert_eq!(ids(&doc), [top, group, base]);
+        collapse(&mut doc, group, false);
+        assert_eq!(ids(&doc), [top, group, inner, base]);
+        assert!(doc.sprite().layer(child).unwrap().visible());
+        assert!(doc.undo().is_some());
+        assert_eq!(ids(&doc), [top, group, base]);
+    }
+
+    #[test]
+    fn new_group_wraps_selected_range() {
+        let (sprite, [base, group, inner, child, top]) = fixture();
+        let mut doc = Document::new(pixelee_codecs::Project::new(sprite));
+        doc.edit_layer(LayerCommand::Group {
+            layers: vec![],
+            after: Some(top),
+        })
+        .unwrap();
+        let empty = doc.layer().unwrap();
+        assert_eq!(doc.sprite().layer(empty).unwrap().level(), 0);
+        assert_eq!(doc.sprite().layers().len(), 6);
+        doc.undo().unwrap();
+
+        doc.edit_layer(LayerCommand::Group {
+            layers: vec![top, group, child],
+            after: Some(base),
+        })
+        .unwrap();
+        let wrapped = doc.layer().unwrap();
+        let ids = doc
+            .sprite()
+            .layers()
+            .iter()
+            .map(Layer::id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [base, wrapped, group, inner, child, top]);
+        for (id, depth) in [(group, 1), (inner, 2), (child, 3), (top, 1)] {
+            assert_eq!(doc.sprite().layer(id).unwrap().level(), depth);
+        }
+        doc.undo().unwrap();
+        assert_eq!(doc.sprite().layers().len(), 5);
         assert!(
-            sprite
-                .layer(inner)
-                .unwrap()
-                .flags()
-                .contains(LayerFlag::Collapsed)
+            doc.edit_layer(LayerCommand::Group {
+                layers: vec![top, child],
+                after: None,
+            })
+            .is_err()
         );
+        assert_eq!(doc.sprite().layers().len(), 5);
+    }
+
+    #[test]
+    fn group_toggle_children_visibility() {
+        let (mut sprite, [_, group, inner, child, _]) = fixture();
+        sprite.set_layer_visible(inner, false).unwrap();
+        let mut doc = Document::new(pixelee_codecs::Project::new(sprite));
+        doc.set_layer_visible(group, false).unwrap();
+        assert!(!doc.sprite().layer_effectively_visible(child));
+        assert!(doc.sprite().layer(child).unwrap().visible());
+        doc.set_layer_visible(group, true).unwrap();
+        assert!(!doc.sprite().layer_effectively_visible(child));
+        assert!(!doc.sprite().layer(inner).unwrap().visible());
+        doc.set_layer_visible(inner, true).unwrap();
+        assert!(doc.sprite().layer_effectively_visible(child));
+        doc.edit_layer(LayerCommand::SetLocked {
+            layer: group,
+            locked: true,
+        })
+        .unwrap();
+        assert!(!doc.sprite().layer_effectively_editable(child));
+        assert!(doc.sprite().layer(child).unwrap().editable());
+    }
+
+    #[test]
+    fn drag_layers_into_and_out_of_groups() {
+        let (sprite, [base, group, _, _, top]) = fixture();
+        let mut doc = Document::new(pixelee_codecs::Project::new(sprite));
+        for (target, placement, level) in
+            [(group, Placement::Inside, 1), (base, Placement::Above, 0)]
+        {
+            let sprite = doc.sprite();
+            let rows = rows(sprite.layers());
+            let find = |id| {
+                rows.iter()
+                    .find(|row| sprite.layer_id_at(row.index) == Some(id))
+                    .unwrap()
+            };
+            let start = find(top).index;
+            let drag = Drag {
+                document: 1,
+                revision: 0,
+                layer: top,
+                start,
+                end: start + 1,
+            };
+            let command = find(target)
+                .move_command(&drag, sprite.layer(target).unwrap(), 1, 0, placement)
+                .unwrap();
+            doc.edit_layer(command).unwrap();
+            assert_eq!(doc.sprite().layer(top).unwrap().level(), level);
+        }
+        doc.undo().unwrap();
+        assert_eq!(doc.sprite().layer(top).unwrap().level(), 1);
+        doc.undo().unwrap();
+        assert_eq!(doc.sprite().layer(top).unwrap().level(), 0);
     }
 
     #[test]
     fn drop_routes_above_below_and_into_groups_by_stable_id() {
         let (sprite, [base, group, inner, child, top]) = fixture();
-        let panel = Panel::default();
-        let rows = panel.rows(7, sprite.layers());
+        let rows = rows(sprite.layers());
         let row = |id| {
             rows.iter()
                 .find(|row| sprite.layer_id_at(row.index) == Some(id))
@@ -523,8 +623,7 @@ mod tests {
     fn drop_keeps_the_background_at_the_bottom() {
         let (mut sprite, [base, _, _, _, top]) = fixture();
         sprite.convert_to_background(base, &[0, 0, 0, 255]).unwrap();
-        let panel = Panel::default();
-        let rows = panel.rows(1, sprite.layers());
+        let rows = rows(sprite.layers());
         let find = |id| {
             rows.iter()
                 .find(|row| sprite.layer_id_at(row.index) == Some(id))

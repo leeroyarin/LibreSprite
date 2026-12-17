@@ -1511,7 +1511,11 @@ fn first_layer(sprite: &Sprite) -> Option<LayerId> {
 fn layer_label(command: &crate::commands::layer::LayerCommand) -> &'static str {
     use crate::commands::layer::LayerCommand;
     match command {
-        LayerCommand::New { group: true, .. } => "New Group",
+        LayerCommand::New { group: true, .. } | LayerCommand::Group { .. } => "New Group",
+        LayerCommand::SetCollapsed {
+            collapsed: true, ..
+        } => "Collapse Group",
+        LayerCommand::SetCollapsed { .. } => "Expand Group",
         LayerCommand::New { .. } => "New Layer",
         LayerCommand::Remove(_) => "Remove Layer",
         LayerCommand::Duplicate(_) => "Layer Duplication",

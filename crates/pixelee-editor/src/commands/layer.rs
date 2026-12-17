@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+use std::collections::HashSet;
+
 use pixelee_codecs::{Error, Result};
 use pixelee_core::{BlendMode, Layer, LayerFlag, LayerId, Sprite, SpriteGrid};
 
@@ -10,6 +12,14 @@ pub enum LayerCommand {
         name: Option<String>,
         group: bool,
         after: Option<LayerId>,
+    },
+    Group {
+        layers: Vec<LayerId>,
+        after: Option<LayerId>,
+    },
+    SetCollapsed {
+        layer: LayerId,
+        collapsed: bool,
     },
     Remove(LayerId),
     Duplicate(LayerId),
@@ -58,6 +68,24 @@ impl Session {
                     };
                     active = Some(sprite.insert_layer_after(layer, after)?);
                     Region::Document
+                }
+                LayerCommand::Group { layers, after } => {
+                    let name = next_layer_name(sprite, true);
+                    active = Some(group_layers(sprite, layers, after, name)?);
+                    Region::Document
+                }
+                LayerCommand::SetCollapsed { layer, collapsed } => {
+                    let current = sprite
+                        .layer(layer)
+                        .filter(|layer| layer.is_group())
+                        .ok_or(Error::Invalid("choose a layer group"))?;
+                    if current.flags().contains(LayerFlag::Collapsed) == collapsed {
+                        return Ok(None);
+                    }
+                    sprite.edit_layer(layer, |layer| {
+                        layer.set_flag(LayerFlag::Collapsed, collapsed)
+                    })?;
+                    Region::Metadata
                 }
                 LayerCommand::Remove(layer) => {
                     sprite.delete_layer(layer)?;
@@ -144,6 +172,53 @@ impl Session {
         })?;
         Ok((edit, active))
     }
+}
+
+fn group_layers(
+    sprite: &mut Sprite,
+    selected: Vec<LayerId>,
+    after: Option<LayerId>,
+    name: String,
+) -> Result<LayerId> {
+    if selected.is_empty() {
+        return Ok(sprite.insert_layer_after(Layer::group(name), after)?);
+    }
+
+    let selected: HashSet<_> = selected.into_iter().collect();
+    if selected.iter().any(|&id| sprite.layer(id).is_none()) {
+        return Err(Error::Invalid("missing selected layer"));
+    }
+
+    let mut roots = Vec::new();
+    let mut ancestors = Vec::<&Layer>::new();
+    let mut common_parent = None;
+    for layer in sprite.layers() {
+        while ancestors
+            .last()
+            .is_some_and(|group| group.level() >= layer.level())
+        {
+            ancestors.pop();
+        }
+        if selected.contains(&layer.id())
+            && !ancestors.iter().any(|group| selected.contains(&group.id()))
+        {
+            let parent = ancestors.last().map(|group| group.id());
+            if common_parent.is_some_and(|previous| previous != parent) {
+                return Err(Error::Invalid("choose layers in the same group"));
+            }
+            common_parent = Some(parent);
+            roots.push(layer.id());
+        }
+        if layer.is_group() {
+            ancestors.push(layer);
+        }
+    }
+
+    let group = sprite.insert_layer_after(Layer::group(name), roots.last().copied())?;
+    for layer in roots {
+        sprite.restack_layer(layer, Some(group), None)?;
+    }
+    Ok(group)
 }
 
 fn next_layer_name(sprite: &Sprite, group: bool) -> String {

@@ -3342,6 +3342,7 @@ impl Editor {
         self.preview_playback = None;
         match action {
             timeline::Action::Pick(pick, mode) => self.pick_range(pick, mode),
+            timeline::Action::Layer(action) => self.apply_layer_action(action),
             timeline::Action::Edit(command) => match self.doc_mut().editor.edit_frame(command) {
                 Ok(Some(edit)) => self.record_active_doc_edit(edit),
                 Ok(None) => {}

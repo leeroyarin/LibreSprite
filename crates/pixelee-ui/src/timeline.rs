@@ -15,6 +15,7 @@ use pixelee_core::{
 use pixelee_editor::{
     Document,
     commands::frame::{CelAddress, FrameCommand},
+    commands::layer::LayerCommand,
 };
 
 const CELL_WIDTH: f32 = 36.0;
@@ -181,6 +182,7 @@ pub(crate) enum Action {
     /// A click on a frame header, layer name or cel, or a drag over cels.
     Pick(RangePick, PickMode),
     Edit(FrameCommand),
+    Layer(crate::layers::Action),
     Tag(usize),
     NewTag(u16),
     Focus(usize),
@@ -272,6 +274,19 @@ fn tag_bands(tags: &[Tag]) -> Vec<Vec<usize>> {
     bands
 }
 
+pub(crate) fn new_group(
+    range: Option<&CelRange>,
+    after: Option<pixelee_core::LayerId>,
+) -> LayerCommand {
+    LayerCommand::Group {
+        layers: range
+            .filter(|range| range.kind() == RangeKind::Layers)
+            .map(|range| range.selected_layers().iter().copied().collect())
+            .unwrap_or_default(),
+        after,
+    }
+}
+
 pub(crate) fn grid(
     ui: &mut Ui,
     document: usize,
@@ -289,7 +304,10 @@ pub(crate) fn grid(
         0..bands.len()
     };
     let tag_count = visible_bands.len();
-    let layer_count = sprite.layers().len();
+    let layers = sprite.layers();
+    let layer_rows = crate::layers::rows(layers);
+    let layer_count = layer_rows.len();
+    let revision = doc.session().revision();
     let frame_count = sprite.frames().len();
 
     let options_id = ui.scope_id().with("thumbnail_options");
@@ -542,16 +560,93 @@ pub(crate) fn grid(
                     }
                 }
             } else {
-                let layer = &sprite.layers()[layer_count - (row - tag_count)];
+                let layer_row = &layer_rows[row - tag_count - 1];
+                let layer = &layers[layer_row.index];
                 let layer_label = Rect::from_min_size(
                     Pos2::new(rect.left(), y),
                     Vec2::new(LABEL_WIDTH, row_height),
                 );
-                let label_response = ui.interact(
-                    layer_label,
-                    ui.scope_id().with(("layer", layer.id())),
-                    Sense::click(),
-                );
+                let id = ui.scope_id().with(("layer", layer.id()));
+                let indent = f32::from(layer.level().min(8)) * 8.0;
+                let left = layer_label.left() + indent + 14.0;
+                let label_rect = Rect::from_min_max(Pos2::new(left, y), layer_label.right_bottom());
+                let label_response = ui
+                    .interact(
+                        label_rect,
+                        id,
+                        if crate::layers::Row::can_move(layer) {
+                            Sense::click_and_drag()
+                        } else {
+                            Sense::click()
+                        },
+                    )
+                    .on_hover_text(layer.name());
+                layer_row.start_drag(&label_response, layers, document, revision);
+                if let Some(command) =
+                    layer_row.drop_at(ui, &label_response, layer, document, revision)
+                {
+                    action = Some(Action::Layer(crate::layers::Action::Edit(command)));
+                }
+                if layer.is_group() {
+                    let control =
+                        Rect::from_min_size(Pos2::new(left - 14.0, y), Vec2::new(14.0, row_height));
+                    let (label, tip) = if layer_row.collapsed {
+                        ("+", "Expand group")
+                    } else {
+                        ("−", "Collapse group")
+                    };
+                    let response = ui
+                        .interact(control, id.with("collapse"), Sense::click())
+                        .on_hover_text(tip);
+                    ui.painter().text(
+                        control.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        FontId::proportional(14.0),
+                        ui.visuals().text_color(),
+                    );
+                    if response.clicked() {
+                        action = Some(Action::Layer(crate::layers::Action::Edit(
+                            LayerCommand::SetCollapsed {
+                                layer: layer.id(),
+                                collapsed: !layer_row.collapsed,
+                            },
+                        )));
+                    }
+                }
+                label_response.context_menu(|ui| {
+                    let visible = layer.visible();
+                    if ui
+                        .button(if visible { "Hide layer" } else { "Show layer" })
+                        .clicked()
+                    {
+                        action = Some(Action::Layer(crate::layers::Action::Visible(
+                            layer.id(),
+                            !visible,
+                        )));
+                        ui.close();
+                    }
+                    let locked = !layer.editable();
+                    if ui
+                        .button(if locked { "Unlock layer" } else { "Lock layer" })
+                        .clicked()
+                    {
+                        action = Some(Action::Layer(crate::layers::Action::Edit(
+                            LayerCommand::SetLocked {
+                                layer: layer.id(),
+                                locked: !locked,
+                            },
+                        )));
+                        ui.close();
+                    }
+                    if ui.button("New group").clicked() {
+                        action = Some(Action::Layer(crate::layers::Action::Edit(new_group(
+                            range,
+                            Some(layer.id()),
+                        ))));
+                        ui.close();
+                    }
+                });
                 if in_range(range, Some(layer.id()), None) || doc.layer() == Some(layer.id()) {
                     ui.painter().rect_filled(
                         layer_label.shrink(1.0),
@@ -568,11 +663,15 @@ pub(crate) fn grid(
                 ui.painter()
                     .with_clip_rect(clip.intersect(layer_label))
                     .text(
-                        layer_label.left_center() + Vec2::new(4.0, 0.0),
+                        label_rect.left_center() + Vec2::new(3.0, 0.0),
                         Align2::LEFT_CENTER,
                         layer.name(),
                         FontId::proportional(12.0),
-                        ui.visuals().text_color(),
+                        if sprite.layer_effectively_visible(layer.id()) {
+                            ui.visuals().text_color()
+                        } else {
+                            ui.visuals().weak_text_color()
+                        },
                     );
                 if layer.is_group() {
                     continue;
@@ -680,11 +779,16 @@ pub(crate) fn grid(
                             as u16;
                         let row = (((pointer.y - rect.top()) / row_height).floor() as usize)
                             .clamp(1 + tag_count, tag_count + layer_count);
-                        let layer = sprite.layers()[layer_count - (row - tag_count)].id();
-                        action = Some(Action::Pick(
-                            RangePick::Cel(CelRef { layer, frame }),
-                            PickMode::Extend,
-                        ));
+                        let layer = &layers[layer_rows[row - tag_count - 1].index];
+                        if !layer.is_group() {
+                            action = Some(Action::Pick(
+                                RangePick::Cel(CelRef {
+                                    layer: layer.id(),
+                                    frame,
+                                }),
+                                PickMode::Extend,
+                            ));
+                        }
                     }
                     response.on_hover_text(detail).context_menu(|ui| {
                         if let Some(active) = doc.layer() {
@@ -1294,6 +1398,57 @@ mod tests {
         assert_eq!(Playback::tag(&doc, None, false), Some(1));
         assert_eq!(Playback::tag(&doc, Some(0), false), Some(0));
         assert_eq!(Playback::tag(&doc, Some(0), true), None);
+    }
+
+    #[test]
+    fn timeline_group_fold_routes_to_a_layer_edit() {
+        let mut doc = document(TagDirection::Forward);
+        let child = doc.layer().unwrap();
+        doc.edit_layer(LayerCommand::Group {
+            layers: vec![child],
+            after: None,
+        })
+        .unwrap();
+        let group = doc.layer().unwrap();
+        let ctx = Context::default();
+        let origin = std::cell::Cell::new(Pos2::ZERO);
+        let run = |doc: &Document, events| {
+            let mut action = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 320.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        origin.set(ui.cursor().min);
+                        action = grid(ui, 1, doc, None, &mut GridOptions::default());
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            action
+        };
+        run(&doc, vec![]);
+        let pos = origin.get() + Vec2::new(6.0, ROW_HEIGHT * 2.5);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        run(&doc, vec![egui::Event::PointerMoved(pos), button(true)]);
+        let Some(Action::Layer(crate::layers::Action::Edit(command))) =
+            run(&doc, vec![button(false)])
+        else {
+            panic!("group fold should issue a layer command");
+        };
+        assert!(
+            matches!(command, LayerCommand::SetCollapsed { layer, collapsed: true } if layer == group)
+        );
+        doc.edit_layer(command).unwrap();
+        assert_eq!(crate::layers::rows(doc.sprite().layers()).len(), 1);
     }
 
     #[test]

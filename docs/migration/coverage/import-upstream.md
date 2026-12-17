@@ -76,10 +76,10 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 | Visibility and lock | A hidden or locked parent hides or locks its children when drawing and editing, while each child keeps its own flags. | `layer_group_parent_flags_apply_to_children` | P08 | Covered (`pixelee-core/tests/sprite_model.rs`, `pixelee-editor/tests/layer_commands.rs`) |
 | Group opacity and blend | With header flag 2, group opacity and blend apply; without it they are ignored. | `layer_group_opacity_and_blend` | P08 | Covered (`pixelee-core/tests/blend_modes.rs`, `pixelee-codecs/tests/ase_spec.rs`) |
 | Composition | Pass-through vs isolated composition of a group. | `layer_group_composition_mode` | P08 | Covered (`pixelee-core/tests/blend_modes.rs`) |
-| Create | New group with and without a timeline range; with a range, the selected layers move into it. | `new_group_wraps_selected_range` | P09 | Ignored (awaiting P09) |
-| Expand and collapse | Expanding and collapsing a group changes only the collapsed flag. | `group_expand_collapse` | P09 | Ignored (awaiting P09) |
-| Toggle children | Toggling visibility of all children of a group. | `group_toggle_children_visibility` | P09 | Ignored (awaiting P09) |
-| Move | Dragging layers into and out of groups changes their parent and order, as one undo step. | `drag_layers_into_and_out_of_groups` | P09 | Ignored (awaiting P09) |
+| Create | New group with and without a timeline range; with a range, the selected layers move into it. | `new_group_wraps_selected_range` | P09 | Covered on Windows by new_group_wraps_selected_range |
+| Expand and collapse | Expanding and collapsing a group changes only the collapsed flag. | `group_expand_collapse` | P09 | Covered on Windows by group_expand_collapse and timeline_group_fold_routes_to_a_layer_edit |
+| Toggle children | Toggling visibility of all children of a group. | `group_toggle_children_visibility` | P09 | Covered on Windows by group_toggle_children_visibility |
+| Move | Dragging layers into and out of groups changes their parent and order, as one undo step. | `drag_layers_into_and_out_of_groups` | P09 | Covered on Windows by drag_layers_into_and_out_of_groups |
 
 ### [P10](../tasks/P10.md), [P11](../tasks/P11.md) and [P12](../tasks/P12.md) · Cel z-index, reference layers, UUIDs and external files
 
