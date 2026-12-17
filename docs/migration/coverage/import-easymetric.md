@@ -39,9 +39,9 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Camera and output | Use asymmetric geometry to verify yaw 0 Front and right-vector sign. Check Center/Base pivots and output side 2 × maxDim + 16 with min dim 24. | `raymarch_projection_preserves_axis_signs` | S04 | Ignored (awaiting S04) |
-| Styles and lighting | Check documented lighting response and styles 0–5, including the default, wireframe edge/non-edge and colored-face output. | `raymarch_all_styles_match_small_fixtures` | S04 | Ignored (awaiting S04) |
-| Maps | Check Diffuse, Normal and Depth alone and together. Verify gradients and relief with and without a depth layer. | `raymarch_maps_use_depth_gradient_and_relief` | S04 | Ignored (awaiting S04) |
+| Camera and output | Use asymmetric geometry to verify yaw 0 Front and right-vector sign. Check Center/Base pivots and output side 2 × maxDim + 16 with min dim 24. | `raymarch_projection_preserves_axis_signs` | S04 | Covered (`pixelee-model3d/tests/render.rs`); yaw 0 shows Back and yaw 180 Front, and a positive pitch looks up at Down, as the C++ code (decision in S04, for review) |
+| Styles and lighting | Check documented lighting response and styles 0–5, including the default, wireframe edge/non-edge and colored-face output. | `raymarch_all_styles_match_small_fixtures` | S04 | Covered (`pixelee-model3d/tests/render.rs`); values worked out from the C++ formulas, no C++ output to compare; cutouts on and off are here, the tint and count are S05 |
+| Maps | Check Diffuse, Normal and Depth alone and together. Verify gradients and relief with and without a depth layer. | `raymarch_maps_use_depth_gradient_and_relief` | S04 | Covered (`pixelee-model3d/tests/render.rs`); the three maps are always produced, and which are shown is the preview's (S15); a depth hole reads black |
 
 ### [S05](../tasks/S05.md) · cutouts, outline, shades, grid lines, multi-object depth
 
