@@ -330,9 +330,11 @@ fn command_exports(
     let empty = crate::prefs::Bindings::default();
     for spec in crate::command::COMMANDS {
         let id = spec.legacy_id;
-        let Some(binding) = bindings.get(id) else {
+        let global = bindings.get(id);
+        let selection = bindings.get(&crate::prefs::selection_binding_id(id));
+        if global.is_none() && selection.is_none() {
             continue;
-        };
+        }
         // These commands have matching IDs and semantics in LibreSprite.
         let extra_defaults: &[&str] = match id {
             "NewFile" | "OpenFile" | "SaveFile" | "SaveFileAs" | "CloseFile" | "ShowGrid"
@@ -345,19 +347,30 @@ fn command_exports(
             "ZoomIn" => &["Primary+Shift+="],
             _ => continue,
         };
-        let desired = binding.as_deref().and_then(parse_shortcut);
-        let name = desired.and_then(|(_, key)| legacy_key_name(key));
-        if binding.is_some() && name.is_none() {
+        let parse = |binding: &Option<String>| match binding {
+            None => Some(None),
+            Some(text) => {
+                let (modifiers, key) = parse_shortcut(text)?;
+                legacy_key_name(key)?;
+                Some(Some((modifiers, key)))
+            }
+        };
+        let global_chord = global.and_then(parse);
+        let selection_chord = selection.and_then(parse);
+        if (global.is_some() && global_chord.is_none())
+            || (global_chord.is_none() && selection_chord.is_none())
+        {
             continue;
         }
         let (command, param) = COMMAND_PARAMS
             .iter()
             .find(|&&(action, _, _)| action == id)
             .map_or((id, None), |&(_, command, param)| (command, Some(param)));
-        let mut old = Vec::new();
-        for shortcut in imported.iter().filter(|s| s.action == id && !s.removed) {
-            old.push((shortcut.context, (shortcut.modifiers, shortcut.key)));
-        }
+        let mut active: Vec<_> = imported
+            .iter()
+            .filter(|s| s.action == id && !s.removed)
+            .map(|s| (s.context, (s.modifiers, s.key)))
+            .collect();
         let primary = if cfg!(target_os = "macos") {
             "Cmd"
         } else {
@@ -373,39 +386,61 @@ fn command_exports(
             .filter_map(|text| parse_shortcut(&text))
         {
             let entry = (ShortcutContext::Any, chord);
-            if !old.contains(&entry) {
-                old.push(entry);
+            if !active.contains(&entry)
+                && !imported.iter().any(|s| {
+                    s.action == id && s.removed && (s.context, (s.modifiers, s.key)) == entry
+                })
+            {
+                active.push(entry);
             }
         }
-        // Skip the whole override if an imported chord cannot be removed faithfully.
-        if old
+        let global_context = if selection_chord.is_some() {
+            ShortcutContext::Normal
+        } else {
+            ShortcutContext::Any
+        };
+        let affected = |context| global_chord.is_some() || context != ShortcutContext::Normal;
+        // Leave imported shortcuts in place if their chord cannot be written in v1.
+        if active
             .iter()
-            .any(|(_, (_, key))| legacy_key_name(*key).is_none())
+            .any(|&(context, (_, key))| affected(context) && legacy_key_name(key).is_none())
         {
             continue;
         }
-        for (context, (modifiers, key)) in old {
-            if context == ShortcutContext::Any && Some((modifiers, key)) == desired {
-                continue;
-            }
+        let mut write = |context, (modifiers, key), removed| {
             records.push(CommandExport {
                 command,
                 param,
                 shortcut: crate::prefs::format_binding(modifiers, legacy_key_name(key).unwrap()),
                 context,
-                removed: true,
+                removed,
             });
+        };
+        for &(context, chord) in &active {
+            if affected(context)
+                && !(context == global_context && global_chord == Some(Some(chord)))
+            {
+                write(context, chord, true);
+            }
         }
-        if let (Some((modifiers, _)), Some(name)) = (desired, name) {
-            records.push(CommandExport {
-                command,
-                param,
-                shortcut: crate::prefs::format_binding(modifiers, name),
-                context: ShortcutContext::Any,
-                removed: false,
-            });
+        // Legacy removals apply to the exact context. Move the global fallback to Normal
+        // so it stops firing while the selection override is active.
+        if global_chord.is_none() {
+            for &(context, chord) in &active {
+                if context == ShortcutContext::Any
+                    && !active.contains(&(ShortcutContext::Normal, chord))
+                {
+                    write(ShortcutContext::Normal, chord, false);
+                }
+            }
         }
-        represented += 1;
+        if let Some(Some(chord)) = global_chord {
+            write(global_context, chord, false);
+        }
+        if let Some(Some(chord)) = selection_chord {
+            write(ShortcutContext::Selection, chord, false);
+        }
+        represented += usize::from(global_chord.is_some()) + usize::from(selection_chord.is_some());
     }
     (records, represented)
 }
@@ -1286,4 +1321,53 @@ fn key_file_export_creates_keyboard_group_and_keeps_latest_override() {
     .unwrap();
     assert_eq!(keys.len(), 1);
     assert!(!keys[0].removed);
+}
+
+#[cfg(test)]
+#[test]
+fn selection_key_file_export_preserves_normal_fallbacks() {
+    // LibreSprite v1 stores command contexts separately, as in data/gui.xml.
+    let original = br#"<keyboard version="1"><commands>
+      <key command="SaveFile" shortcut="F7"/>
+      <key command="SaveFile" shortcut="F8" context="Selection"/>
+      <key command="SaveFile" shortcut="F9" context="Normal"/>
+      <key command="Copy" shortcut="F10"/>
+      <key command="Copy" shortcut="F11" context="Selection"/>
+      <key command="Undo" shortcut="F6"/>
+      <key command="Undo" shortcut="F6" removed="true"/>
+    </commands></keyboard>"#;
+    let selection_id = crate::prefs::selection_binding_id;
+    let bindings = crate::prefs::Bindings::from([
+        (selection_id("SaveFile"), Some("F12".into())),
+        ("Copy".into(), Some("Alt+C".into())),
+        (selection_id("Copy"), None),
+        (selection_id("Undo"), Some("F7".into())),
+        (selection_id("Redo"), Some("Mouse X2".into())),
+        (selection_id("Cut"), Some("F10".into())),
+        ("Cut".into(), Some("Mouse X1".into())),
+    ]);
+    let (xml, omitted) = key_file_export(original, &bindings).unwrap();
+    assert_eq!(omitted, 3);
+    let (keys, _) = parse_legacy_shortcuts(&xml).unwrap();
+    let active = |action: &str, context| {
+        keys.iter()
+            .filter(|s| s.action == action && s.context == context && !s.removed)
+            .map(|s| s.key)
+            .collect::<Vec<_>>()
+    };
+    use ShortcutContext::{Any, Normal, Selection};
+    assert!(active("SaveFile", Any).is_empty());
+    assert_eq!(active("SaveFile", Normal), [Key::F9, Key::F7, Key::S]);
+    assert_eq!(active("SaveFile", Selection), [Key::F12]);
+    assert!(active("Copy", Any).is_empty());
+    assert_eq!(active("Copy", Normal), [Key::C]);
+    assert!(active("Copy", Selection).is_empty());
+    assert!(!active("Undo", Normal).contains(&Key::F6));
+    assert_eq!(active("Undo", Selection), [Key::F7]);
+    assert!(keys.iter().all(|s| s.action != "Redo" && s.action != "Cut"));
+    assert!(
+        keys.iter().any(|s| {
+            s.action == "SaveFile" && s.context == Any && s.key == Key::S && s.removed
+        })
+    );
 }
