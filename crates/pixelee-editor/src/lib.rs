@@ -8,6 +8,7 @@
 pub mod commands;
 mod document;
 pub mod easymetric;
+pub mod export;
 pub mod filters;
 mod geometry;
 pub mod observer;

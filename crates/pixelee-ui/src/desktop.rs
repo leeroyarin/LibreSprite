@@ -1084,6 +1084,7 @@ struct Document {
     path: Option<PathBuf>,
     last_export: Option<PathBuf>,
     export_settings: Option<crate::dialogs::export::Settings>,
+    export_destination: String,
     overlays: layout::Overlays,
     editor: pixelee_editor::Document,
     /// The Timeline range, kept while the Timeline is hidden.
@@ -1113,6 +1114,7 @@ impl Document {
             path,
             last_export: None,
             export_settings: None,
+            export_destination: String::new(),
             overlays: layout::Overlays::default(),
             editor,
             range: None,
@@ -1998,7 +2000,22 @@ impl Editor {
         let result: Result<Option<pixelee_editor::Edit>> = match action {
             Output::Frame(settings) => {
                 let ext = settings.extension();
+                let destination = std::mem::take(&mut self.output_dialog.export_destination);
                 let doc = self.doc();
+                if !destination.trim().is_empty() {
+                    match export_destination(&destination, doc.path.as_deref(), ext) {
+                        Ok(path) => {
+                            if !self.output_is_open(&path)
+                                && confirm_export_replacement(&path, window)
+                                && self.export_as_to(path, settings)
+                            {
+                                self.doc_mut().export_destination = destination;
+                            }
+                        }
+                        Err(error) => self.status = error.to_owned(),
+                    }
+                    return;
+                }
                 let suggested = doc
                     .last_export
                     .as_ref()
@@ -2019,7 +2036,12 @@ impl Editor {
                     dialog = dialog.set_parent(window);
                 }
                 if let Some(path) = dialog.save_file() {
-                    self.export_as_to(path.with_extension(ext), settings);
+                    let target = path.with_extension(ext);
+                    if (path == target || confirm_export_replacement(&target, window))
+                        && self.export_as_to(target, settings)
+                    {
+                        self.doc_mut().export_destination.clear();
+                    }
                 }
                 return;
             }
@@ -2134,22 +2156,29 @@ impl Editor {
                 let doc = self.doc_mut();
                 doc.last_export = Some(path);
                 doc.export_settings = None;
+                doc.export_destination.clear();
             }
             Err(error) => self.status = format!("Could not export PNG. {error}"),
         }
     }
 
-    fn export_as_to(&mut self, path: PathBuf, settings: crate::dialogs::export::Settings) {
+    fn export_as_to(&mut self, path: PathBuf, settings: crate::dialogs::export::Settings) -> bool {
         self.finish_gesture();
-        if !self.output_is_open(&path) {
-            match settings.save(&self.doc().editor, &path) {
-                Ok(()) => {
-                    self.status = format!("Exported {}", path.display());
-                    let doc = self.doc_mut();
-                    doc.last_export = Some(path);
-                    doc.export_settings = Some(settings);
-                }
-                Err(error) => self.status = format!("Could not export {}. {error}", path.display()),
+        if self.output_is_open(&path) {
+            return false;
+        }
+        let doc = self.doc();
+        match settings.save(&doc.editor, doc.range.as_ref(), &path) {
+            Ok(()) => {
+                self.status = format!("Exported {}", path.display());
+                let doc = self.doc_mut();
+                doc.last_export = Some(path);
+                doc.export_settings = Some(settings);
+                true
+            }
+            Err(error) => {
+                self.status = format!("Could not export {}. {error}", path.display());
+                false
             }
         }
     }
@@ -2507,7 +2536,11 @@ impl Editor {
                 if command == Command::ExportOptions
                     && let Some(settings) = self.documents[index].doc.export_settings
                 {
+                    let doc = &self.documents[index].doc;
                     self.output_dialog.export = settings;
+                    self.output_dialog
+                        .export_destination
+                        .clone_from(&doc.export_destination);
                 }
             }
             Command::SaveCopy => self.save_copy(window),
@@ -4971,9 +5004,10 @@ impl Editor {
         }
         if self.pending_close_document().is_none() && !self.should_close {
             let index = self.doc_index(self.views[self.active_view].doc_id);
+            let doc = &self.documents[index].doc;
             if let Some(action) = self
                 .output_dialog
-                .show(&ctx, &self.documents[index].doc.editor)
+                .show(&ctx, &doc.editor, doc.range.as_ref())
             {
                 self.apply_output(action, window);
             }
@@ -5139,6 +5173,44 @@ fn open_picker_extensions() -> Vec<&'static str> {
 
 fn save_picker_format() -> &'static Format {
     format_by_id(FormatId::Ase)
+}
+
+fn export_destination(
+    destination: &str,
+    source: Option<&Path>,
+    extension: &str,
+) -> std::result::Result<PathBuf, &'static str> {
+    use std::path::Component;
+    let path = Path::new(destination.trim());
+    if path.file_name().is_none() {
+        return Err("Enter a file name for export.");
+    }
+    if path.is_absolute() {
+        return Ok(path.with_extension(extension));
+    }
+    if path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))) {
+        return Err("Enter a full absolute path or a path relative to the saved sprite.");
+    }
+    let folder = source
+        .and_then(Path::parent)
+        .filter(|path| path.is_absolute())
+        .ok_or("Save the sprite before using a relative export path, or enter an absolute path.")?;
+    Ok(folder.join(path).with_extension(extension))
+}
+
+fn confirm_export_replacement(path: &Path, window: Option<&Window>) -> bool {
+    if !path.exists() {
+        return true;
+    }
+    let mut dialog = rfd::MessageDialog::new()
+        .set_title("Replace existing export?")
+        .set_description(format!("Replace {}?", path.display()))
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::YesNo);
+    if let Some(window) = window {
+        dialog = dialog.set_parent(window);
+    }
+    dialog.show() == rfd::MessageDialogResult::Yes
 }
 
 fn export_picker_format() -> &'static Format {
@@ -5519,6 +5591,23 @@ mod tests {
         assert!(editor.doc().last_export.is_none());
         assert!(!editor.command_available(Command::OpenWithApp));
         assert!(!editor.command_available(Command::OpenInFolder));
+    }
+
+    #[test]
+    fn export_destination_accepts_absolute_and_document_relative_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.ase");
+        let nested = dir.path().join("animation").join("walk.gif");
+        assert_eq!(
+            export_destination("animation/walk", Some(&source), "gif"),
+            Ok(nested.clone())
+        );
+        assert_eq!(
+            export_destination(nested.to_str().unwrap(), None, "webp"),
+            Ok(nested.with_extension("webp"))
+        );
+        assert!(export_destination("walk", None, "gif").is_err());
+        assert!(export_destination("..", Some(&source), "gif").is_err());
     }
 
     #[test]

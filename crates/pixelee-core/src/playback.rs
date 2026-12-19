@@ -419,6 +419,34 @@ pub fn tag_frames(tag: &Tag, mode: PlaybackMode) -> PlaybackIter {
 impl Sprite {
     /// Returns a playback-order iterator for either one `tag` or the full sprite.
     pub fn playback_frames(&self, tag: Option<usize>, mode: PlaybackMode) -> Result<PlaybackIter> {
+        self.playback_in(tag, None, None, mode)
+    }
+
+    /// Plays a tag or frame range with an optional override for the outer direction.
+    pub fn export_playback(
+        &self,
+        tag: Option<usize>,
+        range: Option<(u16, u16)>,
+        direction: Option<TagDirection>,
+        play_subtags: bool,
+    ) -> Result<PlaybackIter> {
+        let mut playback =
+            self.playback_in(tag, range, direction, PlaybackMode::Export { play_subtags })?;
+        if let Some(direction) = direction.filter(|_| !play_subtags) {
+            let root = &mut playback.stack[0];
+            let legs = if direction.is_ping_pong() { 2 } else { 1 };
+            *root = StackEntry::new(root.tag_index, root.from, root.to, direction, Some(legs));
+        }
+        Ok(playback)
+    }
+
+    fn playback_in(
+        &self,
+        tag: Option<usize>,
+        range: Option<(u16, u16)>,
+        direction: Option<TagDirection>,
+        mode: PlaybackMode,
+    ) -> Result<PlaybackIter> {
         let count = self.frames().len();
         if count == 0 {
             return Err(Error::Invalid("sprite has no frames"));
@@ -442,22 +470,28 @@ impl Sprite {
                 Ok(PlaybackIter::from_parts(
                     spec.from,
                     spec.to,
-                    spec.direction,
+                    direction.unwrap_or(spec.direction),
                     spec.repeat,
                     specs,
                     Some(index),
                     mode,
                 ))
             }
-            None => Ok(PlaybackIter::from_parts(
-                0,
-                last,
-                TagDirection::Forward,
-                0,
-                specs,
-                None,
-                mode,
-            )),
+            None => {
+                let (from, to) = range.unwrap_or((0, last));
+                if from > to || to > last {
+                    return Err(Error::Invalid("invalid playback frame range"));
+                }
+                Ok(PlaybackIter::from_parts(
+                    from,
+                    to,
+                    direction.unwrap_or(TagDirection::Forward),
+                    0,
+                    specs,
+                    None,
+                    mode,
+                ))
+            }
         }
     }
 }

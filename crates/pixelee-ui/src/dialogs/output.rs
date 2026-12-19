@@ -2,7 +2,7 @@
 
 use super::icon_button;
 use egui::{Context, DragValue, Ui};
-use pixelee_core::{Rect, Sprite};
+use pixelee_core::{CelRange, Rect, Sprite};
 use pixelee_editor::{
     Document,
     filters::{
@@ -42,6 +42,7 @@ pub(crate) enum Output {
 pub(crate) struct OutputDialog {
     pub(crate) kind: Option<crate::command::Command>,
     pub(crate) export: super::export::Settings,
+    pub(crate) export_destination: String,
     sheet: Option<SheetSettings>,
     filter: usize,
     brightness: i32,
@@ -88,15 +89,23 @@ impl OutputDialog {
         };
     }
 
-    pub(crate) fn show(&mut self, ctx: &Context, doc: &Document) -> Option<Output> {
+    pub(crate) fn show(
+        &mut self,
+        ctx: &Context,
+        doc: &Document,
+        range: Option<&CelRange>,
+    ) -> Option<Output> {
         use crate::command::Command;
         let kind = self.kind?;
         let response = egui::Modal::new(egui::Id::unique("output_dialog")).show(ctx, |ui| {
             let action = match kind {
-                Command::ExportOptions => self
-                    .export
-                    .show(ui, doc)
-                    .then_some(Output::Frame(self.export)),
+                Command::ExportOptions => {
+                    let ready = self.export.show(ui, doc, range);
+                    ui.add(egui::TextEdit::singleline(&mut self.export_destination)
+                        .hint_text("Choose an export file"))
+                        .on_hover_text("Enter an absolute path or a path relative to the saved sprite. Leave blank to use the file picker.");
+                    ready.then_some(Output::Frame(self.export))
+                }
                 Command::ImportSheet | Command::ExportSheet => {
                     let importing = kind == Command::ImportSheet;
                     let sheet = self.sheet.as_mut().expect("sheet settings initialized");

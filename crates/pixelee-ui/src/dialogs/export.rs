@@ -4,10 +4,30 @@ use std::path::Path;
 
 use egui::{ComboBox, DragValue, Ui};
 use pixelee_codecs::{Error, ExportOptions, JpegOptions, Result, WebpOptions};
-use pixelee_core::{LayerId, Rect, Sprite};
+use pixelee_core::{CelRange, LayerId, RangeKind, Rect, Sprite, TagDirection};
 use pixelee_editor::Document;
 
-const FORMATS: [(&str, &str); 3] = [("PNG", "png"), ("JPEG", "jpg"), ("WebP", "webp")];
+const FORMATS: [(&str, &str); 4] = [
+    ("PNG", "png"),
+    ("JPEG", "jpg"),
+    ("WebP", "webp"),
+    ("GIF", "gif"),
+];
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Frames {
+    #[default]
+    Current,
+    All,
+    Selected,
+    Tag(usize),
+}
+
+#[derive(Default)]
+struct FrameSource {
+    tag: Option<usize>,
+    bounds: Option<(u16, u16)>,
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Area {
@@ -25,6 +45,10 @@ pub(crate) struct Settings {
     pixel_ratio: bool,
     layer: Option<LayerId>,
     area: Area,
+    frames: Frames,
+    direction: Option<TagDirection>,
+    play_subtags: bool,
+    ignore_empty: bool,
 }
 
 impl Default for Settings {
@@ -36,6 +60,10 @@ impl Default for Settings {
             pixel_ratio: true,
             layer: None,
             area: Area::Canvas,
+            frames: Frames::Current,
+            direction: None,
+            play_subtags: false,
+            ignore_empty: false,
         }
     }
 }
@@ -45,7 +73,15 @@ impl Settings {
         FORMATS[self.format].1
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui, doc: &Document) -> bool {
+    fn animated(self) -> bool {
+        match self.extension() {
+            "gif" => true,
+            "webp" => self.frames != Frames::Current,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn show(&mut self, ui: &mut Ui, doc: &Document, range: Option<&CelRange>) -> bool {
         let sprite = doc.sprite();
         ui.heading("Export As");
         ui.horizontal(|ui| {
@@ -57,12 +93,15 @@ impl Settings {
             ui.label("Scale");
             ui.add(DragValue::new(&mut self.scale).range(1..=1600).suffix("%"))
                 .on_hover_text("Resize the output with nearest-neighbor sampling.");
-            if self.format != 0 {
+            if self.extension() == "jpg" || (self.extension() == "webp" && !self.animated()) {
                 ui.label("Quality");
                 ui.add(DragValue::new(&mut self.quality).range(1..=100));
             }
         });
         ui.checkbox(&mut self.pixel_ratio, "Apply pixel ratio");
+        if matches!(self.extension(), "gif" | "webp") {
+            self.show_frames(ui, sprite, range);
+        }
         let layer_name = self
             .layer
             .and_then(|id| sprite.layer(id))
@@ -97,7 +136,12 @@ impl Settings {
                     }
                 }
             });
-        match self.area(doc).and_then(|area| self.size(sprite, area)) {
+        match self.area(doc).and_then(|area| {
+            if self.animated() {
+                self.frame_source(sprite, doc.frame(), range)?;
+            }
+            self.size(sprite, area)
+        }) {
             Ok((width, height)) => {
                 ui.label(format!("{width} × {height} px"));
                 true
@@ -105,6 +149,99 @@ impl Settings {
             Err(error) => {
                 ui.colored_label(ui.visuals().warn_fg_color, error.to_string());
                 false
+            }
+        }
+    }
+
+    fn show_frames(&mut self, ui: &mut Ui, sprite: &Sprite, range: Option<&CelRange>) {
+        ComboBox::from_id_salt("export-as-frames")
+            .selected_text(match self.frames {
+                Frames::Current => "Current frame",
+                Frames::All => "All frames",
+                Frames::Selected => "Selected frames",
+                Frames::Tag(index) => sprite
+                    .tags()
+                    .get(index)
+                    .map_or("Missing tag", |tag| tag.name()),
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.frames, Frames::Current, "Current frame");
+                ui.selectable_value(&mut self.frames, Frames::All, "All frames");
+                ui.add_enabled_ui(range.is_some_and(has_selected_frames), |ui| {
+                    ui.selectable_value(&mut self.frames, Frames::Selected, "Selected frames");
+                })
+                .response
+                .on_disabled_hover_text("Select frames or cels in the Timeline.");
+                for (index, tag) in sprite.tags().iter().enumerate() {
+                    ui.selectable_value(&mut self.frames, Frames::Tag(index), tag.name());
+                }
+            });
+        if self.frames != Frames::Current {
+            ComboBox::from_id_salt("export-as-direction")
+                .selected_text(direction_label(self.direction))
+                .show_ui(ui, |ui| {
+                    for direction in [
+                        None,
+                        Some(TagDirection::Forward),
+                        Some(TagDirection::Reverse),
+                        Some(TagDirection::PingPong),
+                        Some(TagDirection::PingPongReverse),
+                    ] {
+                        ui.selectable_value(
+                            &mut self.direction,
+                            direction,
+                            direction_label(direction),
+                        );
+                    }
+                });
+            ui.checkbox(&mut self.play_subtags, "Play subtags")
+                .on_hover_text(
+                    "Use the direction and repeat count of tags inside the export range.",
+                );
+        }
+        if self.animated() {
+            ui.checkbox(&mut self.ignore_empty, "Skip empty frames")
+                .on_hover_text("Leave out frames that have no visible pixels in the export area.");
+        }
+    }
+
+    fn frame_source(
+        self,
+        sprite: &Sprite,
+        current: u16,
+        range: Option<&CelRange>,
+    ) -> Result<FrameSource> {
+        match self.frames {
+            Frames::Current => Ok(FrameSource {
+                bounds: Some((current, current)),
+                ..FrameSource::default()
+            }),
+            Frames::All => Ok(FrameSource::default()),
+            Frames::Tag(index) if sprite.tags().get(index).is_some() => Ok(FrameSource {
+                tag: Some(index),
+                ..FrameSource::default()
+            }),
+            Frames::Tag(_) => Err(Error::Invalid("The animation tag no longer exists")),
+            Frames::Selected => {
+                let frames = range
+                    .filter(|range| has_selected_frames(range))
+                    .ok_or(Error::Invalid("Select frames or cels in the Timeline"))?
+                    .selected_frames();
+                let from = frames
+                    .first()
+                    .copied()
+                    .ok_or(Error::Invalid("No selected frames"))?;
+                let last = u16::try_from(sprite.frames().len() - 1)
+                    .map_err(|_| Error::Invalid("Too many frames"))?;
+                let to = frames
+                    .range(..=last)
+                    .next_back()
+                    .copied()
+                    .ok_or(Error::Invalid("The selected frames no longer exist"))?;
+                Ok(FrameSource {
+                    bounds: Some((from, to)),
+                    ..FrameSource::default()
+                })
             }
         }
     }
@@ -180,12 +317,44 @@ impl Settings {
         Ok((scale(area.w, ratio[0])?, scale(area.h, ratio[1])?))
     }
 
-    pub(crate) fn save(self, doc: &Document, path: &Path) -> Result<()> {
+    pub(crate) fn save(self, doc: &Document, range: Option<&CelRange>, path: &Path) -> Result<()> {
         let sprite = doc.sprite();
         let area = self.area(doc)?;
         let (width, height) = self.size(sprite, area)?;
         if self.layer.is_some_and(|id| sprite.layer(id).is_none()) {
             return Err(Error::Invalid("The export layer no longer exists"));
+        }
+        if self.animated() {
+            let source = self.frame_source(sprite, doc.frame(), range)?;
+            let multi_frame = self.frames != Frames::Current;
+            let mut playback = sprite.export_playback(
+                source.tag,
+                source.bounds,
+                self.direction.filter(|_| multi_frame),
+                self.play_subtags && multi_frame,
+            )?;
+            let mut frames: Vec<_> = playback.by_ref().take(usize::from(u16::MAX)).collect();
+            if playback.next().is_some() {
+                return Err(Error::Invalid("Export playback has too many frames"));
+            }
+            if self.frames == Frames::Selected
+                && let Some(range) = range
+            {
+                frames.retain(|frame| range.selected_frames().contains(frame));
+            }
+            let mut output = pixelee_editor::export::flatten_animation(
+                sprite,
+                frames,
+                self.layer,
+                area,
+                (width, height),
+                self.ignore_empty,
+            )?;
+            if !self.pixel_ratio {
+                output.set_pixel_ratio(sprite.pixel_ratio());
+            }
+            // The registry's animated WebP writer defaults to lossless.
+            return pixelee_codecs::Project::new(output).save(path);
         }
         let options = match self.extension() {
             "jpg" => ExportOptions::Jpeg(JpegOptions {
@@ -223,6 +392,20 @@ impl Settings {
     }
 }
 
+fn has_selected_frames(range: &CelRange) -> bool {
+    range.kind() != RangeKind::Layers && !range.selected_frames().is_empty()
+}
+
+fn direction_label(direction: Option<TagDirection>) -> &'static str {
+    match direction {
+        None => "Default direction",
+        Some(TagDirection::Forward) => "Forward",
+        Some(TagDirection::Reverse) => "Backward",
+        Some(TagDirection::PingPong) => "Ping-pong",
+        Some(TagDirection::PingPongReverse) => "Reverse ping-pong",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,7 +435,7 @@ mod tests {
             scale: 200,
             ..Settings::default()
         };
-        options.save(&doc, &path).unwrap();
+        options.save(&doc, None, &path).unwrap();
         let exported = Project::open(&path).unwrap();
         let rendered = exported.sprite.render(0, None, false).unwrap();
         assert_eq!((rendered.width(), rendered.height()), (8, 4));
@@ -267,6 +450,109 @@ mod tests {
             &blue
         );
         assert!(!doc.session().dirty());
+    }
+
+    fn animation() -> Document {
+        let mut sprite = Sprite::blank(2, 1, Depth::Rgba).unwrap();
+        let layer = sprite.layers()[0].id();
+        sprite.set_frame_duration(0, 30).unwrap();
+        for frame in 0..6 {
+            if frame > 0 {
+                sprite.append_frame(30 + 10 * frame).unwrap();
+            }
+            if frame != 3 {
+                sprite
+                    .paint_native(
+                        frame,
+                        layer,
+                        &[((0, 0), [40 * (frame as u8 + 1), 0, 0, 255])],
+                    )
+                    .unwrap();
+            }
+        }
+        sprite
+            .add_tag(
+                pixelee_core::Tag::new("Outer", 1, 5, TagDirection::Forward, 0, [0; 3]).unwrap(),
+            )
+            .unwrap();
+        sprite
+            .add_tag(
+                pixelee_core::Tag::new("Inner", 2, 4, TagDirection::Reverse, 0, [0; 3]).unwrap(),
+            )
+            .unwrap();
+        Document::new(Project::new(sprite))
+    }
+
+    #[test]
+    fn gif_uses_only_selected_frames_in_reverse_and_skips_empty_output() {
+        let doc = animation();
+        let range = CelRange::of_frames([0, 2, 3, 5]);
+        let options = Settings {
+            format: 3,
+            frames: Frames::Selected,
+            direction: Some(TagDirection::Reverse),
+            ignore_empty: true,
+            ..Settings::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("selection.gif");
+        options.save(&doc, Some(&range), &path).unwrap();
+        let output = Project::open(&path).unwrap().sprite;
+        assert_eq!(
+            output
+                .frames()
+                .iter()
+                .map(|frame| frame.duration())
+                .collect::<Vec<_>>(),
+            [80, 50, 30]
+        );
+        for (frame, red) in [240, 120, 40].into_iter().enumerate() {
+            let image = output.render(frame as u16, None, false).unwrap();
+            assert_eq!(image.pixel(0, 0).unwrap(), &[red, 0, 0, 255]);
+        }
+        let empty = CelRange::of_frames([3]);
+        let before = std::fs::read(&path).unwrap();
+        assert!(options.save(&doc, Some(&empty), &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(doc.sprite().frames().len(), 6);
+        assert!(!doc.session().dirty());
+    }
+
+    #[test]
+    fn animated_webp_keeps_native_durations_in_nested_tag_playback() {
+        let doc = animation();
+        let options = Settings {
+            format: 2,
+            frames: Frames::Tag(0),
+            play_subtags: true,
+            ..Settings::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested.webp");
+        options.save(&doc, None, &path).unwrap();
+        let output = Project::open(&path).unwrap().sprite;
+        assert_eq!(
+            output
+                .frames()
+                .iter()
+                .map(|frame| frame.duration())
+                .collect::<Vec<_>>(),
+            [40, 70, 60, 50, 80]
+        );
+        assert_eq!(
+            output.render(1, None, false).unwrap().pixel(0, 0).unwrap(),
+            &[200, 0, 0, 255]
+        );
+        assert_eq!(
+            output.render(2, None, false).unwrap().pixel(0, 0).unwrap()[3],
+            0
+        );
+        let ping_pong: Vec<_> = doc
+            .sprite()
+            .export_playback(None, Some((1, 4)), Some(TagDirection::PingPong), false)
+            .unwrap()
+            .collect();
+        assert_eq!(ping_pong, [1, 2, 3, 4, 3, 2, 1]);
     }
 
     #[test]
