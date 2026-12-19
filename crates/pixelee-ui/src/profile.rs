@@ -552,6 +552,7 @@ fn export_tool_bindings(
             "rectangle" | "filled_rectangle" => "U",
             "ellipse" | "filled_ellipse" => "Shift+U",
             "contour" => "D",
+            "slice" => "Shift+C",
             "polygon" => "Shift+D",
             "blur" | "jumble" => "R",
             _ => continue,

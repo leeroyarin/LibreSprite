@@ -367,7 +367,7 @@ mod tests {
     fn every_builtin_tool_has_a_group_and_a_renderable_context() {
         let mut tools = tools::all();
         let counts = GROUPS.map(|(group, _)| tools.iter().filter(|t| t.group() == group).count());
-        assert_eq!(counts, [5, 7, 5, 2, 2]);
+        assert_eq!(counts, [5, 7, 5, 2, 3]);
         assert_eq!(counts.iter().sum::<usize>(), tools.len());
 
         let mut doc = document(4, 4, |_, _| BLUE);

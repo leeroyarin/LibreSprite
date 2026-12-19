@@ -55,6 +55,7 @@ pub struct Document {
     bg_tile: TileEntry,
     gesture: Option<Gesture>,
     last_drawing_point: Option<Position>,
+    selected_slices: (u64, Vec<usize>),
 }
 
 enum Gesture {
@@ -108,6 +109,7 @@ impl Document {
             bg_tile: TileEntry::EMPTY,
             gesture: None,
             last_drawing_point: None,
+            selected_slices: (0, Vec::new()),
         }
     }
 
@@ -132,7 +134,17 @@ impl Document {
         self.layer
     }
 
-    /// The bounds of the shown selection.
+    /// Slice indices selected for the current document revision.
+    pub fn selected_slices(&self) -> &[usize] {
+        let (revision, indices) = &self.selected_slices;
+        if *revision == self.session.revision() {
+            indices
+        } else {
+            &[]
+        }
+    }
+
+    /// The bounds of the shown pixel selection.
     pub fn selection(&self) -> Option<Rect> {
         self.mask().and_then(Mask::bounds)
     }
@@ -484,7 +496,7 @@ impl Document {
             }
             self.commit();
         }
-        if result.is_ok() && tool.edits() && !moving {
+        if result.is_ok() && tool.edits() && !tool.shows_slices() && !moving {
             self.last_drawing_point = Some(last);
         }
         result
@@ -1401,6 +1413,7 @@ impl Document {
             tiled: self.tiled,
             continues: false,
             range: self.range.as_ref(),
+            selected_slices: self.selected_slices(),
             tilemap_mode: self.tilemap_mode,
             fg_tile: self.fg_tile,
             bg_tile: self.bg_tile,
@@ -1510,6 +1523,12 @@ impl Document {
                     feedback.edits.extend(edit);
                 }
                 Command::Pick(color) => feedback.picked = Some(color),
+                Command::SelectSlices(indices) => {
+                    self.selected_slices = (self.session.revision(), indices);
+                }
+                Command::Slice(command) => {
+                    feedback.edits.extend(self.session.edit_slice(command)?);
+                }
                 Command::MoveCel { dx, dy, snap } => {
                     let edit = match &self.range {
                         Some(range) => {

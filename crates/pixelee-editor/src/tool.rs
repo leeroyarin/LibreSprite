@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+use crate::commands::slice::SliceCommand;
 use crate::tools::{InkOptions, Symmetry};
 use crate::{Point, Position};
 use pixelee_core::{
@@ -91,6 +92,8 @@ pub struct ToolContext<'a> {
     /// The routed Timeline range, which multi-cel tools work on instead of
     /// the current cel.
     pub range: Option<&'a CelRange>,
+    /// Slice selection is per document and independent of the pixel selection.
+    pub selected_slices: &'a [usize],
     /// How tools edit tilemap layers (`Pixels` vs `Tiles`).
     pub tilemap_mode: TilemapMode,
     /// The tile entry written by primary Draw Tiles strokes.
@@ -184,11 +187,17 @@ pub enum Command {
     Select(Mask),
     /// Reports a color for the frontend to make current.
     Pick(Rgba),
+    SelectSlices(Vec<usize>),
+    Slice(SliceCommand),
     /// Moves the current cel, the cels linked to it, and the shown
     /// selection by (`dx`, `dy`) from where they were when the gesture
     /// began. With a range, its movable cels move instead, and `snap` puts
     /// them on the document's move grid.
-    MoveCel { dx: i32, dy: i32, snap: bool },
+    MoveCel {
+        dx: i32,
+        dy: i32,
+        snap: bool,
+    },
 }
 
 /// A pointer tool. Press, drag, and release produce commands, and the
@@ -206,6 +215,12 @@ pub trait Tool {
     }
     /// The default shortcut key.
     fn key(&self) -> char;
+    fn shows_slices(&self) -> bool {
+        false
+    }
+    fn canvas_outline(&self) -> Option<pixelee_core::SliceBounds> {
+        None
+    }
     /// Whether the tool changes the document. Gestures of other tools record no undo step.
     fn edits(&self) -> bool;
     fn press(&mut self, context: &ToolContext, at: Position) -> Vec<Command>;

@@ -13,6 +13,7 @@ mod presets;
 pub(crate) mod replay;
 mod select;
 mod shapes;
+mod slice;
 mod symmetry;
 pub mod tilemap;
 
@@ -44,6 +45,7 @@ pub fn all() -> Vec<Box<dyn Tool>> {
         Box::new(PolygonalLasso::default()),
         Box::new(MagicWand::default()),
         Box::new(MoveTool::default()),
+        Box::new(slice::SliceTool::default()),
         Box::new(PaintBucket::default()),
         Box::new(Spray::default()),
         Box::new(Contour::default()),

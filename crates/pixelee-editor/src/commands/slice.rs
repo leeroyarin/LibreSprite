@@ -3,14 +3,23 @@
 use std::collections::HashSet;
 
 use pixelee_codecs::{Error, Result};
-use pixelee_core::{Slice, SliceKey, Sprite};
+use pixelee_core::{Slice, SliceBounds, SliceKey, Sprite};
 
 use crate::{Document, Edit, Region};
 
 /// Slice metadata edits. Each command makes at most one undo step.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SliceCommand {
     Create(Slice),
-    Replace { index: usize, slice: Slice },
+    Replace {
+        index: usize,
+        slice: Slice,
+    },
+    Move {
+        frame: u32,
+        indices: Vec<usize>,
+        offset: (i32, i32),
+    },
     Duplicate(usize),
     Remove(usize),
 }
@@ -18,13 +27,20 @@ pub enum SliceCommand {
 impl Document {
     pub fn edit_slice(&mut self, command: SliceCommand) -> Result<Option<Edit>> {
         self.finish();
+        self.session_mut().edit_slice(command)
+    }
+}
+
+impl crate::Session {
+    pub(crate) fn edit_slice(&mut self, command: SliceCommand) -> Result<Option<Edit>> {
         let label = match command {
             SliceCommand::Create(_) => "New Slice",
             SliceCommand::Replace { .. } => "Slice Properties",
+            SliceCommand::Move { .. } => "Move Slices",
             SliceCommand::Duplicate(_) => "Duplicate Slice",
             SliceCommand::Remove(_) => "Delete Slice",
         };
-        self.session_mut().with_label(label, |session| {
+        self.with_label(label, |session| {
             session.apply(|sprite| apply(sprite, command))
         })
     }
@@ -44,6 +60,46 @@ fn apply(sprite: &mut Sprite, command: SliceCommand) -> Result<Option<Region>> {
             }
             validate_slice(sprite, &slice, Some(current))?;
             sprite.edit_slice(index, |target| *target = slice)?;
+        }
+        SliceCommand::Move {
+            frame,
+            indices,
+            offset,
+        } => {
+            if offset == (0, 0) || indices.is_empty() {
+                return Ok(None);
+            }
+            if frame as usize >= sprite.frames().len() {
+                return Err(Error::Invalid("Slice key is outside the animation"));
+            }
+            let mut updates = Vec::with_capacity(indices.len());
+            for index in indices {
+                let Some(active) = at(sprite, index)?.active_key_at(frame) else {
+                    continue;
+                };
+                let bounds = active.bounds();
+                let x = bounds
+                    .x()
+                    .checked_add(offset.0)
+                    .ok_or(Error::Invalid("Slice position is out of range"))?;
+                let y = bounds
+                    .y()
+                    .checked_add(offset.1)
+                    .ok_or(Error::Invalid("Slice position is out of range"))?;
+                let mut key = SliceKey::new(
+                    frame,
+                    SliceBounds::new(x, y, bounds.width(), bounds.height()),
+                );
+                key.set_center(active.center());
+                key.set_pivot(active.pivot());
+                updates.push((index, key));
+            }
+            if updates.is_empty() {
+                return Ok(None);
+            }
+            for (index, key) in updates {
+                sprite.edit_slice(index, |slice| slice.set_key(key))?;
+            }
         }
         SliceCommand::Duplicate(index) => {
             let mut slice = at(sprite, index)?.clone();

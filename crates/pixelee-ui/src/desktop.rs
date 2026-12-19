@@ -4342,6 +4342,34 @@ impl Editor {
             );
             painter.rect_stroke(selection, 0.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
         }
+        if self.tools[self.tool].shows_slices() {
+            let doc = &self.doc().editor;
+            let paint_outline = |bounds: pixelee_core::SliceBounds, color| {
+                let outline = Rect::from_min_size(
+                    rect.min + Vec2::new(bounds.x() as f32 * scale.x, bounds.y() as f32 * scale.y),
+                    Vec2::new(
+                        bounds.width() as f32 * scale.x,
+                        bounds.height() as f32 * scale.y,
+                    ),
+                );
+                painter.rect_stroke(outline, 0.0, Stroke::new(1.5, color), StrokeKind::Inside);
+            };
+            for (index, slice) in doc.sprite().slices().iter().enumerate() {
+                if let Some(key) = slice.active_key_at(u32::from(doc.frame())) {
+                    let color = if doc.selected_slices().contains(&index) {
+                        ACCENT
+                    } else {
+                        MUTED
+                    };
+                    paint_outline(key.bounds(), color);
+                }
+            }
+            if doc.in_tool_gesture()
+                && let Some(bounds) = self.tools[self.tool].canvas_outline()
+            {
+                paint_outline(bounds, ACCENT);
+            }
+        }
         let standby = !pressed && !panning && !editing_color && !handle_drag;
         if standby
             && extras
@@ -5640,6 +5668,45 @@ mod tests {
         );
         assert!(export_destination("walk", None, "gif").is_err());
         assert!(export_destination("..", Some(&source), "gif").is_err());
+    }
+
+    #[test]
+    fn registered_slice_tool_creates_metadata_without_painting() {
+        let mut editor = test_editor(Vec::new());
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: Key::J,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |_| editor.shortcuts(&ctx, None),
+        );
+        output.textures_delta.clear();
+        assert_eq!(editor.tools[editor.tool].id(), "slice");
+        editor.draw_to((1, 1));
+        editor.draw_to((3, 2));
+        assert!(editor.doc().editor.sprite().slices().is_empty());
+        editor.finish_gesture();
+        let sprite = editor.doc().editor.sprite();
+        assert_eq!(
+            sprite.slices()[0].keys()[0].bounds(),
+            pixelee_core::SliceBounds::new(1, 1, 3, 2)
+        );
+        assert!(
+            sprite
+                .render(0, None, false)
+                .unwrap()
+                .bounds_where(|pixel| pixel[3] > 0)
+                .is_none()
+        );
+        editor.dispatch(Command::Undo, None);
+        assert!(editor.doc().editor.sprite().slices().is_empty());
     }
 
     #[test]

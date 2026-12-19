@@ -24,11 +24,21 @@ pub(crate) struct Dialog {
 impl Dialog {
     pub(crate) fn new(doc: &Document) -> Self {
         let frame = u32::from(doc.frame());
+        let slices = doc.sprite().slices();
         let index = doc
-            .sprite()
-            .slices()
+            .selected_slices()
             .iter()
-            .position(|slice| slice.active_key_at(frame).is_some());
+            .copied()
+            .find(|&index| {
+                slices
+                    .get(index)
+                    .is_some_and(|slice| slice.active_key_at(frame).is_some())
+            })
+            .or_else(|| {
+                slices
+                    .iter()
+                    .position(|slice| slice.active_key_at(frame).is_some())
+            });
         Self::for_slice(doc, index)
     }
 
