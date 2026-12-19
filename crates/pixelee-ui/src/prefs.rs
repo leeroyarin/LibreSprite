@@ -484,7 +484,8 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft, tools: &[Box<dyn pixele
     }
     ui.collapsing("Action modifiers", |ui| {
         for action in ActionModifier::ALL {
-            let (id, label, default) = action.details();
+            let (_, label, default) = action.details();
+            let id = action.binding_id();
             let active = draft.bindings.get(id).cloned();
             ui.horizontal(|ui| {
                 ui.label(label);
@@ -545,6 +546,7 @@ pub(crate) enum ActionModifier {
     AddSelection,
     SubtractSelection,
     LockAxis,
+    SnapToGrid,
     AngleSnap,
     MaintainAspect,
     ScaleFromPivot,
@@ -553,17 +555,26 @@ pub(crate) enum ActionModifier {
 }
 
 impl ActionModifier {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::CopySelection,
         Self::AddSelection,
         Self::SubtractSelection,
         Self::LockAxis,
+        Self::SnapToGrid,
         Self::AngleSnap,
         Self::MaintainAspect,
         Self::ScaleFromPivot,
         Self::SquareAspect,
         Self::DrawFromCenter,
     ];
+
+    pub(crate) fn binding_id(self) -> &'static str {
+        match self {
+            // The persistent grid toggle already uses the command ID.
+            Self::SnapToGrid => "Action:SnapToGrid",
+            _ => self.details().0,
+        }
+    }
 
     pub(crate) fn details(self) -> (&'static str, &'static str, &'static str) {
         match self {
@@ -573,6 +584,7 @@ impl ActionModifier {
                 ("SubtractSelection", "Subtract from selection", "Shift+Alt")
             }
             Self::LockAxis => ("LockAxis", "Lock movement to one axis", "Shift"),
+            Self::SnapToGrid => ("SnapToGrid", "Snap moved selection to grid", "Alt"),
             Self::AngleSnap => ("AngleSnap", "Snap rotation angle", "Shift"),
             Self::MaintainAspect => (
                 "MaintainAspectRatio",

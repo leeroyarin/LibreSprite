@@ -578,8 +578,6 @@ fn mask_points(sprite: &Sprite, mask: &Mask, edge: bool) -> Vec<(u16, u16)> {
         .collect()
 }
 
-/// The grid vertex closest to `point`, like LibreSprite's `snap_to_grid`
-/// with `PreferSnapTo::ClosestGridVertex`.
 /// The Smart Objects a range Move changes, each with its selected frames
 /// that have a cel: every selected group adds all its descendants, and
 /// linked cels count once per frame.
@@ -636,7 +634,8 @@ fn shift_smart_object(
     Ok(())
 }
 
-fn snap_to_grid(grid: Rect, (x, y): (i32, i32)) -> (i32, i32) {
+/// The closest grid vertex, using the legacy signed-coordinate rounding.
+pub(super) fn snap_to_grid(grid: Rect, (x, y): (i32, i32)) -> (i32, i32) {
     let axis = |value: i32, origin: i32, size: u16| {
         let size = i32::from(size);
         let offset = origin % size;

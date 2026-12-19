@@ -702,8 +702,8 @@ fn key_file_export(original: &[u8], bindings: &crate::prefs::Bindings) -> Result
         }
     }
     for action in ActionModifier::ALL {
-        let (id, _, default) = action.details();
-        let Some(binding) = bindings.get(id) else {
+        let (_, _, default) = action.details();
+        let Some(binding) = bindings.get(action.binding_id()) else {
             continue;
         };
         let shortcut = binding
@@ -1678,15 +1678,17 @@ fn hand_shortcut_export_replaces_or_removes_the_default_space() {
 #[cfg(test)]
 #[test]
 fn action_key_file_replaces_and_disables_recognized_modifiers() {
-    use crate::prefs::ActionModifier::{AngleSnap, LockAxis};
+    use crate::prefs::ActionModifier::{AngleSnap, LockAxis, SnapToGrid};
     let original = br#"<keyboard version="1"><actions>
         <key action="LockAxis" shortcut="Shift" removed="true"/>
         <key action="LockAxis" shortcut="F7"/>
         <key action="MoveOrigin" shortcut="Space"/>
+      <key action="SnapToGrid" shortcut="Alt" removed="true"/>
     </actions></keyboard>"#;
     let mut bindings = crate::prefs::Bindings::from([
         (LockAxis.details().0.into(), Some("Ctrl+F6".into())),
         (AngleSnap.details().0.into(), None),
+        (SnapToGrid.binding_id().into(), Some("F6".into())),
     ]);
     let (xml, omitted) = key_file_export(original, &bindings).unwrap();
     assert_eq!(omitted, 0);
@@ -1706,6 +1708,11 @@ fn action_key_file_replaces_and_disables_recognized_modifiers() {
         [action_modifier_shortcut(LockAxis, "Ctrl+F6").unwrap()]
     );
     assert!(actions(&xml, AngleSnap).is_empty());
+    assert_ne!(SnapToGrid.binding_id(), SnapToGrid.details().0);
+    assert_eq!(
+        actions(&xml, SnapToGrid),
+        [action_modifier_shortcut(SnapToGrid, "F6").unwrap()]
+    );
     bindings.insert(LockAxis.details().0.into(), Some("Mouse X1".into()));
     let (xml, omitted) = key_file_export(original, &bindings).unwrap();
     assert_eq!(omitted, 1);

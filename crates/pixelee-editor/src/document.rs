@@ -48,6 +48,7 @@ pub struct Document {
     /// whole range or only to the current cel.
     range_transforms: bool,
     move_snap: Option<Rect>,
+    pixel_move_snap: Option<Rect>,
     tilemap_mode: TilemapMode,
     tile_pixel_mode: TilePixelMode,
     fg_tile: TileEntry,
@@ -99,6 +100,7 @@ impl Document {
             range: None,
             range_transforms: true,
             move_snap: None,
+            pixel_move_snap: None,
             tilemap_mode: TilemapMode::default(),
             tile_pixel_mode: TilePixelMode::default(),
             fg_tile: TileEntry::new(1, false, false, false),
@@ -613,6 +615,11 @@ impl Document {
     /// The grid a range move snaps to on release; see `move_snap`.
     pub fn set_move_snap(&mut self, grid: Option<Rect>) {
         self.move_snap = grid;
+    }
+
+    /// Sets the grid for the current floating-pixel move.
+    pub fn set_pixel_move_snap(&mut self, grid: Option<Rect>) {
+        self.pixel_move_snap = grid.filter(|grid| grid.w > 0 && grid.h > 0);
     }
 
     pub fn tilemap_mode(&self) -> TilemapMode {
@@ -1141,7 +1148,7 @@ impl Document {
         if !moving.dragging() {
             return Ok(Feedback::default());
         }
-        moving.drag(at, modifiers);
+        moving.drag(at, modifiers, self.pixel_move_snap);
         let edit = moving.redraw(&mut self.session)?;
         Ok(Feedback {
             edits: edit.into_iter().collect(),

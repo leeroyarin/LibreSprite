@@ -127,6 +127,34 @@ fn a_selection_tool_press_inside_the_selection_moves_its_pixels() {
 }
 
 #[test]
+fn floating_move_snaps_the_selection_origin_and_can_unsnap_mid_drag() {
+    let (mut document, layer) = open(16, 16, &square(3, 4));
+    document.set_selection(Some(rect(3, 4, 2, 2)));
+    document.catch_pixels((4, 5), Handle::Move).unwrap();
+
+    let grid = rect(2, 1, 5, 4);
+    document.set_pixel_move_snap(Some(grid));
+    document.drag_pixels((9, 8)).unwrap();
+    assert_eq!(pixel(&document, layer, 7, 5), RED);
+    assert_eq!(pixel(&document, layer, 8, 6), WHITE);
+    assert_eq!(pixel(&document, layer, 8, 7), CLEAR);
+
+    document.set_pixel_move_snap(None);
+    document.drag_pixels((9, 8)).unwrap();
+    assert_eq!(pixel(&document, layer, 7, 5), CLEAR);
+    assert_eq!(pixel(&document, layer, 8, 7), RED);
+
+    document.set_pixel_move_snap(Some(grid));
+    document.drag_pixels((9, 8)).unwrap();
+    document.release_pixels().unwrap();
+    assert_eq!(document.selection(), Some(rect(7, 5, 2, 2)));
+    assert!(document.drop_pixels());
+    assert!(document.undo().is_some());
+    assert_eq!(pixel(&document, layer, 3, 4), RED);
+    assert_eq!(pixel(&document, layer, 7, 5), CLEAR);
+}
+
+#[test]
 fn selection_keys_and_presses_outside_do_not_move_pixels() {
     let (mut document, layer) = open(4, 4, &[((1, 1), RED), ((2, 1), GREEN)]);
     document.set_selection(Some(rect(1, 1, 2, 1)));

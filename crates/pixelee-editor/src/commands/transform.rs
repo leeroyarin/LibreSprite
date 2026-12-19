@@ -22,6 +22,7 @@ use pixelee_core::{
 pub use pixelee_core::rotate::{Flip, Turn};
 
 use crate::commands::clipboard::{ClipboardImage, clear_mask, clear_value, trim_cel};
+use crate::commands::range::snap_to_grid;
 use crate::session::{cel_bounds, cel_move_bounds, clip, union};
 use crate::{Edit, Modifiers, Position, Region, Session};
 
@@ -367,7 +368,7 @@ impl MovingPixels {
     }
 
     /// Drags the caught handle to `at`, like `PixelsMovement::moveImage`.
-    pub(crate) fn drag(&mut self, at: Position, keys: Modifiers) {
+    pub(crate) fn drag(&mut self, at: Position, keys: Modifiers, snap: Option<Rect>) {
         let Some(handle) = self.handle else {
             return;
         };
@@ -391,6 +392,11 @@ impl MovingPixels {
                 }
                 bounds.x += dx;
                 bounds.y += dy;
+                if let Some(grid) = snap {
+                    let (x, y) = snap_to_grid(grid, (bounds.x as i32, bounds.y as i32));
+                    bounds.x = f64::from(x);
+                    bounds.y = f64::from(y);
+                }
                 update_bounds = true;
             }
             Handle::Scale(anchor) => {
@@ -569,7 +575,7 @@ impl MovingPixels {
             self.release();
         }
         self.catch((0, 0), Handle::Move);
-        self.drag((dx, dy), Modifiers::default());
+        self.drag((dx, dy), Modifiers::default(), None);
         self.release();
     }
 

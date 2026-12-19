@@ -3714,8 +3714,8 @@ impl Editor {
         input: &egui::InputState,
     ) -> bool {
         use crate::profile::{PointerAction, action_modifier_shortcut};
-        let (id, _, default) = action.details();
-        if let Some(binding) = self.bindings.get(id) {
+        let (_, _, default) = action.details();
+        if let Some(binding) = self.bindings.get(action.binding_id()) {
             return binding
                 .as_deref()
                 .and_then(|chord| action_modifier_shortcut(action, chord))
@@ -3872,7 +3872,18 @@ impl Editor {
             gui_scale: 1.0,
         };
         let modifiers = ui.input(|input| self.canvas_modifiers(input));
-        self.doc_mut().editor.set_modifiers(modifiers);
+        let grid = view_state.grid;
+        let snap_pixels = ui.input(|input| {
+            self.action_modifier_active(crate::prefs::ActionModifier::SnapToGrid, input)
+        });
+        let editor = &mut self.doc_mut().editor;
+        editor.set_modifiers(modifiers);
+        editor.set_pixel_move_snap(snap_pixels.then_some(pixelee_core::Rect {
+            x: grid.x,
+            y: grid.y,
+            w: grid.width,
+            h: grid.height,
+        }));
         let handle_drag = !panning
             && !self.colors.editor_open()
             && self.update_handle_drag(ui.ctx(), &viewport_resp, viewport_rect, &handle_viewport);
@@ -4080,7 +4091,17 @@ impl Editor {
                     .then_some(tool)
                 });
                 if self.canvas_button.is_some() {
-                    self.canvas_tool = Some(ui.input(|input| self.canvas_tool_for_input(input)));
+                    let moving_selection = snap_pixels
+                        && self.canvas_button == Some(ToolButton::Primary)
+                        && self.tools[self.tool].selects()
+                        && self.doc().editor.mask().is_some_and(|mask| {
+                            mask.contains(i32::from(pixel.0), i32::from(pixel.1))
+                        });
+                    self.canvas_tool = Some(if moving_selection {
+                        self.tool
+                    } else {
+                        ui.input(|input| self.canvas_tool_for_input(input))
+                    });
                 }
             }
             if self.canvas_button.is_some() {
