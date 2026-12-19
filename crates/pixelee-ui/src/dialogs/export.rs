@@ -552,7 +552,61 @@ mod tests {
             .export_playback(None, Some((1, 4)), Some(TagDirection::PingPong), false)
             .unwrap()
             .collect();
-        assert_eq!(ping_pong, [1, 2, 3, 4, 3, 2, 1]);
+        assert_eq!(ping_pong, [1, 2, 3, 4, 3, 2]);
+    }
+
+    #[test]
+    fn gif_ping_pong_matches_the_reference_loop_timing() {
+        let mut sprite = Sprite::blank(8, 8, Depth::Rgba).unwrap();
+        sprite.set_frame_duration(0, 120).unwrap();
+        sprite.append_frame(200).unwrap();
+        sprite.append_frame(400).unwrap();
+        let layer = sprite.layers()[0].id();
+        for (frame, rgba) in [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
+            .into_iter()
+            .enumerate()
+        {
+            sprite
+                .paint_native(frame as u16, layer, &[((0, 0), rgba)])
+                .unwrap();
+        }
+        let doc = Document::new(Project::new(sprite));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loop.gif");
+        for (direction, expected) in [
+            (TagDirection::PingPong, [120, 200, 400, 200]),
+            (TagDirection::PingPongReverse, [400, 200, 120, 200]),
+        ] {
+            let settings = Settings {
+                format: 3,
+                frames: Frames::All,
+                direction: Some(direction),
+                ..Settings::default()
+            };
+            settings.save(&doc, None, &path).unwrap();
+            let saved = Project::open(&path).unwrap().sprite;
+            assert_eq!(
+                saved
+                    .frames()
+                    .iter()
+                    .map(|frame| frame.duration())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            let two_frame_loop: Vec<_> = doc
+                .sprite()
+                .export_playback(None, Some((1, 2)), Some(direction), false)
+                .unwrap()
+                .collect();
+            assert_eq!(
+                two_frame_loop,
+                if direction == TagDirection::PingPong {
+                    [1, 2]
+                } else {
+                    [2, 1]
+                }
+            );
+        }
     }
 
     #[test]

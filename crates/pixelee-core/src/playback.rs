@@ -196,6 +196,7 @@ struct StackEntry {
     end: u16,
     ascending: bool,
     leg_done: bool,
+    omit_loop_endpoint: bool,
 }
 
 impl StackEntry {
@@ -217,6 +218,7 @@ impl StackEntry {
             end: to,
             ascending: !direction.starts_descending(),
             leg_done: false,
+            omit_loop_endpoint: false,
         };
         entry.init_leg(0);
         entry
@@ -251,6 +253,15 @@ impl StackEntry {
                 self.to
             };
             self.end = self.from;
+        }
+        if self.omit_loop_endpoint && leg == 1 {
+            if self.ascending {
+                self.end -= 1;
+                self.leg_done = self.cursor > self.end;
+            } else {
+                self.end += 1;
+                self.leg_done = self.cursor < self.end;
+            }
         }
     }
 
@@ -434,8 +445,14 @@ impl Sprite {
             self.playback_in(tag, range, direction, PlaybackMode::Export { play_subtags })?;
         if let Some(direction) = direction.filter(|_| !play_subtags) {
             let root = &mut playback.stack[0];
-            let legs = if direction.is_ping_pong() { 2 } else { 1 };
+            let legs = if direction.is_ping_pong() && root.from < root.to {
+                2
+            } else {
+                1
+            };
             *root = StackEntry::new(root.tag_index, root.from, root.to, direction, Some(legs));
+            // A looping image already displays the first endpoint at the start of the next cycle.
+            root.omit_loop_endpoint = direction.is_ping_pong();
         }
         Ok(playback)
     }
