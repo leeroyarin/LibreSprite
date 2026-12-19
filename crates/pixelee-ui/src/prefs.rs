@@ -104,7 +104,7 @@ pub(crate) fn show(
         });
         if modal.shortcut_page {
             shortcut_editor(ui, modal);
-            if ui.button("Export key file").on_hover_text("Save compatible pointer bindings and existing profile shortcuts to an Aseprite key file.").clicked() {
+            if ui.button("Export key file").on_hover_text("Save compatible keyboard and pointer bindings to an Aseprite key file, preserving existing profile shortcuts.").clicked() {
                 modal.export_keys = true;
             }
             if let Some(status) = &modal.export_key_status {
@@ -542,7 +542,7 @@ fn recorded_binding(event: &egui::Event) -> Option<Option<String>> {
         .map(Some)
 }
 
-fn shortcut_labels(
+pub(crate) fn shortcut_labels(
     spec: &crate::command::CommandSpec,
     bindings: &Bindings,
     selection: bool,

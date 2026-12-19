@@ -255,6 +255,161 @@ struct ExportRecord {
     removed: bool,
 }
 
+type KeyParam = (&'static str, &'static str);
+const COMMAND_PARAMS: &[(&str, &str, KeyParam)] = &[
+    ("TiledModeNone", "TiledMode", ("axis", "none")),
+    ("TiledMode", "TiledMode", ("axis", "both")),
+    ("TiledModeX", "TiledMode", ("axis", "x")),
+    ("TiledModeY", "TiledMode", ("axis", "y")),
+    ("ZoomIn", "Zoom", ("action", "in")),
+    ("ZoomOut", "Zoom", ("action", "out")),
+    ("Zoom100", "Zoom", ("percentage", "100")),
+];
+
+struct CommandExport {
+    command: &'static str,
+    param: Option<KeyParam>,
+    shortcut: String,
+    context: ShortcutContext,
+    removed: bool,
+}
+
+impl CommandExport {
+    fn write(&self, writer: &mut quick_xml::Writer<Vec<u8>>) -> io::Result<()> {
+        use quick_xml::events::{BytesEnd, BytesStart, Event};
+        let mut key = BytesStart::new("key");
+        key.push_attribute(("command", self.command));
+        key.push_attribute(("shortcut", self.shortcut.as_str()));
+        match self.context {
+            ShortcutContext::Any => {}
+            ShortcutContext::Normal => key.push_attribute(("context", "Normal")),
+            ShortcutContext::Selection => key.push_attribute(("context", "Selection")),
+        }
+        if self.removed {
+            key.push_attribute(("removed", "true"));
+        }
+        if let Some((name, value)) = self.param {
+            writer.write_event(Event::Start(key))?;
+            let mut param = BytesStart::new("param");
+            param.push_attribute(("name", name));
+            param.push_attribute(("value", value));
+            writer.write_event(Event::Empty(param))?;
+            writer.write_event(Event::End(BytesEnd::new("key")))
+        } else {
+            writer.write_event(Event::Empty(key))
+        }
+    }
+}
+
+fn legacy_key_name(key: Key) -> Option<&'static str> {
+    use Key::*;
+    match key {
+        ArrowUp => Some("Up"),
+        ArrowDown => Some("Down"),
+        ArrowLeft => Some("Left"),
+        ArrowRight => Some("Right"),
+        PageUp => Some("PgUp"),
+        PageDown => Some("PgDn"),
+        Escape | Tab | Backspace | Enter | Space | Insert | Delete | Home | End | F1 | F2 | F3
+        | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12 => Some(key.name()),
+        _ => {
+            let name = key.symbol_or_name();
+            (name.len() == 1
+                && (name.as_bytes()[0].is_ascii_alphanumeric() || "~-=+[];'\\,./*".contains(name)))
+            .then_some(name)
+        }
+    }
+}
+
+fn command_exports(
+    bindings: &crate::prefs::Bindings,
+    imported: &[Shortcut],
+) -> (Vec<CommandExport>, usize) {
+    let mut records = Vec::new();
+    let mut represented = 0;
+    let empty = crate::prefs::Bindings::default();
+    for spec in crate::command::COMMANDS {
+        let id = spec.legacy_id;
+        let Some(binding) = bindings.get(id) else {
+            continue;
+        };
+        // These commands have matching IDs and semantics in LibreSprite.
+        let extra_defaults: &[&str] = match id {
+            "NewFile" | "OpenFile" | "SaveFile" | "SaveFileAs" | "CloseFile" | "ShowGrid"
+            | "ZoomOut" | "Zoom100" => &[],
+            "Undo" => &["Primary+U"],
+            "Redo" => &["Primary+R"],
+            "Cut" => &["Shift+Delete"],
+            "Copy" => &["Primary+Insert"],
+            "Paste" => &["Shift+Insert"],
+            "ZoomIn" => &["Primary+Shift+="],
+            _ => continue,
+        };
+        let desired = binding.as_deref().and_then(parse_shortcut);
+        let name = desired.and_then(|(_, key)| legacy_key_name(key));
+        if binding.is_some() && name.is_none() {
+            continue;
+        }
+        let (command, param) = COMMAND_PARAMS
+            .iter()
+            .find(|&&(action, _, _)| action == id)
+            .map_or((id, None), |&(_, command, param)| (command, Some(param)));
+        let mut old = Vec::new();
+        for shortcut in imported.iter().filter(|s| s.action == id && !s.removed) {
+            old.push((shortcut.context, (shortcut.modifiers, shortcut.key)));
+        }
+        let primary = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        for chord in crate::prefs::shortcut_labels(spec, &empty, false)
+            .into_iter()
+            .chain(
+                extra_defaults
+                    .iter()
+                    .map(|text| text.replace("Primary", primary)),
+            )
+            .filter_map(|text| parse_shortcut(&text))
+        {
+            let entry = (ShortcutContext::Any, chord);
+            if !old.contains(&entry) {
+                old.push(entry);
+            }
+        }
+        // Skip the whole override if an imported chord cannot be removed faithfully.
+        if old
+            .iter()
+            .any(|(_, (_, key))| legacy_key_name(*key).is_none())
+        {
+            continue;
+        }
+        for (context, (modifiers, key)) in old {
+            if context == ShortcutContext::Any && Some((modifiers, key)) == desired {
+                continue;
+            }
+            records.push(CommandExport {
+                command,
+                param,
+                shortcut: crate::prefs::format_binding(modifiers, legacy_key_name(key).unwrap()),
+                context,
+                removed: true,
+            });
+        }
+        if let (Some((modifiers, _)), Some(name)) = (desired, name) {
+            records.push(CommandExport {
+                command,
+                param,
+                shortcut: crate::prefs::format_binding(modifiers, name),
+                context: ShortcutContext::Any,
+                removed: false,
+            });
+        }
+        represented += 1;
+    }
+    (records, represented)
+}
+
 impl ExportRecord {
     fn group(&self) -> &'static str {
         match self.shortcut.action {
@@ -303,7 +458,7 @@ impl ExportRecord {
 
 fn key_file_export(original: &[u8], bindings: &crate::prefs::Bindings) -> Result<(Vec<u8>, usize)> {
     use crate::prefs::{DragValue, QUICK_PICKER};
-    let (_, imported) = parse_legacy_shortcuts(original)?;
+    let (commands, imported) = parse_legacy_shortcuts(original)?;
     let mut records = Vec::new();
     let mut represented = 0;
     let mut replace = |matches: fn(PointerAction, PointerAction) -> bool,
@@ -399,13 +554,18 @@ fn key_file_export(original: &[u8], bindings: &crate::prefs::Bindings) -> Result
     } else {
         original
     };
+    let (commands, keyboard_count) = command_exports(bindings, &commands);
     Ok((
-        write_key_file(input, &records)?,
-        bindings.len() - represented,
+        write_key_file(input, &records, &commands)?,
+        bindings.len() - represented - keyboard_count,
     ))
 }
 
-fn write_key_file(input: &[u8], records: &[ExportRecord]) -> Result<Vec<u8>> {
+fn write_key_file(
+    input: &[u8],
+    records: &[ExportRecord],
+    commands: &[CommandExport],
+) -> Result<Vec<u8>> {
     use quick_xml::{
         Reader, Writer,
         events::{BytesEnd, BytesStart, Event},
@@ -416,6 +576,7 @@ fn write_key_file(input: &[u8], records: &[ExportRecord]) -> Result<Vec<u8>> {
     let mut depth = 0;
     let mut written = Vec::new();
     let mut root = false;
+    let mut commands_written = false;
     loop {
         let event = xml.read_event()?;
         match &event {
@@ -439,6 +600,12 @@ fn write_key_file(input: &[u8], records: &[ExportRecord]) -> Result<Vec<u8>> {
             }
             Event::End(element) => {
                 if depth == 2 {
+                    if element.name().as_ref() == "commands" && !commands_written {
+                        for command in commands {
+                            command.write(&mut writer)?;
+                        }
+                        commands_written = true;
+                    }
                     for group in ["quicktools", "wheel", "drag"] {
                         if element.name().as_ref() == group && !written.contains(&group) {
                             for record in records.iter().filter(|record| record.group() == group) {
@@ -448,6 +615,13 @@ fn write_key_file(input: &[u8], records: &[ExportRecord]) -> Result<Vec<u8>> {
                         }
                     }
                 } else if depth == 1 {
+                    if !commands_written && !commands.is_empty() {
+                        writer.write_event(Event::Start(BytesStart::new("commands")))?;
+                        for command in commands {
+                            command.write(&mut writer)?;
+                        }
+                        writer.write_event(Event::End(BytesEnd::new("commands")))?;
+                    }
                     for group in ["quicktools", "wheel", "drag"] {
                         if !written.contains(&group)
                             && records.iter().any(|record| record.group() == group)
@@ -553,7 +727,7 @@ fn parse_legacy_shortcuts(bytes: &[u8]) -> Result<(Vec<Shortcut>, Vec<PointerSho
         "linux"
     };
     let mut stack: Vec<String> = Vec::new();
-    let mut shortcuts = Vec::new();
+    let mut shortcuts: Vec<Shortcut> = Vec::new();
     let mut pointer_shortcuts = Vec::new();
     let mut pending = None;
     let mut params = Vec::new();
@@ -631,6 +805,12 @@ fn parse_legacy_shortcuts(bytes: &[u8]) -> Result<(Vec<Shortcut>, Vec<PointerSho
                         && let Some(action) = command_with_params(&shortcut.action, &params)
                     {
                         shortcut.action = action.to_owned();
+                        shortcuts.retain(|old| {
+                            old.action != shortcut.action
+                                || old.context != shortcut.context
+                                || old.modifiers != shortcut.modifiers
+                                || old.key != shortcut.key
+                        });
                         shortcuts.push(shortcut);
                     }
                     params.clear();
@@ -689,16 +869,10 @@ fn command_with_params<'a>(action: &'a str, params: &[(String, String)]) -> Opti
         return Some(action);
     }
     let [(name, value)] = params else { return None };
-    match (action, name.as_str(), value.as_str()) {
-        ("TiledMode", "axis", "none") => Some("TiledModeNone"),
-        ("TiledMode", "axis", "both") => Some("TiledMode"),
-        ("TiledMode", "axis", "x") => Some("TiledModeX"),
-        ("TiledMode", "axis", "y") => Some("TiledModeY"),
-        ("Zoom", "action", "in") => Some("ZoomIn"),
-        ("Zoom", "action", "out") => Some("ZoomOut"),
-        ("Zoom", "percentage", "100") => Some("Zoom100"),
-        _ => None,
-    }
+    COMMAND_PARAMS
+        .iter()
+        .find(|&&(_, command, param)| command == action && param == (name, value))
+        .map(|&(id, _, _)| id)
 }
 
 pub(crate) fn parse_shortcut(text: &str) -> Option<(Modifiers, Key)> {
@@ -710,8 +884,14 @@ pub(crate) fn parse_shortcut(text: &str) -> Option<(Modifiers, Key)> {
     } else {
         text.rsplit_once('+').unwrap_or(("", text))
     };
-    let key =
-        Key::from_name(key.trim()).or_else(|| Key::from_name(&key.trim().to_ascii_uppercase()))?;
+    let name = key.trim();
+    let key = match name.to_ascii_lowercase().as_str() {
+        "ins" => Key::Insert,
+        "del" => Key::Delete,
+        "pgup" | "page up" => Key::PageUp,
+        "pgdn" | "page down" => Key::PageDown,
+        _ => Key::from_name(name).or_else(|| Key::from_name(&name.to_ascii_uppercase()))?,
+    };
     Some((parse_modifiers(prefix)?, key))
 }
 
@@ -1022,4 +1202,88 @@ fn key_file_export_creates_sections_and_checks_version() {
     );
     assert!(key_file_export(br#"<keyboard version="2"/>"#, &bindings).is_err());
     assert!(key_file_export(br#"<keyboard version="1"><wheel>"#, &bindings).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn key_file_export_replaces_keyboard_commands_and_preserves_other_bindings() {
+    let original = br#"<keyboard version="1"><commands>
+      <key command="SaveFile" shortcut="F7"/>
+      <key command="SaveFile" shortcut="F8" context="Selection"/>
+      <key command="Copy" shortcut="Alt+Ins"/>
+      <key command="Cut" shortcut="Shift+Del"/>
+      <key command="Zoom" shortcut="F9"><param name="action" value="in"/></key>
+      <key command="Unknown" shortcut="F10"/>
+    </commands></keyboard>"#;
+    let bindings = crate::prefs::Bindings::from([
+        ("SaveFile".into(), Some("Alt+ArrowUp".into())),
+        ("Copy".into(), None),
+        ("ZoomIn".into(), Some("Ctrl+PgUp".into())),
+        ("NewFile".into(), Some("F24".into())),
+    ]);
+    let (xml, omitted) = key_file_export(original, &bindings).unwrap();
+    assert_eq!(omitted, 1);
+    let text = std::str::from_utf8(&xml).unwrap();
+    assert_eq!(text.matches("<commands>").count(), 1);
+    assert!(
+        text.contains(
+            r#"<key command="Zoom" shortcut="Ctrl+PgUp"><param name="action" value="in"/>"#
+        )
+    );
+    let (keys, _) = parse_legacy_shortcuts(&xml).unwrap();
+    let key = |action: &str, chord: &str, context: ShortcutContext| {
+        let (modifiers, key) = parse_shortcut(chord).unwrap();
+        keys.iter()
+            .find(|s| {
+                s.action == action
+                    && s.context == context
+                    && s.key == key
+                    && s.modifiers == modifiers
+            })
+            .map(|s| s.removed)
+    };
+    use ShortcutContext::{Any, Selection};
+    let primary = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    assert_eq!(key("SaveFile", &format!("{primary}+S"), Any), Some(true));
+    assert_eq!(key("SaveFile", "F7", Any), Some(true));
+    assert_eq!(key("SaveFile", "F8", Selection), Some(true));
+    assert_eq!(key("SaveFile", "Alt+Up", Any), Some(false));
+    assert_eq!(key("Copy", &format!("{primary}+C"), Any), Some(true));
+    assert_eq!(key("Copy", &format!("{primary}+Ins"), Any), Some(true));
+    assert_eq!(key("Copy", "Alt+Ins", Any), Some(true));
+    assert_eq!(key("ZoomIn", "F9", Any), Some(true));
+    assert_eq!(key("ZoomIn", "Ctrl+PageUp", Any), Some(false));
+    assert_eq!(key("Cut", "Shift+Delete", Any), Some(false));
+    assert_eq!(key("Unknown", "F10", Any), Some(false));
+    assert!(
+        keys.iter()
+            .filter(|s| s.action == "Copy")
+            .all(|s| s.removed)
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn key_file_export_creates_keyboard_group_and_keeps_latest_override() {
+    let bindings = crate::prefs::Bindings::from([("SaveFileAs".into(), Some("F7".into()))]);
+    let (xml, omitted) = key_file_export(&[], &bindings).unwrap();
+    assert_eq!(omitted, 0);
+    let (keys, _) = parse_legacy_shortcuts(&xml).unwrap();
+    assert!(
+        keys.iter()
+            .any(|s| s.action == "SaveFileAs" && s.key == Key::F7 && !s.removed)
+    );
+    let (keys, _) = parse_legacy_shortcuts(
+        br#"<keyboard version="1"><commands>
+      <key command="SaveFile" shortcut="F7" removed="true"/>
+      <key command="SaveFile" shortcut="F7"/>
+    </commands></keyboard>"#,
+    )
+    .unwrap();
+    assert_eq!(keys.len(), 1);
+    assert!(!keys[0].removed);
 }
