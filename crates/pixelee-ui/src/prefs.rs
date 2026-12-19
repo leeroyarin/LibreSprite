@@ -430,39 +430,50 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft, tools: &[Box<dyn pixele
         }
     }
     ui.separator();
-    ui.label("Quick eyedropper");
-    let picker = draft.bindings.get(QUICK_PICKER).cloned();
-    egui::ComboBox::from_id_salt(QUICK_PICKER)
-        .selected_text(profile_binding_label(picker.as_ref()))
-        .show_ui(ui, |ui| {
-            if ui
-                .selectable_label(picker.is_none(), "Use key file")
-                .clicked()
-            {
-                draft.bindings.remove(QUICK_PICKER);
-            }
-            if ui
-                .selectable_label(picker == Some(None), "Disabled")
-                .clicked()
-            {
-                draft.bindings.insert(QUICK_PICKER.into(), None);
-            }
-            if ui
-                .selectable_label(
-                    picker.as_ref().and_then(Option::as_deref) == Some("Alt"),
-                    "Alt",
-                )
-                .clicked()
-            {
-                draft
-                    .bindings
-                    .insert(QUICK_PICKER.into(), Some("Alt".into()));
-            }
-        })
-        .response
-        .on_hover_text(
-            "Hold the shortcut when pressing on the canvas to sample color for that gesture.",
-        );
+    for (tool, label, tooltip) in [
+        (
+            QuickTool::Eyedropper,
+            "Quick eyedropper",
+            "Hold the shortcut when pressing on the canvas to sample color.",
+        ),
+        (
+            QuickTool::Move,
+            "Quick move",
+            "Hold the shortcut at the start of a drag to move the cel or timeline selection.",
+        ),
+    ] {
+        let id = tool.binding_id();
+        let chord = tool.legacy_default();
+        ui.label(label);
+        let active = draft.bindings.get(id).cloned();
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(profile_binding_label(active.as_ref()))
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(active.is_none(), "Use key file")
+                    .clicked()
+                {
+                    draft.bindings.remove(id);
+                }
+                if ui
+                    .selectable_label(active == Some(None), "Disabled")
+                    .clicked()
+                {
+                    draft.bindings.insert(id.into(), None);
+                }
+                if ui
+                    .selectable_label(
+                        active.as_ref().and_then(Option::as_deref) == Some(chord),
+                        chord,
+                    )
+                    .clicked()
+                {
+                    draft.bindings.insert(id.into(), Some(chord.into()));
+                }
+            })
+            .response
+            .on_hover_text(tooltip);
+    }
 }
 
 fn profile_binding_label(binding: Option<&Option<String>>) -> &str {
@@ -473,7 +484,37 @@ fn profile_binding_label(binding: Option<&Option<String>>) -> &str {
     }
 }
 
-pub(crate) const QUICK_PICKER: &str = "QuickEyedropper";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuickTool {
+    Eyedropper,
+    Move,
+}
+
+impl QuickTool {
+    pub(crate) const OPTIONS: [Self; 2] = [Self::Eyedropper, Self::Move];
+
+    pub(crate) fn binding_id(self) -> &'static str {
+        match self {
+            Self::Eyedropper => "QuickEyedropper",
+            Self::Move => "QuickMove",
+        }
+    }
+
+    pub(crate) fn tool_id(self) -> &'static str {
+        match self {
+            Self::Eyedropper => "eyedropper",
+            Self::Move => "move",
+        }
+    }
+
+    pub(crate) fn legacy_default(self) -> &'static str {
+        match self {
+            Self::Eyedropper => "Alt",
+            Self::Move if cfg!(target_os = "macos") => "Cmd",
+            Self::Move => "Ctrl",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DragValue {

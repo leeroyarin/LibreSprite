@@ -3669,18 +3669,35 @@ impl Editor {
         }
     }
 
-    fn canvas_tool_for_modifiers(&self, modifiers: Modifiers) -> usize {
-        if modifiers.matches_exact(Modifiers::ALT)
-            && self
-                .bindings
-                .get(crate::prefs::QUICK_PICKER)
-                .and_then(Option::as_deref)
-                == Some("Alt")
-            && let Some(tool) = self.tools.iter().position(|tool| tool.id() == "eyedropper")
+    fn canvas_tool_for_input(&self, input: &egui::InputState) -> usize {
+        use crate::prefs::QuickTool;
+        use crate::profile::{PointerAction, quick_tool_shortcut};
+        // Selection tools use Ctrl for the selection gesture in the legacy key map.
+        if self.tools[self.tool].group() == pixelee_editor::ToolGroup::Selection
+            && input.modifiers.matches_exact(Modifiers::CTRL)
         {
-            return tool;
+            return self.tool;
         }
-        self.tool
+        QuickTool::OPTIONS
+            .into_iter()
+            .find(|&tool| match self.bindings.get(tool.binding_id()) {
+                Some(binding) => binding
+                    .as_deref()
+                    .and_then(|text| quick_tool_shortcut(tool, text))
+                    .is_some_and(|shortcut| shortcut.matches(input, input.modifiers)),
+                None => self.profile.as_ref().is_some_and(|profile| {
+                    profile.pointer_shortcuts.iter().any(|shortcut| {
+                        shortcut.action == PointerAction::QuickTool(tool)
+                            && shortcut.matches(input, input.modifiers)
+                    })
+                }),
+            })
+            .and_then(|tool| {
+                self.tools
+                    .iter()
+                    .position(|item| item.id() == tool.tool_id())
+            })
+            .unwrap_or(self.tool)
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
@@ -4004,21 +4021,7 @@ impl Editor {
                     .then_some(tool)
                 });
                 if self.canvas_button.is_some() {
-                    self.canvas_tool = Some(ui.input(|input| {
-                        if !self.bindings.contains_key(crate::prefs::QUICK_PICKER)
-                            && self.profile.as_ref().is_some_and(|profile| {
-                                profile.pointer_shortcuts.iter().any(|shortcut| {
-                                    shortcut.action == crate::profile::PointerAction::Eyedropper
-                                        && shortcut.matches(input, input.modifiers)
-                                })
-                            })
-                            && let Some(tool) =
-                                self.tools.iter().position(|tool| tool.id() == "eyedropper")
-                        {
-                            return tool;
-                        }
-                        self.canvas_tool_for_modifiers(input.modifiers)
-                    }));
+                    self.canvas_tool = Some(ui.input(|input| self.canvas_tool_for_input(input)));
                 }
             }
             if self.canvas_button.is_some() {
@@ -6105,23 +6108,101 @@ mod tests {
 
     #[test]
     fn quick_eyedropper_keeps_the_selected_tool() {
+        use crate::prefs::QuickTool;
         let mut editor = test_editor(Vec::new());
         editor.new_document();
+        let ctx = egui::Context::default();
         let selected = editor.tool;
-        assert_eq!(editor.canvas_tool_for_modifiers(Modifiers::ALT), selected);
-        editor
-            .bindings
-            .insert(crate::prefs::QUICK_PICKER.into(), Some("Alt".into()));
-        let picker = editor.canvas_tool_for_modifiers(Modifiers::ALT);
-        assert_eq!(editor.tools[picker].id(), "eyedropper");
-        assert_eq!(
-            editor.canvas_tool_for_modifiers(Modifiers::ALT | Modifiers::SHIFT),
-            selected
+        let choose = |editor: &Editor, modifiers| {
+            let mut chosen = selected;
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::ModifiersChanged(modifiers)],
+                    ..Default::default()
+                },
+                |_| chosen = ctx.input(|input| editor.canvas_tool_for_input(input)),
+            )
+            .textures_delta
+            .clear();
+            chosen
+        };
+        assert_eq!(choose(&editor, Modifiers::ALT), selected);
+        editor.bindings.insert(
+            QuickTool::Eyedropper.binding_id().into(),
+            Some("Alt".into()),
         );
+        let picker = choose(&editor, Modifiers::ALT);
+        assert_eq!(editor.tools[picker].id(), "eyedropper");
+        assert_eq!(choose(&editor, Modifiers::ALT | Modifiers::SHIFT), selected);
         editor.canvas_tool = Some(picker);
         editor.finish_gesture();
         assert_eq!(editor.canvas_tool, None);
         assert_eq!(editor.tool, selected);
+    }
+
+    #[test]
+    fn quick_move_routes_one_undoable_cel_gesture_and_honors_local_disable() {
+        use crate::prefs::QuickTool;
+        let mut editor = test_editor(Vec::new());
+        editor.new_document();
+        editor.colors.set_foreground([200, 30, 70, 255]);
+        editor.draw_to((1, 1));
+        editor.finish_gesture();
+        let selected = editor.tool;
+        let folder = tempfile::tempdir().unwrap();
+        let profile_path = folder.path().join("profile");
+        fs::create_dir_all(&profile_path).unwrap();
+        fs::write(
+            profile_path.join("user.aseprite-keys"),
+            br#"<keyboard version="1"><quicktools><key tool="move" shortcut="Ctrl"/></quicktools></keyboard>"#,
+        ).unwrap();
+        editor.profile = Some(
+            crate::profile::Profile::load_at(profile_path, &folder.path().join("missing")).unwrap(),
+        );
+        let ctx = egui::Context::default();
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::ModifiersChanged(Modifiers::CTRL)],
+                ..Default::default()
+            },
+            |_| {
+                let tool = ctx.input(|input| editor.canvas_tool_for_input(input));
+                assert_eq!(editor.tools[tool].id(), "move");
+                editor.canvas_button = Some(ToolButton::Primary);
+                editor.canvas_tool = Some(tool);
+                editor.draw_to((1, 1));
+                editor.draw_to((3, 2));
+                editor.finish_gesture();
+                assert_eq!(editor.tool, selected);
+                assert!(editor.canvas_tool.is_none());
+                editor
+                    .bindings
+                    .insert(QuickTool::Move.binding_id().into(), None);
+                assert_eq!(
+                    ctx.input(|input| editor.canvas_tool_for_input(input)),
+                    selected
+                );
+                editor.bindings.remove(QuickTool::Move.binding_id());
+                editor.tool = editor
+                    .tools
+                    .iter()
+                    .position(|tool| tool.group() == pixelee_editor::ToolGroup::Selection)
+                    .unwrap();
+                assert_eq!(
+                    ctx.input(|input| editor.canvas_tool_for_input(input)),
+                    editor.tool
+                );
+            },
+        )
+        .textures_delta
+        .clear();
+        let rendered =
+            |editor: &Editor| editor.doc().editor.sprite().render(0, None, false).unwrap();
+        assert_eq!(rendered(&editor).pixel(3, 2).unwrap(), &[200, 30, 70, 255]);
+        assert_eq!(rendered(&editor).pixel(1, 1).unwrap()[3], 0);
+        editor.undo(false);
+        assert_eq!(rendered(&editor).pixel(1, 1).unwrap(), &[200, 30, 70, 255]);
+        assert_eq!(rendered(&editor).pixel(3, 2).unwrap()[3], 0);
     }
 
     #[test]

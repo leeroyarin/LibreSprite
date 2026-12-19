@@ -25,7 +25,7 @@ pub struct Profile {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PointerAction {
-    Eyedropper,
+    QuickTool(crate::prefs::QuickTool),
     WheelZoom,
     WheelHorizontal,
     WheelVertical,
@@ -558,7 +558,7 @@ fn export_tool_bindings(
 impl ExportRecord {
     fn group(&self) -> &'static str {
         match self.shortcut.action {
-            PointerAction::Eyedropper => "quicktools",
+            PointerAction::QuickTool(_) => "quicktools",
             PointerAction::Drag(..) => "drag",
             _ => "wheel",
         }
@@ -568,7 +568,7 @@ impl ExportRecord {
         use crate::prefs::DragValue;
         use quick_xml::events::{BytesStart, Event};
         let (attribute, action) = match self.shortcut.action {
-            PointerAction::Eyedropper => ("tool", "eyedropper"),
+            PointerAction::QuickTool(tool) => ("tool", tool.tool_id()),
             PointerAction::Drag(DragValue::BrushSize, _) => ("action", "BrushSize"),
             PointerAction::Drag(DragValue::BrushAngle, _) => ("action", "BrushAngle"),
             PointerAction::Drag(DragValue::Zoom, _) | PointerAction::WheelZoom => {
@@ -602,7 +602,7 @@ impl ExportRecord {
 }
 
 fn key_file_export(original: &[u8], bindings: &crate::prefs::Bindings) -> Result<(Vec<u8>, usize)> {
-    use crate::prefs::{DragValue, QUICK_PICKER};
+    use crate::prefs::{DragValue, QuickTool};
     let (commands, imported) = parse_legacy_shortcuts(original)?;
     let mut records = Vec::new();
     let mut represented = 0;
@@ -669,16 +669,19 @@ fn key_file_export(original: &[u8], bindings: &crate::prefs::Bindings) -> Result
         );
         represented += 1;
     }
-    if let Some(binding) = bindings.get(QUICK_PICKER) {
+    for tool in QuickTool::OPTIONS {
+        let Some(binding) = bindings.get(tool.binding_id()) else {
+            continue;
+        };
         let shortcut = binding
             .as_deref()
-            .and_then(|text| pointer_shortcut("quicktools", "eyedropper", text, None));
+            .and_then(|text| quick_tool_shortcut(tool, text));
         if binding.is_none() || shortcut.is_some() {
             replace(
                 exact,
-                PointerAction::Eyedropper,
+                PointerAction::QuickTool(tool),
                 shortcut,
-                pointer_shortcut("quicktools", "eyedropper", "Alt", None),
+                quick_tool_shortcut(tool, tool.legacy_default()),
             );
             represented += 1;
         }
@@ -971,7 +974,12 @@ fn pointer_shortcut(
 ) -> Option<PointerShortcut> {
     use crate::prefs::DragValue;
     let action = match (group, action) {
-        ("quicktools", "eyedropper") => PointerAction::Eyedropper,
+        ("quicktools", id) => {
+            let tool = crate::prefs::QuickTool::OPTIONS
+                .into_iter()
+                .find(|tool| tool.tool_id() == id)?;
+            return quick_tool_shortcut(tool, text);
+        }
         ("wheel", "Zoom") => PointerAction::WheelZoom,
         ("wheel", "HScroll") => PointerAction::WheelHorizontal,
         ("wheel", "VScroll") => PointerAction::WheelVertical,
@@ -990,6 +998,20 @@ fn pointer_shortcut(
         }
         _ => return None,
     };
+    held_key(action, text)
+}
+
+pub(crate) fn quick_tool_shortcut(
+    tool: crate::prefs::QuickTool,
+    text: &str,
+) -> Option<PointerShortcut> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    held_key(PointerAction::QuickTool(tool), text)
+}
+
+fn held_key(action: PointerAction, text: &str) -> Option<PointerShortcut> {
     let (modifiers, key) = if let Some(modifiers) = parse_modifiers(text.trim()) {
         (modifiers, None)
     } else {
@@ -1274,7 +1296,7 @@ fn key_file_schema_imports_pointer_sections_and_removal() {
                 key: Some(Key::Space)
             },
             PointerShortcut {
-                action: PointerAction::Eyedropper,
+                action: PointerAction::QuickTool(crate::prefs::QuickTool::Eyedropper),
                 modifiers: Modifiers::ALT,
                 key: Some(Key::E)
             },
@@ -1285,12 +1307,15 @@ fn key_file_schema_imports_pointer_sections_and_removal() {
 #[cfg(test)]
 #[test]
 fn key_file_export_round_trips_pointer_overrides_and_preserves_other_records() {
-    use crate::prefs::{DragValue, QUICK_PICKER};
+    use crate::prefs::{DragValue, QuickTool};
     let original = br#"<keyboard version="1">
       <commands><key command="SaveFile" shortcut="F7"/></commands>
       <actions><key action="CopySelection" context="TranslatingSelection" shortcut="Ctrl"/></actions>
       <wheel><key action="VScroll" shortcut=""/></wheel>
-      <quicktools><key tool="eyedropper" shortcut="Shift+E"/></quicktools>
+      <quicktools>
+        <key tool="eyedropper" shortcut="Shift+E"/>
+        <key tool="move" shortcut="Ctrl" mac="Cmd"/>
+      </quicktools>
       <drag><key action="BrushSize" vector="8,0" shortcut="Alt+Shift"/></drag>
     </keyboard>"#;
     let bindings = crate::prefs::Bindings::from([
@@ -1298,7 +1323,8 @@ fn key_file_export_round_trips_pointer_overrides_and_preserves_other_records() {
             DragValue::BrushSize.id().into(),
             Some("Ctrl+Alt+Vertical".into()),
         ),
-        (QUICK_PICKER.into(), None),
+        (QuickTool::Eyedropper.binding_id().into(), None),
+        (QuickTool::Move.binding_id().into(), Some("Shift+V".into())),
         ("ZoomIn".into(), Some("Alt+Wheel Up".into())),
         ("ZoomOut".into(), Some("Alt+Wheel Down".into())),
         ("ShowGrid".into(), Some("Mouse X1".into())),
@@ -1313,8 +1339,12 @@ fn key_file_export_round_trips_pointer_overrides_and_preserves_other_records() {
     assert!(
         pointer
             .iter()
-            .all(|binding| binding.action != PointerAction::Eyedropper)
+            .all(|binding| binding.action != PointerAction::QuickTool(QuickTool::Eyedropper))
     );
+    assert!(pointer.contains(&quick_tool_shortcut(QuickTool::Move, "Shift+V").unwrap()));
+    assert!(!pointer.contains(
+        &quick_tool_shortcut(QuickTool::Move, QuickTool::Move.legacy_default()).unwrap()
+    ));
     assert!(pointer.contains(&pointer_shortcut("wheel", "Zoom", "Alt", None).unwrap()));
     assert!(pointer.contains(&pointer_shortcut("wheel", "VScroll", "", None).unwrap()));
     let drags: Vec<_> = pointer
@@ -1330,8 +1360,10 @@ fn key_file_export_round_trips_pointer_overrides_and_preserves_other_records() {
 #[cfg(test)]
 #[test]
 fn key_file_export_creates_sections_and_checks_version() {
-    let bindings =
-        crate::prefs::Bindings::from([(crate::prefs::QUICK_PICKER.into(), Some("Alt".into()))]);
+    let bindings = crate::prefs::Bindings::from([(
+        crate::prefs::QuickTool::Eyedropper.binding_id().into(),
+        Some("Alt".into()),
+    )]);
     let (xml, omitted) = key_file_export(&[], &bindings).unwrap();
     assert_eq!(omitted, 0);
     let (_, pointer) = parse_legacy_shortcuts(&xml).unwrap();
