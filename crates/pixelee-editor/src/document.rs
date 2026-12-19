@@ -17,8 +17,8 @@ use crate::{
 use pixelee_codecs::{Project, Result};
 use pixelee_core::ink::wrap;
 use pixelee_core::{
-    Brush, CelRange, CelRef, CelTarget, Image, Layer, LayerId, Mask, Rect, Rgba, SelectionMode,
-    Sprite, TileEntry, TiledMode,
+    Brush, CelRange, CelRef, CelTarget, Depth, Image, Layer, LayerId, Mask, RangeKind, Rect, Rgba,
+    SelectionMode, Sprite, TileEntry, TiledMode,
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -161,6 +161,39 @@ impl Document {
             .layer(layer)
             .map(Layer::id)
             .or_else(|| first_layer(self.sprite()));
+    }
+
+    /// Finds the foremost visible image cel under a Move press, using LibreSprite's
+    /// alpha threshold. Multi-cel and layer or frame ranges retain their targets.
+    pub fn move_layer_at(&self, at: Point) -> Option<LayerId> {
+        if self.holds_site()
+            || self.range.as_ref().is_some_and(|range| {
+                range.kind() != RangeKind::Cels
+                    || range.selected_layers().len() != 1
+                    || range.selected_frames().len() != 1
+            })
+        {
+            return None;
+        }
+
+        let sprite = self.sprite();
+        sprite.layer_states().into_iter().rev().find_map(|state| {
+            if !state.visible {
+                return None;
+            }
+            let id = state.layer.id();
+            let cel = sprite.cel(self.frame, id)?;
+            let image = sprite.image(self.frame, id)?;
+            let x = u16::try_from(i32::from(at.0) - i32::from(cel.x)).ok()?;
+            let y = u16::try_from(i32::from(at.1) - i32::from(cel.y)).ok()?;
+            let pixel = image.pixel(x, y)?;
+            let opaque = match image.depth() {
+                Depth::Rgba => pixel[3] >= 128,
+                Depth::Grayscale => pixel[1] >= 128,
+                Depth::Indexed => pixel[0] != sprite.transparent,
+            };
+            opaque.then_some(id)
+        })
     }
 
     /// Selects a rectangle, or deselects. Each change is an undo step.

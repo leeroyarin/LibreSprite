@@ -127,6 +127,40 @@ fn a_selection_tool_press_inside_the_selection_moves_its_pixels() {
 }
 
 #[test]
+fn auto_layer_pick_uses_visible_cel_pixels_and_preserves_ranges() {
+    let mut sprite = Sprite::empty(8, 8, Depth::Rgba).unwrap();
+    sprite.append_frame(100).unwrap();
+    let bottom = sprite.add_image_layer().unwrap();
+    let top = sprite.add_image_layer().unwrap();
+    sprite
+        .paint_native(0, bottom, &[((2, 1), RED), ((3, 1), RED)])
+        .unwrap();
+    sprite
+        .paint_native(
+            0,
+            top,
+            &[((2, 1), [0, 255, 0, 127]), ((3, 1), [0, 255, 0, 128])],
+        )
+        .unwrap();
+    let mut document = Document::new(Project::new(sprite));
+    document.set_layer(bottom);
+    assert_eq!(document.move_layer_at((2, 1)), Some(bottom));
+    assert_eq!(document.move_layer_at((3, 1)), Some(top));
+    assert_eq!(document.move_layer_at((7, 7)), None);
+    assert_eq!(document.layer(), Some(bottom));
+
+    document.set_range(Some(pixelee_core::CelRange::of_cels([bottom, top], [0])));
+    assert_eq!(document.move_layer_at((3, 1)), None);
+    document.set_range(Some(pixelee_core::CelRange::of_layers([bottom])));
+    assert_eq!(document.move_layer_at((3, 1)), None);
+    document.set_range(Some(pixelee_core::CelRange::of_cels([bottom], [0])));
+    assert_eq!(document.move_layer_at((3, 1)), Some(top));
+
+    document.set_layer_visible(top, false).unwrap();
+    assert_eq!(document.move_layer_at((3, 1)), Some(bottom));
+}
+
+#[test]
 fn floating_move_snaps_the_selection_origin_and_can_unsnap_mid_drag() {
     let (mut document, layer) = open(16, 16, &square(3, 4));
     document.set_selection(Some(rect(3, 4, 2, 2)));

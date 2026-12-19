@@ -4097,11 +4097,22 @@ impl Editor {
                         && self.doc().editor.mask().is_some_and(|mask| {
                             mask.contains(i32::from(pixel.0), i32::from(pixel.1))
                         });
-                    self.canvas_tool = Some(if moving_selection {
+                    let tool = if moving_selection {
                         self.tool
                     } else {
                         ui.input(|input| self.canvas_tool_for_input(input))
-                    });
+                    };
+                    self.canvas_tool = Some(tool);
+                    if self.tools[tool].id() == "move"
+                        && ui.input(|input| {
+                            self.action_modifier_active(
+                                crate::prefs::ActionModifier::AutoSelectLayer,
+                                input,
+                            )
+                        })
+                    {
+                        self.pick_move_layer(pixel);
+                    }
                 }
             }
             if self.canvas_button.is_some() {
@@ -4204,6 +4215,27 @@ impl Editor {
                 }
             }
         });
+    }
+
+    fn pick_move_layer(&mut self, pixel: Point) {
+        self.sync_range();
+        let editor = &self.doc().editor;
+        let Some(layer) = editor
+            .move_layer_at(pixel)
+            .filter(|&layer| Some(layer) != editor.layer())
+        else {
+            return;
+        };
+        if editor.range().is_some() {
+            let cel = pixelee_core::CelRef {
+                layer,
+                frame: editor.frame(),
+            };
+            self.pick_range(RangePick::Cel(cel), PickMode::Replace);
+        } else {
+            self.doc_mut().editor.set_layer(layer);
+            self.sync_range();
+        }
     }
 
     fn draw_to(&mut self, pixel: Point) {
@@ -6269,6 +6301,49 @@ mod tests {
         assert_eq!(brush.pattern_origin(), (7, 3));
         editor.adjust_drag_value(DragValue::Zoom, 4.0);
         assert!(editor.view().view.zoom > zoom);
+    }
+
+    #[test]
+    fn move_layer_pick_retargets_the_single_timeline_cel() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("layers.ase");
+        let mut sprite = Sprite::empty(8, 8, Depth::Rgba).unwrap();
+        sprite.append_frame(100).unwrap();
+        let bottom = sprite.add_image_layer().unwrap();
+        let top = sprite.add_image_layer().unwrap();
+        let red = [255, 0, 0, 255];
+        let green = [0, 255, 0, 255];
+        sprite.paint_native(0, bottom, &[((1, 1), red)]).unwrap();
+        sprite.paint_native(0, top, &[((1, 1), green)]).unwrap();
+        Project::new(sprite).save(&path).unwrap();
+        let mut editor = test_editor(vec![path]);
+        editor.timeline_visible = true;
+        let pick = RangePick::Cel(pixelee_core::CelRef {
+            layer: bottom,
+            frame: 0,
+        });
+        editor.pick_range(pick, PickMode::Replace);
+        editor.pick_move_layer((1, 1));
+        assert_eq!(editor.doc().editor.layer(), Some(top));
+        let range = editor.doc().editor.range().unwrap();
+        assert_eq!(
+            range.selected_layers().iter().copied().collect::<Vec<_>>(),
+            [top]
+        );
+        editor.tool = editor
+            .tools
+            .iter()
+            .position(|tool| tool.id() == "move")
+            .unwrap();
+        editor.draw_to((1, 1));
+        editor.draw_to((3, 1));
+        editor.finish_gesture();
+        let render = |editor: &Editor| editor.doc().editor.sprite().render(0, None, false).unwrap();
+        assert_eq!(render(&editor).pixel(1, 1).unwrap(), &red);
+        assert_eq!(render(&editor).pixel(3, 1).unwrap(), &green);
+        editor.undo(false);
+        assert_eq!(render(&editor).pixel(1, 1).unwrap(), &green);
+        assert_eq!(render(&editor).pixel(3, 1).unwrap()[3], 0);
     }
 
     #[test]

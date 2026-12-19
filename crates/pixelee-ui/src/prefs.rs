@@ -504,7 +504,7 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft, tools: &[Box<dyn pixele
                         {
                             draft.bindings.insert(id.into(), None);
                         }
-                        for chord in ["Ctrl", "Alt", "Shift", "Shift+Alt", "Ctrl+Shift"] {
+                        for chord in ["Ctrl", "Cmd", "Alt", "Shift", "Shift+Alt", "Ctrl+Shift"] {
                             if ui
                                 .selectable_label(
                                     active.as_ref().and_then(Option::as_deref) == Some(chord),
@@ -547,6 +547,7 @@ pub(crate) enum ActionModifier {
     SubtractSelection,
     LockAxis,
     SnapToGrid,
+    AutoSelectLayer,
     AngleSnap,
     MaintainAspect,
     ScaleFromPivot,
@@ -555,12 +556,13 @@ pub(crate) enum ActionModifier {
 }
 
 impl ActionModifier {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::CopySelection,
         Self::AddSelection,
         Self::SubtractSelection,
         Self::LockAxis,
         Self::SnapToGrid,
+        Self::AutoSelectLayer,
         Self::AngleSnap,
         Self::MaintainAspect,
         Self::ScaleFromPivot,
@@ -585,6 +587,15 @@ impl ActionModifier {
             }
             Self::LockAxis => ("LockAxis", "Lock movement to one axis", "Shift"),
             Self::SnapToGrid => ("SnapToGrid", "Snap moved selection to grid", "Alt"),
+            Self::AutoSelectLayer => (
+                "AutoSelectLayer",
+                "Select layer at start of Move",
+                if cfg!(target_os = "macos") {
+                    "Cmd"
+                } else {
+                    "Ctrl"
+                },
+            ),
             Self::AngleSnap => ("AngleSnap", "Snap rotation angle", "Shift"),
             Self::MaintainAspect => (
                 "MaintainAspectRatio",

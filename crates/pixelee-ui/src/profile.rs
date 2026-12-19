@@ -1678,7 +1678,7 @@ fn hand_shortcut_export_replaces_or_removes_the_default_space() {
 #[cfg(test)]
 #[test]
 fn action_key_file_replaces_and_disables_recognized_modifiers() {
-    use crate::prefs::ActionModifier::{AngleSnap, LockAxis, SnapToGrid};
+    use crate::prefs::ActionModifier::{AngleSnap, AutoSelectLayer, LockAxis, SnapToGrid};
     let original = br#"<keyboard version="1"><actions>
         <key action="LockAxis" shortcut="Shift" removed="true"/>
         <key action="LockAxis" shortcut="F7"/>
@@ -1689,6 +1689,7 @@ fn action_key_file_replaces_and_disables_recognized_modifiers() {
         (LockAxis.details().0.into(), Some("Ctrl+F6".into())),
         (AngleSnap.details().0.into(), None),
         (SnapToGrid.binding_id().into(), Some("F6".into())),
+        (AutoSelectLayer.binding_id().into(), Some("Alt".into())),
     ]);
     let (xml, omitted) = key_file_export(original, &bindings).unwrap();
     assert_eq!(omitted, 0);
@@ -1708,6 +1709,10 @@ fn action_key_file_replaces_and_disables_recognized_modifiers() {
         [action_modifier_shortcut(LockAxis, "Ctrl+F6").unwrap()]
     );
     assert!(actions(&xml, AngleSnap).is_empty());
+    assert_eq!(
+        actions(&xml, AutoSelectLayer),
+        [action_modifier_shortcut(AutoSelectLayer, "Alt").unwrap()]
+    );
     assert_ne!(SnapToGrid.binding_id(), SnapToGrid.details().0);
     assert_eq!(
         actions(&xml, SnapToGrid),
