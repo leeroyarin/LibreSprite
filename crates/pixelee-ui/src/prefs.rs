@@ -38,6 +38,8 @@ pub(crate) type Bindings = BTreeMap<String, Option<String>>;
 pub(crate) struct Draft {
     pub(crate) preferences: Preferences,
     pub(crate) bindings: Bindings,
+    pub(crate) export_keys: bool,
+    pub(crate) export_key_status: Option<String>,
     selected: usize,
     shortcut_page: bool,
     recording: bool,
@@ -50,6 +52,8 @@ impl Draft {
         Self {
             preferences,
             bindings,
+            export_keys: false,
+            export_key_status: None,
             selected: 0,
             shortcut_page: false,
             recording: false,
@@ -100,6 +104,12 @@ pub(crate) fn show(
         });
         if modal.shortcut_page {
             shortcut_editor(ui, modal);
+            if ui.button("Export key file").on_hover_text("Save compatible pointer bindings and existing profile shortcuts to an Aseprite key file.").clicked() {
+                modal.export_keys = true;
+            }
+            if let Some(status) = &modal.export_key_status {
+                ui.label(status);
+            }
         } else {
             general(ui, &mut modal.preferences, imported_skin);
         }
@@ -482,7 +492,7 @@ pub(crate) fn wheel_binding(event: &egui::Event) -> Option<String> {
     Some(format_binding(*modifiers, name))
 }
 
-fn format_binding(modifiers: egui::Modifiers, name: &str) -> String {
+pub(crate) fn format_binding(modifiers: egui::Modifiers, name: &str) -> String {
     let mut text = String::new();
     for (pressed, prefix) in [
         (modifiers.ctrl, "Ctrl+"),

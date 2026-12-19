@@ -4730,6 +4730,32 @@ impl Editor {
                 }
             }
         }
+        if let Some(draft) = self.preferences_dialog.as_mut()
+            && std::mem::take(&mut draft.export_keys)
+        {
+            let mut picker = rfd::FileDialog::new()
+                .add_filter("Aseprite keyboard shortcuts", &["aseprite-keys"])
+                .set_file_name("pixelee.aseprite-keys");
+            if let Some(window) = window {
+                picker = picker.set_parent(window);
+            }
+            if let Some(path) = picker.save_file() {
+                let path = path.with_extension("aseprite-keys");
+                draft.export_key_status = Some(
+                    match crate::profile::export_key_file(
+                        self.profile.as_ref(),
+                        &path,
+                        &draft.bindings,
+                    ) {
+                        Ok(0) => "Key file exported.".into(),
+                        Ok(omitted) => {
+                            format!("Key file exported. {omitted} Pixelee overrides were omitted.")
+                        }
+                        Err(error) => format!("Could not export the key file. {error}"),
+                    },
+                );
+            }
+        }
         crate::dialogs::about(&ctx, &mut self.about_open);
         self.script_run_ui(&ctx);
         self.grid_settings_dialog(&ctx);

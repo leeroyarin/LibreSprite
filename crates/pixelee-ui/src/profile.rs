@@ -222,6 +222,259 @@ impl Profile {
     }
 }
 
+/// Exports v1-compatible pointer overrides and preserves existing XML records.
+pub(crate) fn export_key_file(
+    profile: Option<&Profile>,
+    destination: &Path,
+    bindings: &crate::prefs::Bindings,
+) -> Result<usize> {
+    let original = if let Some(profile) = profile {
+        let source = profile.path.join("user.aseprite-keys");
+        if crate::files::same_path(&source, destination) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Choose a different file from the active profile",
+            )
+            .into());
+        }
+        match read(&source) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        Vec::new()
+    };
+    let (bytes, omitted) = key_file_export(&original, bindings)?;
+    pixelee_codecs::atomic_write(destination, |file| Ok(file.write_all(&bytes)?))?;
+    Ok(omitted)
+}
+
+struct ExportRecord {
+    shortcut: PointerShortcut,
+    removed: bool,
+}
+
+impl ExportRecord {
+    fn group(&self) -> &'static str {
+        match self.shortcut.action {
+            PointerAction::Eyedropper => "quicktools",
+            PointerAction::Drag(..) => "drag",
+            _ => "wheel",
+        }
+    }
+
+    fn write(&self, writer: &mut quick_xml::Writer<Vec<u8>>) -> io::Result<()> {
+        use crate::prefs::DragValue;
+        use quick_xml::events::{BytesStart, Event};
+        let (attribute, action) = match self.shortcut.action {
+            PointerAction::Eyedropper => ("tool", "eyedropper"),
+            PointerAction::Drag(DragValue::BrushSize, _) => ("action", "BrushSize"),
+            PointerAction::Drag(DragValue::BrushAngle, _) => ("action", "BrushAngle"),
+            PointerAction::Drag(DragValue::Zoom, _) | PointerAction::WheelZoom => {
+                ("action", "Zoom")
+            }
+            PointerAction::WheelHorizontal => ("action", "HScroll"),
+            PointerAction::WheelVertical => ("action", "VScroll"),
+        };
+        let mut key = BytesStart::new("key");
+        key.push_attribute((attribute, action));
+        let held = crate::prefs::format_binding(
+            self.shortcut.modifiers,
+            self.shortcut.key.map_or("", Key::name),
+        );
+        let held = if self.shortcut.key.is_none() {
+            held.trim_end_matches('+')
+        } else {
+            held.as_str()
+        };
+        key.push_attribute(("shortcut", held));
+        let vector;
+        if let PointerAction::Drag(_, motion) = self.shortcut.action {
+            vector = format!("{},{}", motion.x, motion.y);
+            key.push_attribute(("vector", vector.as_str()));
+        }
+        if self.removed {
+            key.push_attribute(("removed", "true"));
+        }
+        writer.write_event(Event::Empty(key))
+    }
+}
+
+fn key_file_export(original: &[u8], bindings: &crate::prefs::Bindings) -> Result<(Vec<u8>, usize)> {
+    use crate::prefs::{DragValue, QUICK_PICKER};
+    let (_, imported) = parse_legacy_shortcuts(original)?;
+    let mut records = Vec::new();
+    let mut represented = 0;
+    let mut replace = |matches: fn(PointerAction, PointerAction) -> bool,
+                       action: PointerAction,
+                       shortcut: Option<PointerShortcut>,
+                       default: Option<PointerShortcut>| {
+        for old in imported.iter().copied().chain(default) {
+            if matches(old.action, action)
+                && Some(old) != shortcut
+                && !records
+                    .iter()
+                    .any(|record: &ExportRecord| record.removed && record.shortcut == old)
+            {
+                records.push(ExportRecord {
+                    shortcut: old,
+                    removed: true,
+                });
+            }
+        }
+        if let Some(shortcut) = shortcut
+            && !imported.contains(&shortcut)
+        {
+            records.push(ExportRecord {
+                shortcut,
+                removed: false,
+            });
+        }
+    };
+    let exact = |left, right| left == right;
+    let same_drag = |left, right| matches!((left, right), (PointerAction::Drag(a, _), PointerAction::Drag(b, _)) if a == b);
+    for (target, action) in [
+        (DragValue::BrushSize, "BrushSize"),
+        (DragValue::BrushAngle, "BrushAngle"),
+        (DragValue::Zoom, "Zoom"),
+    ] {
+        let Some(binding) = bindings.get(target.id()) else {
+            continue;
+        };
+        let shortcut = if let Some(binding) = binding {
+            let Some((held, axis)) = binding.rsplit_once('+') else {
+                continue;
+            };
+            let vector = match axis {
+                "Horizontal" => "4,0",
+                "Vertical" => "0,-4",
+                _ => continue,
+            };
+            let Some(shortcut) = pointer_shortcut("drag", action, held, Some(vector)) else {
+                continue;
+            };
+            Some(shortcut)
+        } else {
+            None
+        };
+        let default = (target == DragValue::BrushSize)
+            .then(|| pointer_shortcut("drag", action, "Ctrl+Alt", Some("4,0")))
+            .flatten();
+        replace(
+            same_drag,
+            PointerAction::Drag(target, egui::Vec2::ZERO),
+            shortcut,
+            default,
+        );
+        represented += 1;
+    }
+    if let Some(binding) = bindings.get(QUICK_PICKER) {
+        let shortcut = binding
+            .as_deref()
+            .and_then(|text| pointer_shortcut("quicktools", "eyedropper", text, None));
+        if binding.is_none() || shortcut.is_some() {
+            replace(
+                exact,
+                PointerAction::Eyedropper,
+                shortcut,
+                pointer_shortcut("quicktools", "eyedropper", "Alt", None),
+            );
+            represented += 1;
+        }
+    }
+    // The v1 wheel record represents both directions with one held chord.
+    if let (Some(Some(up)), Some(Some(down))) = (bindings.get("ZoomIn"), bindings.get("ZoomOut"))
+        && let (Some(up), Some(down)) =
+            (up.strip_suffix("Wheel Up"), down.strip_suffix("Wheel Down"))
+        && up == down
+        && let Some(shortcut) = pointer_shortcut("wheel", "Zoom", up.trim_end_matches('+'), None)
+    {
+        replace(exact, PointerAction::WheelZoom, Some(shortcut), None);
+        represented += 2;
+    }
+    let fallback = br#"<keyboard version="1"></keyboard>"#;
+    let input = if original.is_empty() {
+        fallback
+    } else {
+        original
+    };
+    Ok((
+        write_key_file(input, &records)?,
+        bindings.len() - represented,
+    ))
+}
+
+fn write_key_file(input: &[u8], records: &[ExportRecord]) -> Result<Vec<u8>> {
+    use quick_xml::{
+        Reader, Writer,
+        events::{BytesEnd, BytesStart, Event},
+    };
+    let mut xml = Reader::from_reader(input);
+    xml.config_mut().expand_empty_elements = true;
+    let mut writer = Writer::new(Vec::new());
+    let mut depth = 0;
+    let mut written = Vec::new();
+    let mut root = false;
+    loop {
+        let event = xml.read_event()?;
+        match &event {
+            Event::Start(element) => {
+                if depth == 0 {
+                    if root
+                        || element.name().as_ref() != "keyboard"
+                        || element
+                            .try_get_attribute("version")?
+                            .is_none_or(|v| v.value.as_ref() != "1")
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Expected a version 1 keyboard key file",
+                        )
+                        .into());
+                    }
+                    root = true;
+                }
+                depth += 1;
+            }
+            Event::End(element) => {
+                if depth == 2 {
+                    for group in ["quicktools", "wheel", "drag"] {
+                        if element.name().as_ref() == group && !written.contains(&group) {
+                            for record in records.iter().filter(|record| record.group() == group) {
+                                record.write(&mut writer)?;
+                            }
+                            written.push(group);
+                        }
+                    }
+                } else if depth == 1 {
+                    for group in ["quicktools", "wheel", "drag"] {
+                        if !written.contains(&group)
+                            && records.iter().any(|record| record.group() == group)
+                        {
+                            writer.write_event(Event::Start(BytesStart::new(group)))?;
+                            for record in records.iter().filter(|record| record.group() == group) {
+                                record.write(&mut writer)?;
+                            }
+                            writer.write_event(Event::End(BytesEnd::new(group)))?;
+                        }
+                    }
+                }
+                depth -= 1;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        writer.write_event(event)?;
+    }
+    if !root || depth != 0 {
+        return Err(
+            io::Error::new(io::ErrorKind::InvalidData, "Incomplete keyboard key file").into(),
+        );
+    }
+    Ok(writer.into_inner())
+}
+
 fn bindings_from_settings(settings: &Value) -> Result<crate::prefs::Bindings> {
     match settings.get("command_shortcuts") {
         Some(value) => Ok(serde_json::from_value(value.clone())?),
@@ -708,4 +961,65 @@ fn key_file_schema_imports_pointer_sections_and_removal() {
             },
         ]
     );
+}
+
+#[cfg(test)]
+#[test]
+fn key_file_export_round_trips_pointer_overrides_and_preserves_other_records() {
+    use crate::prefs::{DragValue, QUICK_PICKER};
+    let original = br#"<keyboard version="1">
+      <commands><key command="SaveFile" shortcut="F7"/></commands>
+      <actions><key action="CopySelection" context="TranslatingSelection" shortcut="Ctrl"/></actions>
+      <wheel><key action="VScroll" shortcut=""/></wheel>
+      <quicktools><key tool="eyedropper" shortcut="Shift+E"/></quicktools>
+      <drag><key action="BrushSize" vector="8,0" shortcut="Alt+Shift"/></drag>
+    </keyboard>"#;
+    let bindings = crate::prefs::Bindings::from([
+        (
+            DragValue::BrushSize.id().into(),
+            Some("Ctrl+Alt+Vertical".into()),
+        ),
+        (QUICK_PICKER.into(), None),
+        ("ZoomIn".into(), Some("Alt+Wheel Up".into())),
+        ("ZoomOut".into(), Some("Alt+Wheel Down".into())),
+        ("ShowGrid".into(), Some("Mouse X1".into())),
+    ]);
+    let (xml, omitted) = key_file_export(original, &bindings).unwrap();
+    assert_eq!(omitted, 1);
+    let text = std::str::from_utf8(&xml).unwrap();
+    assert!(text.contains("TranslatingSelection"));
+    assert_eq!(text.matches("<wheel>").count(), 1);
+    let (keys, pointer) = parse_legacy_shortcuts(&xml).unwrap();
+    assert_eq!(keys[0].key, Key::F7);
+    assert!(
+        pointer
+            .iter()
+            .all(|binding| binding.action != PointerAction::Eyedropper)
+    );
+    assert!(pointer.contains(&pointer_shortcut("wheel", "Zoom", "Alt", None).unwrap()));
+    assert!(pointer.contains(&pointer_shortcut("wheel", "VScroll", "", None).unwrap()));
+    let drags: Vec<_> = pointer
+        .iter()
+        .filter(|item| matches!(item.action, PointerAction::Drag(..)))
+        .collect();
+    assert_eq!(
+        drags,
+        [&pointer_shortcut("drag", "BrushSize", "Ctrl+Alt", Some("0,-4")).unwrap()]
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn key_file_export_creates_sections_and_checks_version() {
+    let bindings =
+        crate::prefs::Bindings::from([(crate::prefs::QUICK_PICKER.into(), Some("Alt".into()))]);
+    let (xml, omitted) = key_file_export(&[], &bindings).unwrap();
+    assert_eq!(omitted, 0);
+    let (_, pointer) = parse_legacy_shortcuts(&xml).unwrap();
+    assert_eq!(
+        pointer,
+        [pointer_shortcut("quicktools", "eyedropper", "Alt", None).unwrap()]
+    );
+    assert!(key_file_export(br#"<keyboard version="2"/>"#, &bindings).is_err());
+    assert!(key_file_export(br#"<keyboard version="1"><wheel>"#, &bindings).is_err());
 }
