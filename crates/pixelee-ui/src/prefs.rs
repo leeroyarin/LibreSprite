@@ -557,6 +557,7 @@ pub(crate) enum ActionModifier {
     SnapToGrid,
     AutoSelectLayer,
     MoveOrigin,
+    StraightLine,
     AngleSnap,
     MaintainAspect,
     ScaleFromPivot,
@@ -565,7 +566,7 @@ pub(crate) enum ActionModifier {
 }
 
 impl ActionModifier {
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::CopySelection,
         Self::AddSelection,
         Self::SubtractSelection,
@@ -573,6 +574,7 @@ impl ActionModifier {
         Self::SnapToGrid,
         Self::AutoSelectLayer,
         Self::MoveOrigin,
+        Self::StraightLine,
         Self::AngleSnap,
         Self::MaintainAspect,
         Self::ScaleFromPivot,
@@ -607,6 +609,11 @@ impl ActionModifier {
                 },
             ),
             Self::MoveOrigin => ("MoveOrigin", "Reposition shape while drawing", "Space"),
+            Self::StraightLine => (
+                "StraightLineFromLastPoint",
+                "Start a line from the last drawing point",
+                "Shift",
+            ),
             Self::AngleSnap => ("AngleSnap", "Snap rotation angle", "Shift"),
             Self::MaintainAspect => (
                 "MaintainAspectRatio",

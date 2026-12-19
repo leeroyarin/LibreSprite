@@ -54,6 +54,7 @@ pub struct Document {
     fg_tile: TileEntry,
     bg_tile: TileEntry,
     gesture: Option<Gesture>,
+    last_drawing_point: Option<Position>,
 }
 
 enum Gesture {
@@ -106,6 +107,7 @@ impl Document {
             fg_tile: TileEntry::new(1, false, false, false),
             bg_tile: TileEntry::EMPTY,
             gesture: None,
+            last_drawing_point: None,
         }
     }
 
@@ -350,6 +352,7 @@ impl Document {
             self.gesture,
             Some(Gesture::Tool { held: Some(id), .. }) if id == tool.id()
         );
+        let cursor = at;
         let at = if continues {
             self.position(at)
         } else {
@@ -369,17 +372,29 @@ impl Document {
             }
             stroke
         };
+        let start =
+            if !continues && self.modifiers.straight_line && tool.can_start_from_last_point() {
+                self.last_drawing_point.unwrap_or(at)
+            } else {
+                at
+            };
         self.gesture = Some(Gesture::Tool {
-            last: at,
+            last: start,
             held: None,
             moving: false,
             stroke,
         });
-        self.record(Pointer::Press { continues }, at, color);
+        self.record(Pointer::Press { continues }, start, color);
         let mut context = self.context(color, rendered);
         context.continues = continues;
-        let commands = tool.press(&context, at);
-        self.run(commands)
+        let commands = tool.press(&context, start);
+        let mut feedback = self.run(commands)?;
+        if start != at {
+            let next = self.drag_with_render(tool, cursor, color, rendered)?;
+            feedback.edits.extend(next.edits);
+            feedback.picked = next.picked.or(feedback.picked);
+        }
+        Ok(feedback)
     }
 
     /// Continues the tool gesture, or starts one if none is open.
@@ -441,7 +456,10 @@ impl Document {
             return Ok(Feedback::default());
         }
         let Some(Gesture::Tool {
-            last, held: None, ..
+            last,
+            held: None,
+            moving,
+            ..
         }) = self.gesture
         else {
             return Ok(Feedback::default());
@@ -465,6 +483,9 @@ impl Document {
                 }
             }
             self.commit();
+        }
+        if result.is_ok() && tool.edits() && !moving {
+            self.last_drawing_point = Some(last);
         }
         result
     }

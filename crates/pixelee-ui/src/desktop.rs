@@ -3737,6 +3737,7 @@ impl Editor {
         pixelee_editor::Modifiers {
             square_aspect: active(SquareAspect),
             move_origin: active(MoveOrigin),
+            straight_line: active(StraightLine),
             from_center: active(DrawFromCenter),
             add_selection: active(AddSelection),
             subtract_selection: active(SubtractSelection),

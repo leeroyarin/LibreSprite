@@ -1693,11 +1693,14 @@ fn action_key_file_replaces_and_disables_recognized_modifiers() {
     ]);
     let origin = crate::prefs::ActionModifier::MoveOrigin;
     bindings.insert(origin.binding_id().into(), Some("F8".into()));
+    let straight = crate::prefs::ActionModifier::StraightLine;
+    bindings.insert(straight.binding_id().into(), Some("Alt".into()));
     let (xml, omitted) = key_file_export(original, &bindings).unwrap();
     assert_eq!(omitted, 0);
     let text = std::str::from_utf8(&xml).unwrap();
     assert!(text.contains(r#"action="MoveOrigin" shortcut="Space" removed="true""#));
     assert!(text.contains(r#"action="MoveOrigin" shortcut="F8""#));
+    assert!(text.contains(r#"action="StraightLineFromLastPoint" shortcut="Shift" removed="true""#));
     assert_eq!(text.matches("<actions>").count(), 1);
     let actions = |bytes: &[u8], action| {
         parse_legacy_shortcuts(bytes)
@@ -1712,6 +1715,10 @@ fn action_key_file_replaces_and_disables_recognized_modifiers() {
         [action_modifier_shortcut(LockAxis, "Ctrl+F6").unwrap()]
     );
     assert!(actions(&xml, AngleSnap).is_empty());
+    assert_eq!(
+        actions(&xml, straight),
+        [action_modifier_shortcut(straight, "Alt").unwrap()]
+    );
     assert_eq!(
         actions(&xml, AutoSelectLayer),
         [action_modifier_shortcut(AutoSelectLayer, "Alt").unwrap()]

@@ -419,6 +419,10 @@ impl Brush {
 }
 
 impl Tool for Brush {
+    fn can_start_from_last_point(&self) -> bool {
+        true
+    }
+
     fn group(&self) -> ToolGroup {
         match self.kind {
             Kind::Pencil | Kind::Eraser => ToolGroup::Paint,

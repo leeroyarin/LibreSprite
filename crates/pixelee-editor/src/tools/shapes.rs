@@ -166,6 +166,10 @@ impl Spray {
 }
 
 impl Tool for Spray {
+    fn can_start_from_last_point(&self) -> bool {
+        true
+    }
+
     fn group(&self) -> ToolGroup {
         ToolGroup::Paint
     }
@@ -287,6 +291,10 @@ impl Contour {
 }
 
 impl Tool for Contour {
+    fn can_start_from_last_point(&self) -> bool {
+        true
+    }
+
     fn group(&self) -> ToolGroup {
         ToolGroup::Paint
     }

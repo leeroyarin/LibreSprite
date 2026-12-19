@@ -3,7 +3,7 @@
 use pixelee_codecs::Project;
 use pixelee_core::{Brush as Shape, BrushType, Depth, FreehandAlgorithm, Image, Rgba, Sprite};
 use pixelee_editor::tools::Brush;
-use pixelee_editor::{Document, Tool, rect_between};
+use pixelee_editor::{Document, Modifiers, Tool, rect_between};
 
 const RED: Rgba = [255, 0, 0, 255];
 
@@ -35,6 +35,57 @@ fn stroke(document: &mut Document, tool: &mut Brush, points: &[(u16, u16)]) {
         document.drag(tool, point, RED).unwrap();
     }
     document.release(tool, RED).unwrap();
+}
+
+#[test]
+fn straight_line_uses_the_last_endpoint_then_continues_freehand() {
+    let mut document = document(8, 6);
+    let mut brush = Brush::pencil();
+    document.set_modifiers(Modifiers {
+        straight_line: true,
+        ..Modifiers::default()
+    });
+    stroke(&mut document, &mut brush, &[(1, 1)]);
+    assert_eq!(painted(&document)[1], ".#......");
+    stroke(&mut document, &mut brush, &[(5, 1), (5, 3)]);
+    let rows = painted(&document);
+    assert_eq!(rows[1], ".#####..");
+    assert_eq!(rows[2], ".....#..");
+    assert_eq!(rows[3], ".....#..");
+    stroke(&mut document, &mut brush, &[(1, 3)]);
+    assert_eq!(painted(&document)[3], ".#####..");
+
+    assert!(document.undo().is_some());
+    assert_eq!(painted(&document), rows);
+    assert!(document.undo().is_some());
+    assert_eq!(painted(&document)[1], ".#......");
+    assert_eq!(painted(&document)[3], "........");
+}
+
+#[test]
+fn straight_line_replays_its_anchor_across_a_cel_range() {
+    let mut sprite = Sprite::blank(8, 6, Depth::Rgba).unwrap();
+    let layer = sprite.layers()[0].id();
+    sprite.append_frame(100).unwrap();
+    sprite
+        .paint_native(1, layer, &[((0, 0), [0, 0, 255, 255])])
+        .unwrap();
+    let mut document = Document::new(Project::new(sprite));
+    let mut brush = Brush::pencil();
+    stroke(&mut document, &mut brush, &[(1, 1)]);
+    document.set_range(Some(pixelee_core::CelRange::of_cels([layer], [0, 1])));
+    document.set_modifiers(Modifiers {
+        straight_line: true,
+        ..Modifiers::default()
+    });
+    stroke(&mut document, &mut brush, &[(5, 1)]);
+    for frame in [0, 1] {
+        let rendered = document.sprite().render(frame, None, false).unwrap();
+        assert!((1..=5).all(|x| rendered.pixel(x, 1).unwrap() == RED));
+    }
+    assert!(document.undo().is_some());
+    let second_frame = document.sprite().render(1, None, false).unwrap();
+    assert!((1..=5).all(|x| second_frame.pixel(x, 1).unwrap()[3] == 0));
 }
 
 #[test]
