@@ -504,7 +504,15 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft, tools: &[Box<dyn pixele
                         {
                             draft.bindings.insert(id.into(), None);
                         }
-                        for chord in ["Ctrl", "Cmd", "Alt", "Shift", "Shift+Alt", "Ctrl+Shift"] {
+                        for chord in [
+                            "Ctrl",
+                            "Cmd",
+                            "Alt",
+                            "Shift",
+                            "Space",
+                            "Shift+Alt",
+                            "Ctrl+Shift",
+                        ] {
                             if ui
                                 .selectable_label(
                                     active.as_ref().and_then(Option::as_deref) == Some(chord),
@@ -548,6 +556,7 @@ pub(crate) enum ActionModifier {
     LockAxis,
     SnapToGrid,
     AutoSelectLayer,
+    MoveOrigin,
     AngleSnap,
     MaintainAspect,
     ScaleFromPivot,
@@ -556,13 +565,14 @@ pub(crate) enum ActionModifier {
 }
 
 impl ActionModifier {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::CopySelection,
         Self::AddSelection,
         Self::SubtractSelection,
         Self::LockAxis,
         Self::SnapToGrid,
         Self::AutoSelectLayer,
+        Self::MoveOrigin,
         Self::AngleSnap,
         Self::MaintainAspect,
         Self::ScaleFromPivot,
@@ -596,6 +606,7 @@ impl ActionModifier {
                     "Ctrl"
                 },
             ),
+            Self::MoveOrigin => ("MoveOrigin", "Reposition shape while drawing", "Space"),
             Self::AngleSnap => ("AngleSnap", "Snap rotation angle", "Shift"),
             Self::MaintainAspect => (
                 "MaintainAspectRatio",

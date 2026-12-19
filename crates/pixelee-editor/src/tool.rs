@@ -124,6 +124,8 @@ pub enum InkSource {
 pub struct Modifiers {
     /// Keeps a square aspect, or snaps lines to 45 degree steps (Shift).
     pub square_aspect: bool,
+    /// Translates the shape in progress without changing its dimensions.
+    pub move_origin: bool,
     /// Draws from the press point as the center (Ctrl).
     pub from_center: bool,
     /// Adds to the selection instead of the selection tool's mode (Shift).
@@ -212,6 +214,10 @@ pub trait Tool {
     /// Whether the gesture stays open after the release, for tools that take
     /// several clicks. Pointer moves then go to `drag` and the next press
     /// continues the same undo step.
+    fn can_move_origin(&self) -> bool {
+        false
+    }
+
     fn holds_gesture(&self) -> bool {
         false
     }

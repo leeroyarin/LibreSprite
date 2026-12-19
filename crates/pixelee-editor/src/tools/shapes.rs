@@ -374,6 +374,7 @@ pub struct ShapeTool {
     angle: i32,
     shape: Shape,
     first: (i32, i32),
+    pointer: (i32, i32),
     stroke: [(i32, i32); 2],
     preview: Preview,
 }
@@ -390,6 +391,7 @@ impl ShapeTool {
             angle: 0,
             shape: Shape::default(),
             first: (0, 0),
+            pointer: (0, 0),
             stroke: [(0, 0); 2],
             preview: Preview::default(),
         }
@@ -465,7 +467,12 @@ impl ShapeTool {
     }
 
     fn movement(&mut self, point: (i32, i32), modifiers: Modifiers) {
-        self.stroke = two_points(self.first, point, modifiers, self.outline == Outline::Line);
+        if let Some((dx, dy)) = move_origin(&mut self.pointer, point, &mut self.stroke, modifiers) {
+            self.first.0 += dx;
+            self.first.1 += dy;
+        } else {
+            self.stroke = two_points(self.first, point, modifiers, self.outline == Outline::Line);
+        }
     }
 
     /// The corners of the stroke's turned rectangle, with points along its
@@ -549,6 +556,24 @@ impl ShapeTool {
     }
 }
 
+pub(super) fn move_origin(
+    previous: &mut (i32, i32),
+    point: (i32, i32),
+    stroke: &mut [(i32, i32)],
+    modifiers: Modifiers,
+) -> Option<(i32, i32)> {
+    let last = std::mem::replace(previous, point);
+    if !modifiers.move_origin {
+        return None;
+    }
+    let delta = (point.0 - last.0, point.1 - last.1);
+    for (x, y) in stroke {
+        *x += delta.0;
+        *y += delta.1;
+    }
+    Some(delta)
+}
+
 /// The two corners of a shape from the press point `first` to `(x, y)`,
 /// with the modifiers applied like LibreSprite's two-point controller. Lines
 /// snap by angle; other shapes keep a square aspect.
@@ -594,6 +619,10 @@ fn sign(value: i32) -> i32 {
 }
 
 impl Tool for ShapeTool {
+    fn can_move_origin(&self) -> bool {
+        true
+    }
+
     fn group(&self) -> ToolGroup {
         ToolGroup::Shape
     }
@@ -649,6 +678,7 @@ impl Tool for ShapeTool {
     fn press(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         self.preview.clear();
         self.first = point;
+        self.pointer = point;
         self.stroke = [self.first; 2];
         self.step(context, false)
     }
@@ -676,6 +706,7 @@ pub struct Curve {
     ink: InkOptions,
     shape: Shape,
     stroke: [(i32, i32); 4],
+    pointer: (i32, i32),
     clicks: u8,
     preview: Preview,
 }
@@ -700,6 +731,10 @@ impl Curve {
 }
 
 impl Tool for Curve {
+    fn can_move_origin(&self) -> bool {
+        true
+    }
+
     fn group(&self) -> ToolGroup {
         ToolGroup::Shape
     }
@@ -730,6 +765,7 @@ impl Tool for Curve {
     }
 
     fn press(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
+        self.pointer = point;
         if context.continues {
             self.clicks += 1;
         } else {
@@ -741,6 +777,16 @@ impl Tool for Curve {
     }
 
     fn drag(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
+        if move_origin(
+            &mut self.pointer,
+            point,
+            &mut self.stroke,
+            context.modifiers,
+        )
+        .is_some()
+        {
+            return self.step(context);
+        }
         match self.clicks {
             0 => self.stroke[1..].fill(point),
             1 | 2 => self.stroke[1..3].fill(point),
@@ -774,6 +820,7 @@ pub struct Polygon {
     ink: InkOptions,
     shape: Shape,
     points: Vec<(i32, i32)>,
+    pointer: (i32, i32),
     open: bool,
     preview: Preview,
 }
@@ -791,6 +838,10 @@ impl Polygon {
 }
 
 impl Tool for Polygon {
+    fn can_move_origin(&self) -> bool {
+        true
+    }
+
     fn group(&self) -> ToolGroup {
         ToolGroup::Shape
     }
@@ -825,6 +876,7 @@ impl Tool for Polygon {
             self.preview.clear();
             self.points.clear();
         }
+        self.pointer = point;
         self.points.extend([point; 2]);
         let centers = lines(&self.points, false);
         self.preview
@@ -832,7 +884,15 @@ impl Tool for Polygon {
     }
 
     fn drag(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
-        if let Some(last) = self.points.last_mut() {
+        if move_origin(
+            &mut self.pointer,
+            point,
+            &mut self.points,
+            context.modifiers,
+        )
+        .is_none()
+            && let Some(last) = self.points.last_mut()
+        {
             *last = point;
         }
         let centers = lines(&self.points, false);

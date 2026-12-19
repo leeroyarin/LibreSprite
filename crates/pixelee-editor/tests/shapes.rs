@@ -42,6 +42,35 @@ fn count(rows: &[String]) -> usize {
 }
 
 #[test]
+fn move_origin_translates_a_preview_and_resumes_sizing_with_one_undo() {
+    let mut document = document(12, 10);
+    let mut rectangle = ShapeTool::filled_rectangle();
+    document.press(&mut rectangle, (2, 2), RED).unwrap();
+    document.drag(&mut rectangle, (4, 4), RED).unwrap();
+
+    document.set_modifiers(Modifiers {
+        move_origin: true,
+        ..Modifiers::default()
+    });
+    document.drag(&mut rectangle, (7, 5), RED).unwrap();
+    let moved = painted(&document);
+    assert_eq!(moved[2], "............");
+    assert_eq!(moved[3], ".....###....");
+    assert_eq!(moved[5], ".....###....");
+
+    document.set_modifiers(Modifiers::default());
+    document.drag(&mut rectangle, (8, 5), RED).unwrap();
+    document.release(&mut rectangle, RED).unwrap();
+    let finished = painted(&document);
+    assert_eq!(finished[3], ".....####...");
+    assert_eq!(finished[4], ".....####...");
+    assert_eq!(finished[5], ".....####...");
+    assert!(document.undo().is_some());
+    let reverted = document.sprite().render(0, None, false).unwrap();
+    assert!((0..10).all(|y| (0..12).all(|x| reverted.pixel(x, y).unwrap()[3] == 0)));
+}
+
+#[test]
 fn spray_stamps_random_points_within_its_width() {
     let mut document = document(41, 41);
     let mut spray = Spray::default();

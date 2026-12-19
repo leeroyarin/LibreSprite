@@ -5,7 +5,7 @@
 //! `src/app/ui/editor/tool_loop_impl.cpp`.
 
 use super::fill::{FillReference, flood};
-use super::shapes::{lines, two_points};
+use super::shapes::{lines, move_origin, two_points};
 use crate::{Command, Position, Tool, ToolContext, ToolGroup, ToolSettings};
 use pixelee_core::brush::ellipse_fill;
 use pixelee_core::{Mask, Rect, SelectionMode};
@@ -88,6 +88,8 @@ pub struct Marquee {
     ellipse: bool,
     mode: SelectionMode,
     first: (i32, i32),
+    pointer: (i32, i32),
+    stroke: [(i32, i32); 2],
     selecting: Selecting,
 }
 
@@ -97,6 +99,8 @@ impl Marquee {
             ellipse,
             mode: SelectionMode::Replace,
             first: (0, 0),
+            pointer: (0, 0),
+            stroke: [(0, 0); 2],
             selecting: Selecting::default(),
         }
     }
@@ -113,6 +117,10 @@ impl Marquee {
 }
 
 impl Tool for Marquee {
+    fn can_move_origin(&self) -> bool {
+        true
+    }
+
     fn group(&self) -> ToolGroup {
         ToolGroup::Selection
     }
@@ -151,12 +159,25 @@ impl Tool for Marquee {
         let commands;
         (self.selecting, commands) = Selecting::begin(context, self.mode);
         self.first = point;
+        self.pointer = point;
+        self.stroke = [point; 2];
         commands
     }
 
     fn drag(&mut self, context: &ToolContext, point: Position) -> Vec<Command> {
         self.selecting.moved = true;
-        let [(x1, y1), (x2, y2)] = two_points(self.first, point, context.modifiers, false);
+        if let Some((dx, dy)) = move_origin(
+            &mut self.pointer,
+            point,
+            &mut self.stroke,
+            context.modifiers,
+        ) {
+            self.first.0 += dx;
+            self.first.1 += dy;
+        } else {
+            self.stroke = two_points(self.first, point, context.modifiers, false);
+        }
+        let [(x1, y1), (x2, y2)] = self.stroke;
         let (left, top, right, bottom) = (x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2));
         let mut spans = Vec::new();
         if self.ellipse {

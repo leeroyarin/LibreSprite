@@ -1175,7 +1175,7 @@ struct Editor {
     layers: layers::Panel,
     tag_dialog: Option<(usize, u64, TagDraft)>,
     space_pan_armed: bool,
-    space_panned: bool,
+    space_gesture_used: bool,
     hand_panning: bool,
     drag_remainder: f32,
     drag_target: Option<crate::prefs::DragValue>,
@@ -1320,7 +1320,7 @@ impl Editor {
             layers: layers::Panel::default(),
             tag_dialog: None,
             space_pan_armed: false,
-            space_panned: false,
+            space_gesture_used: false,
             hand_panning: false,
             drag_remainder: 0.0,
             drag_target: None,
@@ -2780,7 +2780,7 @@ impl Editor {
     fn shortcuts(&mut self, ctx: &egui::Context, window: Option<&Window>) {
         if ctx.egui_wants_keyboard_input() {
             self.space_pan_armed = false;
-            self.space_panned = false;
+            self.space_gesture_used = false;
             return;
         }
         let default_space_playback = !self.home_open && self.playback_uses_default_space();
@@ -2788,18 +2788,18 @@ impl Editor {
             let space_down = ctx.input(|input| input.key_down(Key::Space));
             if !self.space_pan_armed && space_down && ctx.input(|input| !input.modifiers.any()) {
                 self.space_pan_armed = true;
-                self.space_panned = false;
+                self.space_gesture_used = false;
             } else if self.space_pan_armed && !space_down {
-                let panned = self.space_panned;
+                let consumed = self.space_gesture_used;
                 self.space_pan_armed = false;
-                self.space_panned = false;
-                if !panned {
+                self.space_gesture_used = false;
+                if !consumed {
                     self.dispatch(Command::Playback, window);
                 }
             }
         } else {
             self.space_pan_armed = false;
-            self.space_panned = false;
+            self.space_gesture_used = false;
         }
 
         for (spec, priority) in
@@ -3736,6 +3736,7 @@ impl Editor {
         let active = |action| self.action_modifier_active(action, input);
         pixelee_editor::Modifiers {
             square_aspect: active(SquareAspect),
+            move_origin: active(MoveOrigin),
             from_center: active(DrawFromCenter),
             add_selection: active(AddSelection),
             subtract_selection: active(SubtractSelection),
@@ -3837,7 +3838,7 @@ impl Editor {
                     && hand
                     && viewport_resp.is_pointer_button_down_on()));
         let panning = middle_down || self.hand_panning;
-        self.space_panned |= self.hand_panning && space_down;
+        self.space_gesture_used |= self.hand_panning && space_down;
         if panning && viewport_resp.dragged() {
             let delta = viewport_resp.drag_delta();
             self.view_mut().view.scroll_by(delta.x, delta.y);
@@ -3872,6 +3873,10 @@ impl Editor {
             gui_scale: 1.0,
         };
         let modifiers = ui.input(|input| self.canvas_modifiers(input));
+        self.space_gesture_used |= space_down
+            && modifiers.move_origin
+            && self.canvas_button.is_some()
+            && self.tools[self.canvas_tool.unwrap_or(self.tool)].can_move_origin();
         let grid = view_state.grid;
         let snap_pixels = ui.input(|input| {
             self.action_modifier_active(crate::prefs::ActionModifier::SnapToGrid, input)
@@ -4685,7 +4690,7 @@ impl Editor {
         }
         if let Some(id) = self.pending_close_document() {
             self.space_pan_armed = false;
-            self.space_panned = false;
+            self.space_gesture_used = false;
             self.show_close_prompt(&ctx, window, id);
         } else if !self.should_close {
             if let Some(view_id) = self.pending_close_view
@@ -4703,7 +4708,7 @@ impl Editor {
                 || self.colors.editor_open()
             {
                 self.space_pan_armed = false;
-                self.space_panned = false;
+                self.space_gesture_used = false;
             } else {
                 self.shortcuts(&ctx, window);
                 self.advance(&ctx);
@@ -5862,6 +5867,64 @@ mod tests {
         let mut out = ctx.run_ui(raw, |ui| editor.ui(ui, None));
         out.textures_delta.clear();
         assert!(editor.playback.is_some());
+    }
+
+    #[test]
+    fn space_during_shape_drag_does_not_pan_or_toggle_playback() {
+        let mut editor = test_editor(Vec::new());
+        editor.new_document();
+        editor.tool = editor
+            .tools
+            .iter()
+            .position(|tool| tool.id() == "rectangle")
+            .unwrap();
+        let ctx = egui::Context::default();
+        assert!(load_fonts(&ctx).is_none());
+        let frame = |editor: &mut Editor, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| editor.ui(ui, None),
+            )
+            .textures_delta
+            .clear();
+        };
+        let space = |pressed| egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        let start = Pos2::new(400.0, 300.0);
+        let size = Pos2::new(420.0, 320.0);
+        let end = Pos2::new(450.0, 350.0);
+        frame(&mut editor, Vec::new());
+        let scroll = editor.view().view.scroll;
+        frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        frame(&mut editor, vec![egui::Event::PointerMoved(size)]);
+        frame(
+            &mut editor,
+            vec![space(true), egui::Event::PointerMoved(end)],
+        );
+        assert!(editor.space_gesture_used);
+        assert!(!editor.hand_panning);
+        frame(&mut editor, vec![space(false), button(end, false)]);
+        assert_eq!(editor.view().view.scroll, scroll);
+        assert!(editor.playback.is_none());
+        assert!(editor.doc().dirty());
     }
 
     #[test]
