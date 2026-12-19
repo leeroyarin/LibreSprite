@@ -172,7 +172,7 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Export As | Resize factor; layers (visible, one, groups); frames (all, selected, a tag); direction; pixel ratio; play subtags; export area (selection or slice); ignore empty; relative and absolute paths; remembered settings. | `export_as_dialog_options` | P28 | Ignored (awaiting P28) |
+| Export As | Resize factor; layers (visible, one, groups); frames (all, selected, a tag); direction; pixel ratio; play subtags; export area (selection or slice); ignore empty; relative and absolute paths; remembered settings. | `export_as_dialog_options` | P28 | Partial. Windows tests check crop, layer isolation, pixel-ratio scaling, source preservation, and Repeat Last Export. Frame ranges, tags, playback order, subtags, empty frames and relative-path mode remain open. |
 | Export for Twitter | What the option changes. | `export_for_twitter` | P28 | Observe first (12) |
 | Sheet extras | Trim by grid, trim sprite vs cells, extrude, merge duplicates, split layers and tags, power-of-two size, tag-name format and `{duration}`, each alone and with trim plus extrude. | `sprite_sheet_extra_options` | P29 | Ignored (awaiting P29) |
 | Sheet JSON | Frames, tags with direction and repeat, layers and slices follow the documented schema; field order and naming are observed first. | `sprite_sheet_json_schema` | P29 | Observe first (12) |

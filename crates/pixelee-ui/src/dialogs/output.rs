@@ -32,7 +32,7 @@ pub struct SheetSettings {
 }
 
 pub(crate) enum Output {
-    Frame(&'static str, u8, bool),
+    Frame(super::export::Settings),
     Import(SheetSettings),
     Sheet(SheetSettings),
     Filter(Filter, FilterTarget),
@@ -41,9 +41,7 @@ pub(crate) enum Output {
 #[derive(Default)]
 pub(crate) struct OutputDialog {
     pub(crate) kind: Option<crate::command::Command>,
-    format: usize,
-    quality: u8,
-    apply_pixel_ratio: bool,
+    pub(crate) export: super::export::Settings,
     sheet: Option<SheetSettings>,
     filter: usize,
     brightness: i32,
@@ -65,8 +63,6 @@ impl OutputDialog {
     pub(crate) fn open(&mut self, kind: crate::command::Command, sprite: &Sprite) {
         *self = Self {
             kind: Some(kind),
-            quality: 90,
-            apply_pixel_ratio: true,
             radius: 1,
             curve_midpoint: 128,
             colors: [[0, 0, 0, 255], [255; 4]],
@@ -97,22 +93,10 @@ impl OutputDialog {
         let kind = self.kind?;
         let response = egui::Modal::new(egui::Id::unique("output_dialog")).show(ctx, |ui| {
             let action = match kind {
-                Command::ExportOptions => {
-                    ui.heading("Export Frame");
-                    let formats = [("PNG", "png"), ("JPEG", "jpg"), ("WebP", "webp")];
-                    for (index, (label, _)) in formats.iter().enumerate() {
-                        ui.selectable_value(&mut self.format, index, *label);
-                    }
-                    if self.format != 0 {
-                        number(ui, "Quality", &mut self.quality, 1..=100);
-                    }
-                    ui.checkbox(&mut self.apply_pixel_ratio, "Apply pixel ratio");
-                    Some(Output::Frame(
-                        formats[self.format].1,
-                        self.quality,
-                        self.apply_pixel_ratio,
-                    ))
-                }
+                Command::ExportOptions => self
+                    .export
+                    .show(ui, doc)
+                    .then_some(Output::Frame(self.export)),
                 Command::ImportSheet | Command::ExportSheet => {
                     let importing = kind == Command::ImportSheet;
                     let sheet = self.sheet.as_mut().expect("sheet settings initialized");
@@ -380,16 +364,7 @@ fn preview_matches_applied_current_cel_without_mutating_the_document() {
 
 #[cfg(test)]
 #[test]
-fn export_dialog_exposes_apply_pixel_ratio_toggle() {
-    use pixelee_core::{Depth, PixelRatio};
-    let mut sprite = Sprite::blank(4, 3, Depth::Rgba).unwrap();
-    sprite.set_pixel_ratio(PixelRatio::new(2, 1).unwrap());
-    let doc = Document::new(pixelee_codecs::Project::new(sprite));
-    let mut dialog = OutputDialog::default();
-    dialog.open(crate::command::Command::ExportOptions, doc.sprite());
-    assert!(dialog.apply_pixel_ratio);
-    dialog.apply_pixel_ratio = false;
-    assert!(!dialog.apply_pixel_ratio);
+fn pixel_ratio_presets_cover_square_and_rectangular_pixels() {
     assert_eq!(
         crate::dialogs::PIXEL_RATIO_PRESETS.map(|(r, _)| r),
         [[1, 1], [2, 1], [1, 2]]

@@ -153,7 +153,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         command: Command::ExportOptions,
         legacy_id: "ExportFrame",
-        label: "Export Options…",
+        label: "Export As…",
         group: Group::File,
         toolbar: false,
         shortcuts: &[],

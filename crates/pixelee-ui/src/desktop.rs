@@ -1083,6 +1083,7 @@ fn apply_theme(
 struct Document {
     path: Option<PathBuf>,
     last_export: Option<PathBuf>,
+    export_settings: Option<crate::dialogs::export::Settings>,
     overlays: layout::Overlays,
     editor: pixelee_editor::Document,
     /// The Timeline range, kept while the Timeline is hidden.
@@ -1111,6 +1112,7 @@ impl Document {
         Self {
             path,
             last_export: None,
+            export_settings: None,
             overlays: layout::Overlays::default(),
             editor,
             range: None,
@@ -1994,46 +1996,32 @@ impl Editor {
             dialog.save_file().map(|path| path.with_extension(ext))
         };
         let result: Result<Option<pixelee_editor::Edit>> = match action {
-            Output::Frame(ext, quality, apply_pixel_ratio) => {
-                use pixelee_codecs::{ExportOptions, JpegOptions, WebpOptions};
-                let Some(path) = output_path(ext) else { return };
-                if self.output_is_open(&path) {
-                    return;
-                }
-                let options = match ext {
-                    "jpg" => ExportOptions::Jpeg(JpegOptions { quality }),
-                    "webp" => ExportOptions::Webp(WebpOptions {
-                        lossless: false,
-                        quality,
-                        ..WebpOptions::default()
-                    }),
-                    _ => ExportOptions::None,
-                };
-                let doc = &self.doc().editor;
-                let save_result = if apply_pixel_ratio {
-                    doc.sprite()
-                        .export_sprite_with_pixel_ratio(doc.frame(), true)
-                        .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
-                        .and_then(|scaled| {
-                            pixelee_codecs::save_frame_with_options(&scaled, 0, &path, &options)
-                                .map_err(Into::into)
-                        })
-                } else {
-                    pixelee_codecs::save_frame_with_options(
-                        doc.sprite(),
-                        doc.frame(),
-                        &path,
-                        &options,
-                    )
-                    .map_err(Into::into)
-                };
-                match save_result {
-                    Ok(()) => {
-                        self.status = format!("Exported {}", path.display());
-                        Ok(None)
+            Output::Frame(settings) => {
+                let ext = settings.extension();
+                let doc = self.doc();
+                let suggested = doc
+                    .last_export
+                    .as_ref()
+                    .or(doc.path.as_ref())
+                    .map(|path| path.with_extension(ext));
+                let mut dialog = rfd::FileDialog::new()
+                    .add_filter(ext, &[ext])
+                    .set_file_name(format!("sprite.{ext}"));
+                if let Some(suggested) = &suggested {
+                    if let Some(folder) = suggested.parent() {
+                        dialog = dialog.set_directory(folder);
                     }
-                    Err(error) => Err(error),
+                    if let Some(name) = suggested.file_name().and_then(|name| name.to_str()) {
+                        dialog = dialog.set_file_name(name);
+                    }
                 }
+                if let Some(window) = window {
+                    dialog = dialog.set_parent(window);
+                }
+                if let Some(path) = dialog.save_file() {
+                    self.export_as_to(path.with_extension(ext), settings);
+                }
+                return;
             }
             Output::Import(settings) => {
                 let Some(run) = self.sheet_runner else { return };
@@ -2143,15 +2131,36 @@ impl Editor {
         match pixelee_codecs::save_frame(doc.editor.sprite(), doc.editor.frame(), &path) {
             Ok(()) => {
                 self.status = format!("Exported {}", path.display());
-                self.doc_mut().last_export = Some(path);
+                let doc = self.doc_mut();
+                doc.last_export = Some(path);
+                doc.export_settings = None;
             }
             Err(error) => self.status = format!("Could not export PNG. {error}"),
         }
     }
 
+    fn export_as_to(&mut self, path: PathBuf, settings: crate::dialogs::export::Settings) {
+        self.finish_gesture();
+        if !self.output_is_open(&path) {
+            match settings.save(&self.doc().editor, &path) {
+                Ok(()) => {
+                    self.status = format!("Exported {}", path.display());
+                    let doc = self.doc_mut();
+                    doc.last_export = Some(path);
+                    doc.export_settings = Some(settings);
+                }
+                Err(error) => self.status = format!("Could not export {}. {error}", path.display()),
+            }
+        }
+    }
+
     fn repeat_last_export(&mut self, window: Option<&Window>) {
         if let Some(path) = self.doc().last_export.clone() {
-            self.export_frame_to(path);
+            if let Some(settings) = self.doc().export_settings {
+                self.export_as_to(path, settings);
+            } else {
+                self.export_frame_to(path);
+            }
         } else {
             self.export_png(window);
         }
@@ -2495,6 +2504,11 @@ impl Editor {
                 let index = self.doc_index(self.views[self.active_view].doc_id);
                 self.output_dialog
                     .open(command, self.documents[index].doc.editor.sprite());
+                if command == Command::ExportOptions
+                    && let Some(settings) = self.documents[index].doc.export_settings
+                {
+                    self.output_dialog.export = settings;
+                }
             }
             Command::SaveCopy => self.save_copy(window),
             Command::OpenWithApp => self.show_associated(false),
@@ -5505,6 +5519,29 @@ mod tests {
         assert!(editor.doc().last_export.is_none());
         assert!(!editor.command_available(Command::OpenWithApp));
         assert!(!editor.command_available(Command::OpenInFolder));
+    }
+
+    #[test]
+    fn repeat_export_as_keeps_the_document_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.ase");
+        let export = dir.path().join("output.png");
+        let mut sprite = Sprite::blank(4, 3, Depth::Rgba).unwrap();
+        sprite.set_pixel_ratio(pixelee_core::PixelRatio::new(2, 1).unwrap());
+        Project::new(sprite).save(&source).unwrap();
+        let mut editor = test_editor(vec![source]);
+        editor.export_as_to(export.clone(), crate::dialogs::export::Settings::default());
+        editor.colors.set_foreground([210, 20, 10, 255]);
+        editor.draw_to((1, 1));
+        editor.finish_gesture();
+        editor.dispatch(Command::RepeatLastExport, None);
+        let sprite = Project::open(&export).unwrap().sprite;
+        assert_eq!((sprite.width, sprite.height), (8, 3));
+        assert_eq!(
+            sprite.render(0, None, false).unwrap().pixel(3, 1).unwrap(),
+            &[210, 20, 10, 255]
+        );
+        assert_eq!(editor.doc().editor.sprite().width, 4);
     }
 
     #[test]

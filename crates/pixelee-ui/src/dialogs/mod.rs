@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+pub(crate) mod export;
 pub(crate) mod output;
 
 use crate::command::{Command, CommandSpec};
