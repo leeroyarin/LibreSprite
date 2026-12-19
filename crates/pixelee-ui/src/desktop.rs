@@ -4706,6 +4706,7 @@ impl Editor {
                 self.profile
                     .as_ref()
                     .is_some_and(|profile| profile.skin_path().is_some()),
+                &self.tools,
             )
         {
             let prefs = draft.preferences;

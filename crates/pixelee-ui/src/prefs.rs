@@ -32,7 +32,7 @@ impl Theme {
 use crate::command::COMMANDS;
 use std::collections::BTreeMap;
 
-// Missing entries use the profile default. An explicit null disables the command shortcut.
+// Missing entries use the profile default. An explicit null disables the shortcut.
 pub(crate) type Bindings = BTreeMap<String, Option<String>>;
 
 pub(crate) struct Draft {
@@ -41,6 +41,8 @@ pub(crate) struct Draft {
     pub(crate) export_keys: bool,
     pub(crate) export_key_status: Option<String>,
     selected: usize,
+    selected_tool: usize,
+    tool_shortcuts: bool,
     shortcut_page: bool,
     recording: bool,
     shortcut_search: String,
@@ -55,6 +57,8 @@ impl Draft {
             export_keys: false,
             export_key_status: None,
             selected: 0,
+            selected_tool: 0,
+            tool_shortcuts: false,
             shortcut_page: false,
             recording: false,
             shortcut_search: String::new(),
@@ -94,6 +98,7 @@ pub(crate) fn show(
     ctx: &egui::Context,
     pending: &mut Option<Draft>,
     imported_skin: bool,
+    tools: &[Box<dyn pixelee_editor::Tool>],
 ) -> Option<Draft> {
     let modal = pending.as_mut()?;
     let response = egui::Modal::new(egui::Id::unique("preferences")).show(ctx, |ui| {
@@ -103,7 +108,7 @@ pub(crate) fn show(
             ui.selectable_value(&mut modal.shortcut_page, true, "Shortcuts");
         });
         if modal.shortcut_page {
-            shortcut_editor(ui, modal);
+            shortcut_editor(ui, modal, tools);
             if ui.button("Export key file").on_hover_text("Save compatible keyboard and pointer bindings to an Aseprite key file, preserving existing profile shortcuts.").clicked() {
                 modal.export_keys = true;
             }
@@ -234,46 +239,88 @@ pub(crate) fn selection_binding_id(action: &str) -> String {
     format!("Selection:{action}")
 }
 
-fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft) {
-    ui.checkbox(
+fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft, tools: &[Box<dyn pixelee_editor::Tool>]) {
+    let previous = (
+        draft.tool_shortcuts,
+        draft.selected,
+        draft.selected_tool,
+        draft.selection_binding,
+    );
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut draft.tool_shortcuts, false, "Commands");
+        ui.selectable_value(&mut draft.tool_shortcuts, true, "Tools");
+    });
+    ui.add(
+        egui::TextEdit::singleline(&mut draft.shortcut_search)
+            .hint_text("Search names or shortcuts"),
+    );
+    let query = draft.shortcut_search.trim().to_ascii_lowercase();
+    if draft.tool_shortcuts {
+        egui::ComboBox::from_id_salt("shortcut-tool")
+            .selected_text(tools[draft.selected_tool].label())
+            .show_ui(ui, |ui| {
+                for (index, tool) in tools.iter().enumerate() {
+                    let label = match draft.bindings.get(tool.id()) {
+                        Some(binding) => binding.clone().unwrap_or_default(),
+                        None => tool.key().to_string(),
+                    };
+                    if tool.label().to_ascii_lowercase().contains(&query)
+                        || label.to_ascii_lowercase().contains(&query)
+                    {
+                        ui.selectable_value(&mut draft.selected_tool, index, tool.label());
+                    }
+                }
+            });
+    } else {
+        ui.checkbox(
         &mut draft.selection_binding,
         "Selection tool with active selection",
     )
     .on_hover_text(
         "Set an override used while a selection tool is active and the document has a selection.",
     );
-    ui.add(
-        egui::TextEdit::singleline(&mut draft.shortcut_search)
-            .hint_text("Search commands or shortcuts"),
-    );
-    let query = draft.shortcut_search.trim().to_ascii_lowercase();
-    let spec = &COMMANDS[draft.selected];
-    egui::ComboBox::from_id_salt("shortcut-command")
-        .selected_text(spec.label)
-        .show_ui(ui, |ui| {
-            for (index, command) in COMMANDS.iter().enumerate() {
-                if command.label.to_ascii_lowercase().contains(&query)
-                    || shortcut_labels(command, &draft.bindings, draft.selection_binding)
-                        .iter()
-                        .any(|label| label.to_ascii_lowercase().contains(&query))
-                {
-                    ui.selectable_value(&mut draft.selected, index, command.label);
+        let spec = &COMMANDS[draft.selected];
+        egui::ComboBox::from_id_salt("shortcut-command")
+            .selected_text(spec.label)
+            .show_ui(ui, |ui| {
+                for (index, command) in COMMANDS.iter().enumerate() {
+                    if command.label.to_ascii_lowercase().contains(&query)
+                        || shortcut_labels(command, &draft.bindings, draft.selection_binding)
+                            .iter()
+                            .any(|label| label.to_ascii_lowercase().contains(&query))
+                    {
+                        ui.selectable_value(&mut draft.selected, index, command.label);
+                    }
                 }
-            }
-        });
-    let legacy_id = COMMANDS[draft.selected].legacy_id;
+            });
+    }
+    if previous
+        != (
+            draft.tool_shortcuts,
+            draft.selected,
+            draft.selected_tool,
+            draft.selection_binding,
+        )
+    {
+        draft.recording = false;
+    }
+    let legacy_id = if draft.tool_shortcuts {
+        tools[draft.selected_tool].id()
+    } else {
+        COMMANDS[draft.selected].legacy_id
+    };
     let selection_id = selection_binding_id(legacy_id);
-    let action = if draft.selection_binding {
+    let action = if !draft.tool_shortcuts && draft.selection_binding {
         selection_id.as_str()
     } else {
         legacy_id
     };
     if draft.recording {
         let pressed = ui.input_mut(|input| {
-            let index = input
-                .events
-                .iter()
-                .position(|event| recorded_binding(event).is_some())?;
+            let index = input.events.iter().position(|event| {
+                (!draft.tool_shortcuts || wheel_binding(event).is_none())
+                    && recorded_binding(event).is_some()
+            })?;
             recorded_binding(&input.events.remove(index))
         });
         if let Some(binding) = pressed {
@@ -285,9 +332,13 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft) {
     }
     if let Some(Some(binding)) = draft.bindings.get(action) {
         for spec in COMMANDS.iter().filter(|spec| spec.legacy_id != legacy_id) {
-            if shortcut_labels(spec, &draft.bindings, draft.selection_binding)
-                .iter()
-                .any(|label| label.eq_ignore_ascii_case(binding))
+            if shortcut_labels(
+                spec,
+                &draft.bindings,
+                !draft.tool_shortcuts && draft.selection_binding,
+            )
+            .iter()
+            .any(|label| label.eq_ignore_ascii_case(binding))
             {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
@@ -303,7 +354,11 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft) {
             None => "Profile default",
         };
         let label = if draft.recording {
-            "Press a key, side button, or scroll the wheel"
+            if draft.tool_shortcuts {
+                "Press a key or side button"
+            } else {
+                "Press a key, side button, or scroll the wheel"
+            }
         } else {
             label
         };
@@ -314,9 +369,7 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft) {
         {
             draft.recording = !draft.recording;
         }
-        if crate::dialogs::icon_button(ui, "×", "Disable", "Disable this command shortcut")
-            .clicked()
-        {
+        if crate::dialogs::icon_button(ui, "×", "Disable", "Disable this shortcut").clicked() {
             draft.bindings.insert(action.into(), None);
         }
         if crate::dialogs::icon_button(ui, "↺", "Reset", "Restore the profile shortcut").clicked()

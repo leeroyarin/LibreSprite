@@ -266,19 +266,34 @@ const COMMAND_PARAMS: &[(&str, &str, KeyParam)] = &[
     ("Zoom100", "Zoom", ("percentage", "100")),
 ];
 
-struct CommandExport {
-    command: &'static str,
+enum KeyTarget {
+    Command(&'static str),
+    Tool(&'static str),
+}
+
+struct KeyboardExport {
+    target: KeyTarget,
     param: Option<KeyParam>,
     shortcut: String,
     context: ShortcutContext,
     removed: bool,
 }
 
-impl CommandExport {
+impl KeyboardExport {
+    fn group(&self) -> &'static str {
+        match self.target {
+            KeyTarget::Command(_) => "commands",
+            KeyTarget::Tool(_) => "tools",
+        }
+    }
+
     fn write(&self, writer: &mut quick_xml::Writer<Vec<u8>>) -> io::Result<()> {
         use quick_xml::events::{BytesEnd, BytesStart, Event};
         let mut key = BytesStart::new("key");
-        key.push_attribute(("command", self.command));
+        key.push_attribute(match self.target {
+            KeyTarget::Command(id) => ("command", id),
+            KeyTarget::Tool(id) => ("tool", id),
+        });
         key.push_attribute(("shortcut", self.shortcut.as_str()));
         match self.context {
             ShortcutContext::Any => {}
@@ -324,7 +339,7 @@ fn legacy_key_name(key: Key) -> Option<&'static str> {
 fn command_exports(
     bindings: &crate::prefs::Bindings,
     imported: &[Shortcut],
-) -> (Vec<CommandExport>, usize) {
+) -> (Vec<KeyboardExport>, usize) {
     let mut records = Vec::new();
     let mut represented = 0;
     let empty = crate::prefs::Bindings::default();
@@ -408,8 +423,8 @@ fn command_exports(
             continue;
         }
         let mut write = |context, (modifiers, key), removed| {
-            records.push(CommandExport {
-                command,
+            records.push(KeyboardExport {
+                target: KeyTarget::Command(command),
                 param,
                 shortcut: crate::prefs::format_binding(modifiers, legacy_key_name(key).unwrap()),
                 context,
@@ -443,6 +458,101 @@ fn command_exports(
         represented += usize::from(global_chord.is_some()) + usize::from(selection_chord.is_some());
     }
     (records, represented)
+}
+
+fn export_tool_bindings(
+    bindings: &crate::prefs::Bindings,
+    imported: &[Shortcut],
+    records: &mut Vec<KeyboardExport>,
+) -> usize {
+    let mut represented = 0;
+    for tool in pixelee_editor::tools::all() {
+        let id = tool.id();
+        let Some(binding) = bindings.get(id) else {
+            continue;
+        };
+        let native_default = match id {
+            "rectangular_marquee" => "M",
+            "elliptical_marquee" => "Shift+M",
+            "lasso" => "Q",
+            "polygonal_lasso" => "Shift+Q",
+            "magic_wand" => "W",
+            "pencil" => "B",
+            "spray" => "Shift+B",
+            "eraser" => "E",
+            "eyedropper" => "I",
+            "move" => "V",
+            "paint_bucket" => "G",
+            "line" => "L",
+            "curve" => "Shift+L",
+            "rectangle" | "filled_rectangle" => "U",
+            "ellipse" | "filled_ellipse" => "Shift+U",
+            "contour" => "D",
+            "polygon" => "Shift+D",
+            "blur" | "jumble" => "R",
+            _ => continue,
+        };
+        let desired = binding.as_deref().and_then(parse_shortcut);
+        if binding.is_some() && desired.and_then(|(_, key)| legacy_key_name(key)).is_none() {
+            continue;
+        }
+        let native = parse_shortcut(native_default);
+        let local = parse_shortcut(&tool.key().to_ascii_uppercase().to_string());
+        let mut active: Vec<_> = imported
+            .iter()
+            .filter(|s| s.action == id && !s.removed && s.context == ShortcutContext::Any)
+            .map(|s| (s.modifiers, s.key))
+            .collect();
+        let active_in_profile = |(modifiers, key)| {
+            !imported.iter().any(|s| {
+                s.action == id
+                    && s.context == ShortcutContext::Any
+                    && s.removed
+                    && s.modifiers == modifiers
+                    && s.key == key
+            })
+        };
+        // Avoid re-adding an active shared default, since LibreSprite resolves additions
+        // by removing the same chord from other tools in that context.
+        let already_active = desired.is_some_and(|chord| active.contains(&chord))
+            || (desired == native && desired == local && desired.is_some_and(active_in_profile));
+        for chord in native
+            .into_iter()
+            .chain(local)
+            .filter(|chord| active_in_profile(*chord))
+        {
+            if !active.contains(&chord) {
+                active.push(chord);
+            }
+        }
+        if active
+            .iter()
+            .any(|&(_, key)| legacy_key_name(key).is_none())
+        {
+            continue;
+        }
+        let mut write = |(modifiers, key), removed| {
+            records.push(KeyboardExport {
+                target: KeyTarget::Tool(id),
+                param: None,
+                shortcut: crate::prefs::format_binding(modifiers, legacy_key_name(key).unwrap()),
+                context: ShortcutContext::Any,
+                removed,
+            });
+        };
+        for chord in active {
+            if Some(chord) != desired {
+                write(chord, true);
+            }
+        }
+        if let Some(chord) = desired
+            && !already_active
+        {
+            write(chord, false);
+        }
+        represented += 1;
+    }
+    represented
 }
 
 impl ExportRecord {
@@ -589,17 +699,18 @@ fn key_file_export(original: &[u8], bindings: &crate::prefs::Bindings) -> Result
     } else {
         original
     };
-    let (commands, keyboard_count) = command_exports(bindings, &commands);
+    let (mut keyboard, keyboard_count) = command_exports(bindings, &commands);
+    let tool_count = export_tool_bindings(bindings, &commands, &mut keyboard);
     Ok((
-        write_key_file(input, &records, &commands)?,
-        bindings.len() - represented - keyboard_count,
+        write_key_file(input, &records, &keyboard)?,
+        bindings.len() - represented - keyboard_count - tool_count,
     ))
 }
 
 fn write_key_file(
     input: &[u8],
     records: &[ExportRecord],
-    commands: &[CommandExport],
+    keyboard: &[KeyboardExport],
 ) -> Result<Vec<u8>> {
     use quick_xml::{
         Reader, Writer,
@@ -611,7 +722,16 @@ fn write_key_file(
     let mut depth = 0;
     let mut written = Vec::new();
     let mut root = false;
-    let mut commands_written = false;
+    let groups = ["commands", "tools", "quicktools", "wheel", "drag"];
+    let write_records = |group, writer: &mut Writer<Vec<u8>>| -> io::Result<()> {
+        for record in keyboard.iter().filter(|record| record.group() == group) {
+            record.write(writer)?;
+        }
+        for record in records.iter().filter(|record| record.group() == group) {
+            record.write(writer)?;
+        }
+        Ok(())
+    };
     loop {
         let event = xml.read_event()?;
         match &event {
@@ -635,36 +755,20 @@ fn write_key_file(
             }
             Event::End(element) => {
                 if depth == 2 {
-                    if element.name().as_ref() == "commands" && !commands_written {
-                        for command in commands {
-                            command.write(&mut writer)?;
-                        }
-                        commands_written = true;
-                    }
-                    for group in ["quicktools", "wheel", "drag"] {
+                    for group in groups {
                         if element.name().as_ref() == group && !written.contains(&group) {
-                            for record in records.iter().filter(|record| record.group() == group) {
-                                record.write(&mut writer)?;
-                            }
+                            write_records(group, &mut writer)?;
                             written.push(group);
                         }
                     }
                 } else if depth == 1 {
-                    if !commands_written && !commands.is_empty() {
-                        writer.write_event(Event::Start(BytesStart::new("commands")))?;
-                        for command in commands {
-                            command.write(&mut writer)?;
-                        }
-                        writer.write_event(Event::End(BytesEnd::new("commands")))?;
-                    }
-                    for group in ["quicktools", "wheel", "drag"] {
+                    for group in groups {
                         if !written.contains(&group)
-                            && records.iter().any(|record| record.group() == group)
+                            && (keyboard.iter().any(|record| record.group() == group)
+                                || records.iter().any(|record| record.group() == group))
                         {
                             writer.write_event(Event::Start(BytesStart::new(group)))?;
-                            for record in records.iter().filter(|record| record.group() == group) {
-                                record.write(&mut writer)?;
-                            }
+                            write_records(group, &mut writer)?;
                             writer.write_event(Event::End(BytesEnd::new(group)))?;
                         }
                     }
@@ -1370,4 +1474,62 @@ fn selection_key_file_export_preserves_normal_fallbacks() {
             s.action == "SaveFile" && s.context == Any && s.key == Key::S && s.removed
         })
     );
+}
+
+#[cfg(test)]
+#[test]
+fn tool_key_file_export_keeps_tools_separate_from_commands_and_quick_tools() {
+    let original = br#"<keyboard version="1">
+      <commands><key command="SaveFile" shortcut="F8"/></commands>
+      <tools>
+        <key tool="pencil" shortcut="F9"/>
+        <key tool="ellipse" shortcut="Shift+U"/>
+        <key tool="filled_ellipse" shortcut="Shift+U"/>
+      </tools>
+      <quicktools><key tool="eyedropper" shortcut="Alt"/></quicktools>
+    </keyboard>"#;
+    let bindings = crate::prefs::Bindings::from([
+        ("pencil".into(), Some("F10".into())),
+        ("ellipse".into(), None),
+        ("eyedropper".into(), Some("Ctrl+I".into())),
+        ("eraser".into(), Some("Mouse X1".into())),
+    ]);
+    let (xml, omitted) = key_file_export(original, &bindings).unwrap();
+    assert_eq!(omitted, 1);
+    assert_eq!(
+        std::str::from_utf8(&xml)
+            .unwrap()
+            .matches("<tools>")
+            .count(),
+        1
+    );
+    let (keys, pointer) = parse_legacy_shortcuts(&xml).unwrap();
+    let key = |tool: &str, chord: &str| {
+        let (modifiers, key) = parse_shortcut(chord).unwrap();
+        keys.iter()
+            .find(|s| s.action == tool && s.modifiers == modifiers && s.key == key)
+            .map(|s| s.removed)
+    };
+    assert_eq!(key("pencil", "B"), Some(true));
+    assert_eq!(key("pencil", "F9"), Some(true));
+    assert_eq!(key("pencil", "F10"), Some(false));
+    assert_eq!(key("eyedropper", "I"), Some(true));
+    assert_eq!(key("eyedropper", "Ctrl+I"), Some(false));
+    assert_eq!(key("ellipse", "Shift+U"), Some(true));
+    assert_eq!(key("filled_ellipse", "Shift+U"), Some(false));
+    assert_eq!(key("SaveFile", "F8"), Some(false));
+    assert_eq!(
+        pointer,
+        [pointer_shortcut("quicktools", "eyedropper", "Alt", None).unwrap()]
+    );
+
+    let bindings = crate::prefs::Bindings::from([("blur".into(), Some("R".into()))]);
+    let (xml, omitted) = key_file_export(&[], &bindings).unwrap();
+    assert_eq!(omitted, 0);
+    assert!(parse_legacy_shortcuts(&xml).unwrap().0.is_empty());
+
+    let bindings = crate::prefs::Bindings::from([("eraser".into(), Some("F2".into()))]);
+    let (xml, omitted) = key_file_export(&[], &bindings).unwrap();
+    assert_eq!(omitted, 0);
+    assert!(std::str::from_utf8(&xml).unwrap().contains(r#"<tools>"#));
 }
