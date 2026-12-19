@@ -482,6 +482,46 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft, tools: &[Box<dyn pixele
             .response
             .on_hover_text(tooltip);
     }
+    ui.collapsing("Action modifiers", |ui| {
+        for action in ActionModifier::ALL {
+            let (id, label, default) = action.details();
+            let active = draft.bindings.get(id).cloned();
+            ui.horizontal(|ui| {
+                ui.label(label);
+                egui::ComboBox::from_id_salt(id)
+                    .selected_text(profile_binding_label(active.as_ref()))
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(active.is_none(), "Use key file")
+                            .clicked()
+                        {
+                            draft.bindings.remove(id);
+                        }
+                        if ui
+                            .selectable_label(active == Some(None), "Disabled")
+                            .clicked()
+                        {
+                            draft.bindings.insert(id.into(), None);
+                        }
+                        for chord in ["Ctrl", "Alt", "Shift", "Shift+Alt", "Ctrl+Shift"] {
+                            if ui
+                                .selectable_label(
+                                    active.as_ref().and_then(Option::as_deref) == Some(chord),
+                                    chord,
+                                )
+                                .clicked()
+                            {
+                                draft.bindings.insert(id.into(), Some(chord.into()));
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(format!(
+                        "Hold the shortcut during the gesture. Default: {default}."
+                    ));
+            });
+        }
+    });
 }
 
 fn profile_binding_label(binding: Option<&Option<String>>) -> &str {
@@ -497,6 +537,53 @@ pub(crate) enum QuickTool {
     Eyedropper,
     Move,
     Hand,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActionModifier {
+    CopySelection,
+    AddSelection,
+    SubtractSelection,
+    LockAxis,
+    AngleSnap,
+    MaintainAspect,
+    ScaleFromPivot,
+    SquareAspect,
+    DrawFromCenter,
+}
+
+impl ActionModifier {
+    pub(crate) const ALL: [Self; 9] = [
+        Self::CopySelection,
+        Self::AddSelection,
+        Self::SubtractSelection,
+        Self::LockAxis,
+        Self::AngleSnap,
+        Self::MaintainAspect,
+        Self::ScaleFromPivot,
+        Self::SquareAspect,
+        Self::DrawFromCenter,
+    ];
+
+    pub(crate) fn details(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::CopySelection => ("CopySelection", "Copy selection while moving", "Ctrl"),
+            Self::AddSelection => ("AddSelection", "Add to selection", "Shift"),
+            Self::SubtractSelection => {
+                ("SubtractSelection", "Subtract from selection", "Shift+Alt")
+            }
+            Self::LockAxis => ("LockAxis", "Lock movement to one axis", "Shift"),
+            Self::AngleSnap => ("AngleSnap", "Snap rotation angle", "Shift"),
+            Self::MaintainAspect => (
+                "MaintainAspectRatio",
+                "Maintain transform aspect ratio",
+                "Shift",
+            ),
+            Self::ScaleFromPivot => ("ScaleFromCenter", "Scale from selection pivot", "Alt"),
+            Self::SquareAspect => ("SquareAspect", "Constrain shape or line", "Shift"),
+            Self::DrawFromCenter => ("DrawFromCenter", "Draw shape from center", "Ctrl"),
+        }
+    }
 }
 
 impl QuickTool {

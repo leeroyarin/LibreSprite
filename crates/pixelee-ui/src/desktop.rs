@@ -3691,10 +3691,9 @@ impl Editor {
     }
 
     fn canvas_tool_for_input(&self, input: &egui::InputState) -> usize {
-        use crate::prefs::QuickTool;
-        // Selection tools use Ctrl for the selection gesture in the legacy key map.
+        use crate::prefs::{ActionModifier, QuickTool};
         if self.tools[self.tool].group() == pixelee_editor::ToolGroup::Selection
-            && input.modifiers.matches_exact(Modifiers::CTRL)
+            && self.action_modifier_active(ActionModifier::CopySelection, input)
         {
             return self.tool;
         }
@@ -3707,6 +3706,46 @@ impl Editor {
                     .position(|item| item.id() == tool.tool_id())
             })
             .unwrap_or(self.tool)
+    }
+
+    fn action_modifier_active(
+        &self,
+        action: crate::prefs::ActionModifier,
+        input: &egui::InputState,
+    ) -> bool {
+        use crate::profile::{PointerAction, action_modifier_shortcut};
+        let (id, _, default) = action.details();
+        if let Some(binding) = self.bindings.get(id) {
+            return binding
+                .as_deref()
+                .and_then(|chord| action_modifier_shortcut(action, chord))
+                .is_some_and(|shortcut| shortcut.matches(input, input.modifiers));
+        }
+        if let Some(profile) = &self.profile {
+            return profile.pointer_shortcuts.iter().any(|shortcut| {
+                shortcut.action == PointerAction::Modifier(action)
+                    && shortcut.matches(input, input.modifiers)
+            });
+        }
+        action_modifier_shortcut(action, default)
+            .is_some_and(|shortcut| shortcut.matches(input, input.modifiers))
+    }
+
+    fn canvas_modifiers(&self, input: &egui::InputState) -> pixelee_editor::Modifiers {
+        use crate::prefs::ActionModifier::*;
+        let active = |action| self.action_modifier_active(action, input);
+        pixelee_editor::Modifiers {
+            square_aspect: active(SquareAspect),
+            from_center: active(DrawFromCenter),
+            add_selection: active(AddSelection),
+            subtract_selection: active(SubtractSelection),
+            intersect_selection: input.modifiers.ctrl && input.modifiers.shift,
+            copy_selection: active(CopySelection),
+            lock_axis: active(LockAxis),
+            maintain_aspect: active(MaintainAspect),
+            scale_from_pivot: active(ScaleFromPivot),
+            angle_snap: active(AngleSnap),
+        }
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
@@ -3832,6 +3871,8 @@ impl Editor {
             tiled: view_state.tiled,
             gui_scale: 1.0,
         };
+        let modifiers = ui.input(|input| self.canvas_modifiers(input));
+        self.doc_mut().editor.set_modifiers(modifiers);
         let handle_drag = !panning
             && !self.colors.editor_open()
             && self.update_handle_drag(ui.ctx(), &viewport_resp, viewport_rect, &handle_viewport);
@@ -6207,6 +6248,62 @@ mod tests {
         assert_eq!(brush.pattern_origin(), (7, 3));
         editor.adjust_drag_value(DragValue::Zoom, 4.0);
         assert!(editor.view().view.zoom > zoom);
+    }
+
+    #[test]
+    fn action_modifier_remap_reaches_move_tool_and_preserves_undo() {
+        use crate::prefs::ActionModifier::LockAxis;
+        let mut editor = test_editor(Vec::new());
+        editor.new_document();
+        editor.colors.set_foreground([200, 30, 70, 255]);
+        editor.draw_to((1, 1));
+        editor.finish_gesture();
+        editor.tool = editor
+            .tools
+            .iter()
+            .position(|tool| tool.id() == "move")
+            .unwrap();
+        let ctx = egui::Context::default();
+        let folder = tempfile::tempdir().unwrap();
+        let profile = folder.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(
+            profile.join("user.aseprite-keys"),
+            br#"<keyboard version="1"><actions>
+                <key action="LockAxis" shortcut="Shift" removed="true"/>
+                <key action="LockAxis" shortcut="Alt"/>
+            </actions></keyboard>"#,
+        )
+        .unwrap();
+        editor.profile = Some(
+            crate::profile::Profile::load_at(profile, &folder.path().join("missing")).unwrap(),
+        );
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::ModifiersChanged(
+                    Modifiers::ALT | Modifiers::CTRL,
+                )],
+                ..Default::default()
+            },
+            |_| {
+                let modifiers = ctx.input(|input| editor.canvas_modifiers(input));
+                assert!(modifiers.lock_axis);
+                assert!(modifiers.copy_selection);
+                editor.doc_mut().editor.set_modifiers(modifiers);
+                editor.draw_to((1, 1));
+                editor.draw_to((5, 3));
+                editor.finish_gesture();
+                editor.bindings.insert(LockAxis.details().0.into(), None);
+                assert!(!ctx.input(|input| editor.canvas_modifiers(input)).lock_axis);
+            },
+        )
+        .textures_delta
+        .clear();
+        let render = |editor: &Editor| editor.doc().editor.sprite().render(0, None, false).unwrap();
+        assert_eq!(render(&editor).pixel(5, 1).unwrap(), &[200, 30, 70, 255]);
+        assert_eq!(render(&editor).pixel(5, 3).unwrap()[3], 0);
+        editor.undo(false);
+        assert_eq!(render(&editor).pixel(1, 1).unwrap(), &[200, 30, 70, 255]);
     }
 
     #[test]

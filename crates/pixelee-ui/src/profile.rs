@@ -26,6 +26,7 @@ pub struct Profile {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PointerAction {
     QuickTool(crate::prefs::QuickTool),
+    Modifier(crate::prefs::ActionModifier),
     WheelZoom,
     WheelHorizontal,
     WheelVertical,
@@ -45,7 +46,15 @@ impl PointerShortcut {
         if self == DEFAULT_HAND_SHORTCUT {
             return input.key_down(Key::Space);
         }
-        modifiers.matches_exact(self.modifiers) && self.key.is_none_or(|key| input.key_down(key))
+        let modifiers_match = if matches!(self.action, PointerAction::Modifier(_)) {
+            (!self.modifiers.ctrl || modifiers.ctrl)
+                && (!self.modifiers.mac_cmd || modifiers.mac_cmd)
+                && (!self.modifiers.alt || modifiers.alt)
+                && (!self.modifiers.shift || modifiers.shift)
+        } else {
+            modifiers.matches_exact(self.modifiers)
+        };
+        modifiers_match && self.key.is_none_or(|key| input.key_down(key))
     }
 }
 
@@ -563,6 +572,7 @@ impl ExportRecord {
     fn group(&self) -> &'static str {
         match self.shortcut.action {
             PointerAction::QuickTool(_) => "quicktools",
+            PointerAction::Modifier(_) => "actions",
             PointerAction::Drag(..) => "drag",
             _ => "wheel",
         }
@@ -573,6 +583,7 @@ impl ExportRecord {
         use quick_xml::events::{BytesStart, Event};
         let (attribute, action) = match self.shortcut.action {
             PointerAction::QuickTool(tool) => ("tool", tool.tool_id()),
+            PointerAction::Modifier(action) => ("action", action.details().0),
             PointerAction::Drag(DragValue::BrushSize, _) => ("action", "BrushSize"),
             PointerAction::Drag(DragValue::BrushAngle, _) => ("action", "BrushAngle"),
             PointerAction::Drag(DragValue::Zoom, _) | PointerAction::WheelZoom => {
@@ -606,7 +617,7 @@ impl ExportRecord {
 }
 
 fn key_file_export(original: &[u8], bindings: &crate::prefs::Bindings) -> Result<(Vec<u8>, usize)> {
-    use crate::prefs::{DragValue, QuickTool};
+    use crate::prefs::{ActionModifier, DragValue, QuickTool};
     let (commands, imported) = parse_legacy_shortcuts(original)?;
     let mut records = Vec::new();
     let mut represented = 0;
@@ -690,6 +701,24 @@ fn key_file_export(original: &[u8], bindings: &crate::prefs::Bindings) -> Result
             represented += 1;
         }
     }
+    for action in ActionModifier::ALL {
+        let (id, _, default) = action.details();
+        let Some(binding) = bindings.get(id) else {
+            continue;
+        };
+        let shortcut = binding
+            .as_deref()
+            .and_then(|text| action_modifier_shortcut(action, text));
+        if binding.is_none() || shortcut.is_some() {
+            replace(
+                exact,
+                PointerAction::Modifier(action),
+                shortcut,
+                action_modifier_shortcut(action, default),
+            );
+            represented += 1;
+        }
+    }
     // The v1 wheel record represents both directions with one held chord.
     if let (Some(Some(up)), Some(Some(down))) = (bindings.get("ZoomIn"), bindings.get("ZoomOut"))
         && let (Some(up), Some(down)) =
@@ -729,7 +758,14 @@ fn write_key_file(
     let mut depth = 0;
     let mut written = Vec::new();
     let mut root = false;
-    let groups = ["commands", "tools", "quicktools", "wheel", "drag"];
+    let groups = [
+        "commands",
+        "tools",
+        "quicktools",
+        "actions",
+        "wheel",
+        "drag",
+    ];
     let write_records = |group, writer: &mut Writer<Vec<u8>>| -> io::Result<()> {
         for record in keyboard.iter().filter(|record| record.group() == group) {
             record.write(writer)?;
@@ -856,9 +892,7 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
 fn read_shortcuts(path: &Path) -> Result<(Vec<Shortcut>, Vec<PointerShortcut>)> {
     match read(path) {
         Ok(bytes) => parse_legacy_shortcuts(&bytes),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Ok((Vec::new(), vec![DEFAULT_HAND_SHORTCUT]))
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => parse_legacy_shortcuts(&[]),
         Err(error) => Err(error.into()),
     }
 }
@@ -877,6 +911,11 @@ fn parse_legacy_shortcuts(bytes: &[u8]) -> Result<(Vec<Shortcut>, Vec<PointerSho
     let mut stack: Vec<String> = Vec::new();
     let mut shortcuts: Vec<Shortcut> = Vec::new();
     let mut pointer_shortcuts = vec![DEFAULT_HAND_SHORTCUT];
+    pointer_shortcuts.extend(
+        crate::prefs::ActionModifier::ALL
+            .into_iter()
+            .filter_map(|action| action_modifier_shortcut(action, action.details().2)),
+    );
     let mut pending = None;
     let mut params = Vec::new();
     loop {
@@ -920,7 +959,7 @@ fn parse_legacy_shortcuts(bytes: &[u8]) -> Result<(Vec<Shortcut>, Vec<PointerSho
                             });
                         }
                     }
-                    (Some(group @ ("wheel" | "drag" | "quicktools")), "key") => {
+                    (Some(group @ ("wheel" | "drag" | "quicktools" | "actions")), "key") => {
                         let field = if group == "quicktools" {
                             "tool"
                         } else {
@@ -980,6 +1019,12 @@ fn pointer_shortcut(
 ) -> Option<PointerShortcut> {
     use crate::prefs::DragValue;
     let action = match (group, action) {
+        ("actions", id) => {
+            let action = crate::prefs::ActionModifier::ALL
+                .into_iter()
+                .find(|action| action.details().0 == id)?;
+            return action_modifier_shortcut(action, text);
+        }
         ("quicktools", id) => {
             let tool = crate::prefs::QuickTool::OPTIONS
                 .into_iter()
@@ -1022,6 +1067,16 @@ pub(crate) const DEFAULT_HAND_SHORTCUT: PointerShortcut = PointerShortcut {
     modifiers: Modifiers::NONE,
     key: Some(Key::Space),
 };
+
+pub(crate) fn action_modifier_shortcut(
+    action: crate::prefs::ActionModifier,
+    text: &str,
+) -> Option<PointerShortcut> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    held_key(PointerAction::Modifier(action), text)
+}
 
 fn held_key(action: PointerAction, text: &str) -> Option<PointerShortcut> {
     let (modifiers, key) = if let Some(modifiers) = parse_modifiers(text.trim()) {
@@ -1282,7 +1337,10 @@ fn key_file_schema_imports_pointer_sections_and_removal() {
     let (keys, pointer) = parse_legacy_shortcuts(bytes).unwrap();
     assert!(keys.is_empty());
     assert_eq!(
-        pointer,
+        pointer
+            .into_iter()
+            .filter(|s| !matches!(s.action, PointerAction::Modifier(_)))
+            .collect::<Vec<_>>(),
         [
             DEFAULT_HAND_SHORTCUT,
             PointerShortcut {
@@ -1381,7 +1439,10 @@ fn key_file_export_creates_sections_and_checks_version() {
     assert_eq!(omitted, 0);
     let (_, pointer) = parse_legacy_shortcuts(&xml).unwrap();
     assert_eq!(
-        pointer,
+        pointer
+            .into_iter()
+            .filter(|s| !matches!(s.action, PointerAction::Modifier(_)))
+            .collect::<Vec<_>>(),
         [
             DEFAULT_HAND_SHORTCUT,
             pointer_shortcut("quicktools", "eyedropper", "Alt", None).unwrap()
@@ -1567,7 +1628,10 @@ fn tool_key_file_export_keeps_tools_separate_from_commands_and_quick_tools() {
     assert_eq!(key("filled_ellipse", "Shift+U"), Some(false));
     assert_eq!(key("SaveFile", "F8"), Some(false));
     assert_eq!(
-        pointer,
+        pointer
+            .into_iter()
+            .filter(|s| !matches!(s.action, PointerAction::Modifier(_)))
+            .collect::<Vec<_>>(),
         [
             DEFAULT_HAND_SHORTCUT,
             pointer_shortcut("quicktools", "eyedropper", "Alt", None).unwrap()
@@ -1596,12 +1660,57 @@ fn hand_shortcut_export_replaces_or_removes_the_default_space() {
         crate::prefs::Bindings::from([(Hand.binding_id().into(), Some("F6".into()))]);
     let (xml, omitted) = key_file_export(original, &bindings).unwrap();
     assert_eq!(omitted, 0);
-    assert_eq!(
-        parse_legacy_shortcuts(&xml).unwrap().1,
-        [quick_tool_shortcut(Hand, "F6").unwrap()]
-    );
+    let hand = |bytes: &[u8]| {
+        parse_legacy_shortcuts(bytes)
+            .unwrap()
+            .1
+            .into_iter()
+            .filter(|s| s.action == PointerAction::QuickTool(Hand))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(hand(&xml), [quick_tool_shortcut(Hand, "F6").unwrap()]);
     bindings.insert(Hand.binding_id().into(), None);
     let (xml, omitted) = key_file_export(original, &bindings).unwrap();
     assert_eq!(omitted, 0);
-    assert!(parse_legacy_shortcuts(&xml).unwrap().1.is_empty());
+    assert!(hand(&xml).is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn action_key_file_replaces_and_disables_recognized_modifiers() {
+    use crate::prefs::ActionModifier::{AngleSnap, LockAxis};
+    let original = br#"<keyboard version="1"><actions>
+        <key action="LockAxis" shortcut="Shift" removed="true"/>
+        <key action="LockAxis" shortcut="F7"/>
+        <key action="MoveOrigin" shortcut="Space"/>
+    </actions></keyboard>"#;
+    let mut bindings = crate::prefs::Bindings::from([
+        (LockAxis.details().0.into(), Some("Ctrl+F6".into())),
+        (AngleSnap.details().0.into(), None),
+    ]);
+    let (xml, omitted) = key_file_export(original, &bindings).unwrap();
+    assert_eq!(omitted, 0);
+    let text = std::str::from_utf8(&xml).unwrap();
+    assert!(text.contains(r#"action="MoveOrigin""#));
+    assert_eq!(text.matches("<actions>").count(), 1);
+    let actions = |bytes: &[u8], action| {
+        parse_legacy_shortcuts(bytes)
+            .unwrap()
+            .1
+            .into_iter()
+            .filter(|s| s.action == PointerAction::Modifier(action))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        actions(&xml, LockAxis),
+        [action_modifier_shortcut(LockAxis, "Ctrl+F6").unwrap()]
+    );
+    assert!(actions(&xml, AngleSnap).is_empty());
+    bindings.insert(LockAxis.details().0.into(), Some("Mouse X1".into()));
+    let (xml, omitted) = key_file_export(original, &bindings).unwrap();
+    assert_eq!(omitted, 1);
+    assert_eq!(
+        actions(&xml, LockAxis),
+        [action_modifier_shortcut(LockAxis, "F7").unwrap()]
+    );
 }
