@@ -18,8 +18,31 @@ pub struct Profile {
     pub path: PathBuf,
     pub(crate) preferences: Preferences,
     pub shortcuts: Vec<Shortcut>,
+    pub(crate) pointer_shortcuts: Vec<PointerShortcut>,
     pub(crate) bindings: crate::prefs::Bindings,
     pub(crate) legacy: legacy::Ini,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PointerAction {
+    Eyedropper,
+    WheelZoom,
+    WheelHorizontal,
+    WheelVertical,
+    Drag(crate::prefs::DragValue, egui::Vec2),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PointerShortcut {
+    pub(crate) action: PointerAction,
+    pub(crate) modifiers: Modifiers,
+    pub(crate) key: Option<Key>,
+}
+
+impl PointerShortcut {
+    pub(crate) fn matches(self, input: &egui::InputState, modifiers: Modifiers) -> bool {
+        modifiers.matches_exact(self.modifiers) && self.key.is_none_or(|key| input.key_down(key))
+    }
 }
 
 pub struct Shortcut {
@@ -93,9 +116,11 @@ impl Profile {
                 .filter(|value| (1..=2048).contains(value))
                 .unwrap_or(32)
         };
+        let (shortcuts, pointer_shortcuts) = read_shortcuts(&path.join("user.aseprite-keys"))?;
         Ok(Self {
             bindings: bindings_from_settings(&settings)?,
-            shortcuts: read_shortcuts(&path.join("user.aseprite-keys"))?,
+            shortcuts,
+            pointer_shortcuts,
             path,
             legacy,
             preferences: Preferences {
@@ -255,15 +280,15 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn read_shortcuts(path: &Path) -> Result<Vec<Shortcut>> {
+fn read_shortcuts(path: &Path) -> Result<(Vec<Shortcut>, Vec<PointerShortcut>)> {
     match read(path) {
         Ok(bytes) => parse_legacy_shortcuts(&bytes),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok((Vec::new(), Vec::new())),
         Err(error) => Err(error.into()),
     }
 }
 
-fn parse_legacy_shortcuts(bytes: &[u8]) -> Result<Vec<Shortcut>> {
+fn parse_legacy_shortcuts(bytes: &[u8]) -> Result<(Vec<Shortcut>, Vec<PointerShortcut>)> {
     use quick_xml::{Reader, events::Event};
     let mut xml = Reader::from_reader(bytes);
     xml.config_mut().expand_empty_elements = true;
@@ -276,6 +301,7 @@ fn parse_legacy_shortcuts(bytes: &[u8]) -> Result<Vec<Shortcut>> {
     };
     let mut stack: Vec<String> = Vec::new();
     let mut shortcuts = Vec::new();
+    let mut pointer_shortcuts = Vec::new();
     let mut pending = None;
     let mut params = Vec::new();
     loop {
@@ -319,6 +345,23 @@ fn parse_legacy_shortcuts(bytes: &[u8]) -> Result<Vec<Shortcut>> {
                             });
                         }
                     }
+                    (Some(group @ ("wheel" | "drag" | "quicktools")), "key") => {
+                        let field = if group == "quicktools" {
+                            "tool"
+                        } else {
+                            "action"
+                        };
+                        if let (Some(action), Some(text)) =
+                            (get(field)?, get(platform)?.or(get("shortcut")?))
+                            && let Some(shortcut) =
+                                pointer_shortcut(group, &action, &text, get("vector")?.as_deref())
+                        {
+                            pointer_shortcuts.retain(|current| *current != shortcut);
+                            if get("removed")?.as_deref() != Some("true") {
+                                pointer_shortcuts.push(shortcut);
+                            }
+                        }
+                    }
                     (Some("key"), "param") if pending.is_some() => {
                         params.push((
                             get("name")?.unwrap_or_default(),
@@ -345,7 +388,47 @@ fn parse_legacy_shortcuts(bytes: &[u8]) -> Result<Vec<Shortcut>> {
             _ => {}
         }
     }
-    Ok(shortcuts)
+    Ok((shortcuts, pointer_shortcuts))
+}
+
+fn pointer_shortcut(
+    group: &str,
+    action: &str,
+    text: &str,
+    vector: Option<&str>,
+) -> Option<PointerShortcut> {
+    use crate::prefs::DragValue;
+    let action = match (group, action) {
+        ("quicktools", "eyedropper") => PointerAction::Eyedropper,
+        ("wheel", "Zoom") => PointerAction::WheelZoom,
+        ("wheel", "HScroll") => PointerAction::WheelHorizontal,
+        ("wheel", "VScroll") => PointerAction::WheelVertical,
+        ("drag", "BrushSize" | "BrushAngle" | "Zoom") => {
+            let (x, y) = vector?.split_once(',')?;
+            let vector = egui::vec2(x.trim().parse().ok()?, y.trim().parse().ok()?);
+            if !vector.length_sq().is_finite() || vector.length_sq() < 1.0 {
+                return None;
+            }
+            let target = match action {
+                "BrushSize" => DragValue::BrushSize,
+                "BrushAngle" => DragValue::BrushAngle,
+                _ => DragValue::Zoom,
+            };
+            PointerAction::Drag(target, vector)
+        }
+        _ => return None,
+    };
+    let (modifiers, key) = if let Some(modifiers) = parse_modifiers(text.trim()) {
+        (modifiers, None)
+    } else {
+        let (modifiers, key) = parse_shortcut(text)?;
+        (modifiers, Some(key))
+    };
+    Some(PointerShortcut {
+        action,
+        modifiers,
+        key,
+    })
 }
 
 fn command_with_params<'a>(action: &'a str, params: &[(String, String)]) -> Option<&'a str> {
@@ -376,6 +459,10 @@ pub(crate) fn parse_shortcut(text: &str) -> Option<(Modifiers, Key)> {
     };
     let key =
         Key::from_name(key.trim()).or_else(|| Key::from_name(&key.trim().to_ascii_uppercase()))?;
+    Some((parse_modifiers(prefix)?, key))
+}
+
+fn parse_modifiers(prefix: &str) -> Option<Modifiers> {
     let mut modifiers = Modifiers::NONE;
     for part in prefix.split('+').filter(|part| !part.is_empty()) {
         let flag = match part.trim().to_ascii_lowercase().as_str() {
@@ -387,7 +474,7 @@ pub(crate) fn parse_shortcut(text: &str) -> Option<(Modifiers, Key)> {
         };
         modifiers = modifiers.plus(flag);
     }
-    Some((modifiers, key))
+    Some(modifiers)
 }
 
 #[cfg(test)]
@@ -398,6 +485,7 @@ fn preferences_round_trip_without_losing_unrelated_profile_data() {
         path: path.path().to_owned(),
         preferences: Preferences::default(),
         shortcuts: Vec::new(),
+        pointer_shortcuts: Vec::new(),
         bindings: Default::default(),
         legacy: Default::default(),
     };
@@ -554,7 +642,7 @@ fn imported_shortcuts_keep_context_and_exact_command_parameters() {
         <quicktools><key tool="eraser" shortcut="x" /></quicktools>
         <actions><key action="AddSelection" shortcut="Shift" /></actions>
       </keyboard>"#;
-    let keys = parse_legacy_shortcuts(xml).unwrap();
+    let (keys, _) = parse_legacy_shortcuts(xml).unwrap();
     assert_eq!(keys.len(), 4);
     assert_eq!(keys[0].action, "TiledModeX");
     assert!(keys[0].context.applies(true));
@@ -566,4 +654,58 @@ fn imported_shortcuts_keep_context_and_exact_command_parameters() {
     assert!(!keys[2].context.applies(true));
     assert_eq!(keys[3].key, Key::E);
     assert_eq!(keys[3].action, "eraser");
+}
+
+#[cfg(test)]
+#[test]
+fn key_file_schema_imports_pointer_sections_and_removal() {
+    let bytes = br#"<keyboard version="1">
+      <wheel>
+        <key action="Zoom" shortcut="Ctrl"/>
+        <key action="Zoom" shortcut="Ctrl" removed="true"/>
+        <key action="VScroll" shortcut=""/>
+        <key action="HScroll" shortcut="Shift"/>
+      </wheel>
+      <drag>
+        <key action="BrushSize" vector="-8,0" shortcut="Alt"/>
+        <key action="Zoom" vector="4,-4" shortcut="Ctrl+Space"/>
+        <key action="BrushAngle" vector="0,0" shortcut="Shift"/>
+      </drag>
+      <quicktools><key tool="eyedropper" shortcut="Alt+E"/></quicktools>
+    </keyboard>"#;
+    let (keys, pointer) = parse_legacy_shortcuts(bytes).unwrap();
+    assert!(keys.is_empty());
+    assert_eq!(
+        pointer,
+        [
+            PointerShortcut {
+                action: PointerAction::WheelVertical,
+                modifiers: Modifiers::NONE,
+                key: None
+            },
+            PointerShortcut {
+                action: PointerAction::WheelHorizontal,
+                modifiers: Modifiers::SHIFT,
+                key: None
+            },
+            PointerShortcut {
+                action: PointerAction::Drag(
+                    crate::prefs::DragValue::BrushSize,
+                    egui::vec2(-8.0, 0.0)
+                ),
+                modifiers: Modifiers::ALT,
+                key: None
+            },
+            PointerShortcut {
+                action: PointerAction::Drag(crate::prefs::DragValue::Zoom, egui::vec2(4.0, -4.0)),
+                modifiers: Modifiers::CTRL,
+                key: Some(Key::Space)
+            },
+            PointerShortcut {
+                action: PointerAction::Eyedropper,
+                modifiers: Modifiers::ALT,
+                key: Some(Key::E)
+            },
+        ]
+    );
 }

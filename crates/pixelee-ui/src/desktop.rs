@@ -3551,6 +3551,83 @@ impl Editor {
         }
     }
 
+    fn imported_wheel(&mut self, ctx: &egui::Context) -> bool {
+        use crate::profile::PointerAction;
+        let Some(profile) = &self.profile else {
+            return false;
+        };
+        let matched = ctx.input(|input| {
+            input.events.iter().find_map(|event| {
+                let egui::Event::MouseWheel {
+                    delta,
+                    modifiers,
+                    source: egui::MouseWheelSource::Wheel,
+                    ..
+                } = event
+                else {
+                    return None;
+                };
+                let action = profile
+                    .pointer_shortcuts
+                    .iter()
+                    .rev()
+                    .find(|shortcut| {
+                        matches!(
+                            shortcut.action,
+                            PointerAction::WheelZoom
+                                | PointerAction::WheelHorizontal
+                                | PointerAction::WheelVertical
+                        ) && shortcut.matches(input, *modifiers)
+                    })?
+                    .action;
+                Some((
+                    action,
+                    if delta.y.abs() >= delta.x.abs() {
+                        delta.y
+                    } else {
+                        delta.x
+                    },
+                ))
+            })
+        });
+        let Some((action, delta)) = matched else {
+            return false;
+        };
+        let view = &mut self.view_mut().view;
+        match action {
+            PointerAction::WheelZoom => {
+                view.zoom_around(view.zoom * 1.15_f32.powf(delta), [0.0; 2])
+            }
+            PointerAction::WheelHorizontal => view.scroll_by(delta * 24.0, 0.0),
+            PointerAction::WheelVertical => view.scroll_by(0.0, delta * 24.0),
+            _ => return false,
+        }
+        true
+    }
+
+    fn active_drag_value(
+        &self,
+        input: &egui::InputState,
+    ) -> Option<(crate::prefs::DragValue, f32)> {
+        use crate::profile::PointerAction;
+        let motion = input.pointer.delta();
+        crate::prefs::drag_value_delta(&self.bindings, input.modifiers, motion).or_else(|| {
+            self.profile
+                .as_ref()?
+                .pointer_shortcuts
+                .iter()
+                .rev()
+                .find_map(|shortcut| {
+                    let PointerAction::Drag(target, vector) = shortcut.action else {
+                        return None;
+                    };
+                    (!self.bindings.contains_key(target.id())
+                        && shortcut.matches(input, input.modifiers))
+                    .then(|| (target, 4.0 * motion.dot(vector) / vector.length_sq()))
+                })
+        })
+    }
+
     fn adjust_drag_value(&mut self, target: crate::prefs::DragValue, delta: f32) {
         use crate::prefs::DragValue;
         if self.drag_target != Some(target) {
@@ -3641,22 +3718,15 @@ impl Editor {
             return;
         }
         let drag_value = accepts_mouse_binding
-            .then(|| {
-                ui.input(|input| {
-                    crate::prefs::drag_value_delta(
-                        &self.bindings,
-                        input.modifiers,
-                        input.pointer.delta(),
-                    )
-                })
-            })
+            .then(|| ui.input(|input| self.active_drag_value(input)))
             .flatten();
         if let Some((target, delta)) = drag_value {
             self.adjust_drag_value(target, delta);
         } else {
             self.drag_target = None;
         }
-        if viewport_resp.hovered() {
+        let imported_wheel = accepts_mouse_binding && self.imported_wheel(ui.ctx());
+        if viewport_resp.hovered() && !imported_wheel {
             let (scroll_delta, zoom_delta, pointer_pos) = ui.input(|input| {
                 (
                     input.smooth_scroll_delta,
@@ -3934,8 +4004,21 @@ impl Editor {
                     .then_some(tool)
                 });
                 if self.canvas_button.is_some() {
-                    self.canvas_tool =
-                        Some(self.canvas_tool_for_modifiers(ui.input(|input| input.modifiers)));
+                    self.canvas_tool = Some(ui.input(|input| {
+                        if !self.bindings.contains_key(crate::prefs::QUICK_PICKER)
+                            && self.profile.as_ref().is_some_and(|profile| {
+                                profile.pointer_shortcuts.iter().any(|shortcut| {
+                                    shortcut.action == crate::profile::PointerAction::Eyedropper
+                                        && shortcut.matches(input, input.modifiers)
+                                })
+                            })
+                            && let Some(tool) =
+                                self.tools.iter().position(|tool| tool.id() == "eyedropper")
+                        {
+                            return tool;
+                        }
+                        self.canvas_tool_for_modifiers(input.modifiers)
+                    }));
                 }
             }
             if self.canvas_button.is_some() {
@@ -5851,6 +5934,59 @@ mod tests {
             editor.custom_binding("ShowGrid").unwrap().as_deref(),
             Some(global)
         );
+    }
+
+    #[test]
+    fn imported_pointer_bindings_reach_the_canvas_and_honor_local_disable() {
+        let mut editor = test_editor(Vec::new());
+        editor.new_document();
+        let folder = tempfile::tempdir().unwrap();
+        let profile_path = folder.path().join("profile");
+        std::fs::create_dir(&profile_path).unwrap();
+        std::fs::write(
+            profile_path.join("user.aseprite-keys"),
+            br#"<keyboard version="1">
+            <wheel><key action="Zoom" shortcut="Alt"/></wheel>
+            <drag><key action="BrushSize" vector="-8,0" shortcut="Alt"/></drag>
+        </keyboard>"#,
+        )
+        .unwrap();
+        editor.profile = Some(
+            crate::profile::Profile::load_at(profile_path, &folder.path().join("missing")).unwrap(),
+        );
+        let ctx = egui::Context::default();
+        let zoom = editor.view().view.zoom;
+        let events = vec![
+            egui::Event::ModifiersChanged(Modifiers::ALT),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::Y,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::ALT,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ];
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |_| {
+                assert!(editor.imported_wheel(&ctx));
+                let drag = ctx.input(|input| editor.active_drag_value(input));
+                assert!(matches!(
+                    drag,
+                    Some((crate::prefs::DragValue::BrushSize, _))
+                ));
+                editor
+                    .bindings
+                    .insert(crate::prefs::DragValue::BrushSize.id().into(), None);
+                assert!(ctx.input(|input| editor.active_drag_value(input)).is_none());
+            },
+        )
+        .textures_delta
+        .clear();
+        assert!(editor.view().view.zoom > zoom);
     }
 
     #[test]

@@ -316,13 +316,22 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft) {
     });
     ui.separator();
     for (target, label) in DragValue::OPTIONS {
-        let current = draft.bindings.get(target.id()).cloned().flatten();
+        let current = draft.bindings.get(target.id()).cloned();
         ui.label(label);
         egui::ComboBox::from_id_salt(target.id())
-            .selected_text(current.as_deref().unwrap_or("Disabled"))
+            .selected_text(profile_binding_label(current.as_ref()))
             .show_ui(ui, |ui| {
-                if ui.selectable_label(current.is_none(), "Disabled").clicked() {
+                if ui
+                    .selectable_label(current.is_none(), "Use key file")
+                    .clicked()
+                {
                     draft.bindings.remove(target.id());
+                }
+                if ui
+                    .selectable_label(current == Some(None), "Disabled")
+                    .clicked()
+                {
+                    draft.bindings.insert(target.id().into(), None);
                 }
                 for binding in [
                     "Ctrl+Alt+Horizontal",
@@ -331,7 +340,10 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft) {
                     "Alt+Shift+Vertical",
                 ] {
                     if ui
-                        .selectable_label(current.as_deref() == Some(binding), binding)
+                        .selectable_label(
+                            current.as_ref().and_then(Option::as_deref) == Some(binding),
+                            binding,
+                        )
                         .clicked()
                     {
                         draft
@@ -342,7 +354,7 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft) {
             })
             .response
             .on_hover_text("Hold the modifiers and move the pointer over the canvas.");
-        if let Some(binding) = current.as_deref()
+        if let Some(binding) = current.as_ref().and_then(Option::as_deref)
             && DragValue::OPTIONS.iter().any(|(other, _)| {
                 *other != target
                     && draft.bindings.get(other.id()).and_then(Option::as_deref) == Some(binding)
@@ -356,15 +368,45 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft) {
     }
     ui.separator();
     ui.label("Quick eyedropper");
-    let mut picker = draft.bindings.get(QUICK_PICKER).and_then(Option::as_deref) == Some("Alt");
-    if ui.checkbox(&mut picker, "Hold Alt to pick color").on_hover_text(
-        "Hold Alt when pressing on the canvas to sample color for that gesture. The selected tool stays active afterward."
-    ).changed() {
-        if picker {
-            draft.bindings.insert(QUICK_PICKER.into(), Some("Alt".into()));
-        } else {
-            draft.bindings.remove(QUICK_PICKER);
-        }
+    let picker = draft.bindings.get(QUICK_PICKER).cloned();
+    egui::ComboBox::from_id_salt(QUICK_PICKER)
+        .selected_text(profile_binding_label(picker.as_ref()))
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(picker.is_none(), "Use key file")
+                .clicked()
+            {
+                draft.bindings.remove(QUICK_PICKER);
+            }
+            if ui
+                .selectable_label(picker == Some(None), "Disabled")
+                .clicked()
+            {
+                draft.bindings.insert(QUICK_PICKER.into(), None);
+            }
+            if ui
+                .selectable_label(
+                    picker.as_ref().and_then(Option::as_deref) == Some("Alt"),
+                    "Alt",
+                )
+                .clicked()
+            {
+                draft
+                    .bindings
+                    .insert(QUICK_PICKER.into(), Some("Alt".into()));
+            }
+        })
+        .response
+        .on_hover_text(
+            "Hold the shortcut when pressing on the canvas to sample color for that gesture.",
+        );
+}
+
+fn profile_binding_label(binding: Option<&Option<String>>) -> &str {
+    match binding {
+        Some(Some(label)) => label,
+        Some(None) => "Disabled",
+        None => "Use key file",
     }
 }
 
@@ -384,7 +426,7 @@ impl DragValue {
         (Self::Zoom, "Drag canvas zoom"),
     ];
 
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Self::BrushSize => "DragBrushSize",
             Self::BrushAngle => "DragBrushAngle",
