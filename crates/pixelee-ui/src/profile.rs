@@ -41,6 +41,10 @@ pub(crate) struct PointerShortcut {
 
 impl PointerShortcut {
     pub(crate) fn matches(self, input: &egui::InputState, modifiers: Modifiers) -> bool {
+        // Space panning also works while another modifier is held.
+        if self == DEFAULT_HAND_SHORTCUT {
+            return input.key_down(Key::Space);
+        }
         modifiers.matches_exact(self.modifiers) && self.key.is_none_or(|key| input.key_down(key))
     }
 }
@@ -852,7 +856,9 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
 fn read_shortcuts(path: &Path) -> Result<(Vec<Shortcut>, Vec<PointerShortcut>)> {
     match read(path) {
         Ok(bytes) => parse_legacy_shortcuts(&bytes),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok((Vec::new(), Vec::new())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Ok((Vec::new(), vec![DEFAULT_HAND_SHORTCUT]))
+        }
         Err(error) => Err(error.into()),
     }
 }
@@ -870,7 +876,7 @@ fn parse_legacy_shortcuts(bytes: &[u8]) -> Result<(Vec<Shortcut>, Vec<PointerSho
     };
     let mut stack: Vec<String> = Vec::new();
     let mut shortcuts: Vec<Shortcut> = Vec::new();
-    let mut pointer_shortcuts = Vec::new();
+    let mut pointer_shortcuts = vec![DEFAULT_HAND_SHORTCUT];
     let mut pending = None;
     let mut params = Vec::new();
     loop {
@@ -1010,6 +1016,12 @@ pub(crate) fn quick_tool_shortcut(
     }
     held_key(PointerAction::QuickTool(tool), text)
 }
+
+pub(crate) const DEFAULT_HAND_SHORTCUT: PointerShortcut = PointerShortcut {
+    action: PointerAction::QuickTool(crate::prefs::QuickTool::Hand),
+    modifiers: Modifiers::NONE,
+    key: Some(Key::Space),
+};
 
 fn held_key(action: PointerAction, text: &str) -> Option<PointerShortcut> {
     let (modifiers, key) = if let Some(modifiers) = parse_modifiers(text.trim()) {
@@ -1272,6 +1284,7 @@ fn key_file_schema_imports_pointer_sections_and_removal() {
     assert_eq!(
         pointer,
         [
+            DEFAULT_HAND_SHORTCUT,
             PointerShortcut {
                 action: PointerAction::WheelVertical,
                 modifiers: Modifiers::NONE,
@@ -1369,7 +1382,10 @@ fn key_file_export_creates_sections_and_checks_version() {
     let (_, pointer) = parse_legacy_shortcuts(&xml).unwrap();
     assert_eq!(
         pointer,
-        [pointer_shortcut("quicktools", "eyedropper", "Alt", None).unwrap()]
+        [
+            DEFAULT_HAND_SHORTCUT,
+            pointer_shortcut("quicktools", "eyedropper", "Alt", None).unwrap()
+        ]
     );
     assert!(key_file_export(br#"<keyboard version="2"/>"#, &bindings).is_err());
     assert!(key_file_export(br#"<keyboard version="1"><wheel>"#, &bindings).is_err());
@@ -1552,7 +1568,10 @@ fn tool_key_file_export_keeps_tools_separate_from_commands_and_quick_tools() {
     assert_eq!(key("SaveFile", "F8"), Some(false));
     assert_eq!(
         pointer,
-        [pointer_shortcut("quicktools", "eyedropper", "Alt", None).unwrap()]
+        [
+            DEFAULT_HAND_SHORTCUT,
+            pointer_shortcut("quicktools", "eyedropper", "Alt", None).unwrap()
+        ]
     );
 
     let bindings = crate::prefs::Bindings::from([("blur".into(), Some("R".into()))]);
@@ -1564,4 +1583,25 @@ fn tool_key_file_export_keeps_tools_separate_from_commands_and_quick_tools() {
     let (xml, omitted) = key_file_export(&[], &bindings).unwrap();
     assert_eq!(omitted, 0);
     assert!(std::str::from_utf8(&xml).unwrap().contains(r#"<tools>"#));
+}
+
+#[cfg(test)]
+#[test]
+fn hand_shortcut_export_replaces_or_removes_the_default_space() {
+    use crate::prefs::QuickTool::Hand;
+    let original = br#"<keyboard version="1">
+      <quicktools><key tool="hand" shortcut="F7"/></quicktools>
+    </keyboard>"#;
+    let mut bindings =
+        crate::prefs::Bindings::from([(Hand.binding_id().into(), Some("F6".into()))]);
+    let (xml, omitted) = key_file_export(original, &bindings).unwrap();
+    assert_eq!(omitted, 0);
+    assert_eq!(
+        parse_legacy_shortcuts(&xml).unwrap().1,
+        [quick_tool_shortcut(Hand, "F6").unwrap()]
+    );
+    bindings.insert(Hand.binding_id().into(), None);
+    let (xml, omitted) = key_file_export(original, &bindings).unwrap();
+    assert_eq!(omitted, 0);
+    assert!(parse_legacy_shortcuts(&xml).unwrap().1.is_empty());
 }

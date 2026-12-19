@@ -441,9 +441,14 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft, tools: &[Box<dyn pixele
             "Quick move",
             "Hold the shortcut at the start of a drag to move the cel or timeline selection.",
         ),
+        (
+            QuickTool::Hand,
+            "Quick hand",
+            "Hold the shortcut at the start of a drag to pan the canvas. A Space tap can still control playback.",
+        ),
     ] {
         let id = tool.binding_id();
-        let chord = tool.legacy_default();
+        let default = tool.legacy_default();
         ui.label(label);
         let active = draft.bindings.get(id).cloned();
         egui::ComboBox::from_id_salt(id)
@@ -461,14 +466,17 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft, tools: &[Box<dyn pixele
                 {
                     draft.bindings.insert(id.into(), None);
                 }
-                if ui
-                    .selectable_label(
-                        active.as_ref().and_then(Option::as_deref) == Some(chord),
-                        chord,
-                    )
-                    .clicked()
-                {
-                    draft.bindings.insert(id.into(), Some(chord.into()));
+                let alternate = (tool == QuickTool::Hand).then_some("F6");
+                for chord in std::iter::once(default).chain(alternate) {
+                    if ui
+                        .selectable_label(
+                            active.as_ref().and_then(Option::as_deref) == Some(chord),
+                            chord,
+                        )
+                        .clicked()
+                    {
+                        draft.bindings.insert(id.into(), Some(chord.into()));
+                    }
                 }
             })
             .response
@@ -488,15 +496,17 @@ fn profile_binding_label(binding: Option<&Option<String>>) -> &str {
 pub(crate) enum QuickTool {
     Eyedropper,
     Move,
+    Hand,
 }
 
 impl QuickTool {
-    pub(crate) const OPTIONS: [Self; 2] = [Self::Eyedropper, Self::Move];
+    pub(crate) const OPTIONS: [Self; 3] = [Self::Eyedropper, Self::Move, Self::Hand];
 
     pub(crate) fn binding_id(self) -> &'static str {
         match self {
             Self::Eyedropper => "QuickEyedropper",
             Self::Move => "QuickMove",
+            Self::Hand => "QuickHand",
         }
     }
 
@@ -504,6 +514,7 @@ impl QuickTool {
         match self {
             Self::Eyedropper => "eyedropper",
             Self::Move => "move",
+            Self::Hand => "hand",
         }
     }
 
@@ -512,6 +523,7 @@ impl QuickTool {
             Self::Eyedropper => "Alt",
             Self::Move if cfg!(target_os = "macos") => "Cmd",
             Self::Move => "Ctrl",
+            Self::Hand => "Space",
         }
     }
 }

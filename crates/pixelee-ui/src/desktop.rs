@@ -1176,6 +1176,7 @@ struct Editor {
     tag_dialog: Option<(usize, u64, TagDraft)>,
     space_pan_armed: bool,
     space_panned: bool,
+    hand_panning: bool,
     drag_remainder: f32,
     drag_target: Option<crate::prefs::DragValue>,
     preview: PreviewState,
@@ -1320,6 +1321,7 @@ impl Editor {
             tag_dialog: None,
             space_pan_armed: false,
             space_panned: false,
+            hand_panning: false,
             drag_remainder: 0.0,
             drag_target: None,
             preview: PreviewState::default(),
@@ -3669,29 +3671,36 @@ impl Editor {
         }
     }
 
-    fn canvas_tool_for_input(&self, input: &egui::InputState) -> usize {
+    fn quick_tool_matches(&self, tool: crate::prefs::QuickTool, input: &egui::InputState) -> bool {
         use crate::prefs::QuickTool;
         use crate::profile::{PointerAction, quick_tool_shortcut};
+        if let Some(binding) = self.bindings.get(tool.binding_id()) {
+            return binding
+                .as_deref()
+                .and_then(|text| quick_tool_shortcut(tool, text))
+                .is_some_and(|shortcut| shortcut.matches(input, input.modifiers));
+        }
+        if let Some(profile) = &self.profile {
+            return profile.pointer_shortcuts.iter().any(|shortcut| {
+                shortcut.action == PointerAction::QuickTool(tool)
+                    && shortcut.matches(input, input.modifiers)
+            });
+        }
+        tool == QuickTool::Hand
+            && crate::profile::DEFAULT_HAND_SHORTCUT.matches(input, input.modifiers)
+    }
+
+    fn canvas_tool_for_input(&self, input: &egui::InputState) -> usize {
+        use crate::prefs::QuickTool;
         // Selection tools use Ctrl for the selection gesture in the legacy key map.
         if self.tools[self.tool].group() == pixelee_editor::ToolGroup::Selection
             && input.modifiers.matches_exact(Modifiers::CTRL)
         {
             return self.tool;
         }
-        QuickTool::OPTIONS
+        [QuickTool::Eyedropper, QuickTool::Move]
             .into_iter()
-            .find(|&tool| match self.bindings.get(tool.binding_id()) {
-                Some(binding) => binding
-                    .as_deref()
-                    .and_then(|text| quick_tool_shortcut(tool, text))
-                    .is_some_and(|shortcut| shortcut.matches(input, input.modifiers)),
-                None => self.profile.as_ref().is_some_and(|profile| {
-                    profile.pointer_shortcuts.iter().any(|shortcut| {
-                        shortcut.action == PointerAction::QuickTool(tool)
-                            && shortcut.matches(input, input.modifiers)
-                    })
-                }),
-            })
+            .find(|&tool| self.quick_tool_matches(tool, input))
             .and_then(|tool| {
                 self.tools
                     .iter()
@@ -3775,12 +3784,21 @@ impl Editor {
             }
         }
 
-        let space_panning =
-            ui.input(|input| input.key_down(Key::Space) && input.pointer.primary_down());
-        let panning = ui.input(|input| input.pointer.middle_down()) || space_panning;
-        if space_panning && (viewport_resp.dragged() || viewport_resp.is_pointer_button_down_on()) {
-            self.space_panned = true;
-        }
+        let (primary_down, middle_down, hand, space_down) = ui.input(|input| {
+            (
+                input.pointer.primary_down(),
+                input.pointer.middle_down(),
+                self.quick_tool_matches(crate::prefs::QuickTool::Hand, input),
+                input.key_down(Key::Space),
+            )
+        });
+        self.hand_panning = primary_down
+            && (self.hand_panning
+                || (self.canvas_button.is_none()
+                    && hand
+                    && viewport_resp.is_pointer_button_down_on()));
+        let panning = middle_down || self.hand_panning;
+        self.space_panned |= self.hand_panning && space_down;
         if panning && viewport_resp.dragged() {
             let delta = viewport_resp.drag_delta();
             self.view_mut().view.scroll_by(delta.x, delta.y);
@@ -5750,6 +5768,91 @@ mod tests {
         let mut out = ctx.run_ui(raw, |ui| editor.ui(ui, None));
         out.textures_delta.clear();
         assert!(editor.playback.is_some());
+    }
+
+    #[test]
+    fn imported_hand_stays_active_until_pointer_release_and_preserves_space_playback() {
+        let mut editor = test_editor(Vec::new());
+        let folder = tempfile::tempdir().unwrap();
+        let profile = folder.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(
+            profile.join("user.aseprite-keys"),
+            br#"<keyboard version="1"><quicktools>
+                <key tool="hand" shortcut="Space" removed="true"/>
+                <key tool="hand" shortcut="F6"/>
+            </quicktools></keyboard>"#,
+        )
+        .unwrap();
+        editor.profile = Some(
+            crate::profile::Profile::load_at(profile, &folder.path().join("missing")).unwrap(),
+        );
+        let ctx = egui::Context::default();
+        assert!(load_fonts(&ctx).is_none());
+        let frame = |editor: &mut Editor, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| editor.ui(ui, None),
+            )
+            .textures_delta
+            .clear();
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        let start = Pos2::new(400.0, 300.0);
+        let end = Pos2::new(450.0, 330.0);
+        frame(&mut editor, Vec::new());
+        let before = editor.view().view.scroll;
+        let revision = editor.doc().editor.session().revision();
+        frame(
+            &mut editor,
+            vec![
+                key(Key::F6, true),
+                egui::Event::PointerMoved(start),
+                button(start, true),
+            ],
+        );
+        assert!(editor.hand_panning);
+        frame(
+            &mut editor,
+            vec![key(Key::F6, false), egui::Event::PointerMoved(end)],
+        );
+        assert!(editor.hand_panning);
+        assert_ne!(editor.view().view.scroll, before);
+        frame(&mut editor, vec![button(end, false)]);
+        assert!(!editor.hand_panning);
+        assert_eq!(editor.doc().editor.session().revision(), revision);
+        assert!(editor.playback.is_none());
+
+        frame(&mut editor, vec![key(Key::Space, true)]);
+        assert!(
+            !ctx.input(|input| editor.quick_tool_matches(crate::prefs::QuickTool::Hand, input))
+        );
+        frame(&mut editor, vec![key(Key::Space, false)]);
+        assert!(editor.playback.is_some());
+
+        editor
+            .bindings
+            .insert(crate::prefs::QuickTool::Hand.binding_id().into(), None);
+        frame(&mut editor, vec![key(Key::F6, true)]);
+        assert!(
+            !ctx.input(|input| editor.quick_tool_matches(crate::prefs::QuickTool::Hand, input))
+        );
     }
 
     #[test]
