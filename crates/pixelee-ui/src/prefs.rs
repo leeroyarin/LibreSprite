@@ -315,37 +315,101 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft) {
         }
     });
     ui.separator();
-    ui.label("Drag brush size");
-    let current = draft.bindings.get(BRUSH_SIZE_DRAG).cloned().flatten();
-    egui::ComboBox::from_id_salt("drag-brush-size")
-        .selected_text(current.as_deref().unwrap_or("Disabled"))
-        .show_ui(ui, |ui| {
-            if ui.selectable_label(current.is_none(), "Disabled").clicked() {
-                draft.bindings.remove(BRUSH_SIZE_DRAG);
-            }
-            for binding in ["Ctrl+Alt+Horizontal", "Ctrl+Alt+Vertical", "Alt+Shift+Horizontal", "Alt+Shift+Vertical"] {
-                if ui.selectable_label(current.as_deref() == Some(binding), binding).clicked() {
-                    draft.bindings.insert(BRUSH_SIZE_DRAG.into(), Some(binding.into()));
+    for (target, label) in DragValue::OPTIONS {
+        let current = draft.bindings.get(target.id()).cloned().flatten();
+        ui.label(label);
+        egui::ComboBox::from_id_salt(target.id())
+            .selected_text(current.as_deref().unwrap_or("Disabled"))
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(current.is_none(), "Disabled").clicked() {
+                    draft.bindings.remove(target.id());
                 }
-            }
-        }).response.on_hover_text("Hold the modifiers and move the pointer over the canvas. Four points change the size by one pixel.");
+                for binding in [
+                    "Ctrl+Alt+Horizontal",
+                    "Ctrl+Alt+Vertical",
+                    "Alt+Shift+Horizontal",
+                    "Alt+Shift+Vertical",
+                ] {
+                    if ui
+                        .selectable_label(current.as_deref() == Some(binding), binding)
+                        .clicked()
+                    {
+                        draft
+                            .bindings
+                            .insert(target.id().into(), Some(binding.into()));
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Hold the modifiers and move the pointer over the canvas.");
+        if let Some(binding) = current.as_deref()
+            && DragValue::OPTIONS.iter().any(|(other, _)| {
+                *other != target
+                    && draft.bindings.get(other.id()).and_then(Option::as_deref) == Some(binding)
+            })
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "This motion is also assigned to another value",
+            );
+        }
+    }
+    ui.separator();
+    ui.label("Quick eyedropper");
+    let mut picker = draft.bindings.get(QUICK_PICKER).and_then(Option::as_deref) == Some("Alt");
+    if ui.checkbox(&mut picker, "Hold Alt to pick color").on_hover_text(
+        "Hold Alt when pressing on the canvas to sample color for that gesture. The selected tool stays active afterward."
+    ).changed() {
+        if picker {
+            draft.bindings.insert(QUICK_PICKER.into(), Some("Alt".into()));
+        } else {
+            draft.bindings.remove(QUICK_PICKER);
+        }
+    }
 }
 
-pub(crate) const BRUSH_SIZE_DRAG: &str = "DragBrushSize";
+pub(crate) const QUICK_PICKER: &str = "QuickEyedropper";
 
-pub(crate) fn brush_drag_delta(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DragValue {
+    BrushSize,
+    BrushAngle,
+    Zoom,
+}
+
+impl DragValue {
+    const OPTIONS: [(Self, &'static str); 3] = [
+        (Self::BrushSize, "Drag brush size"),
+        (Self::BrushAngle, "Drag brush angle"),
+        (Self::Zoom, "Drag canvas zoom"),
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::BrushSize => "DragBrushSize",
+            Self::BrushAngle => "DragBrushAngle",
+            Self::Zoom => "DragCanvasZoom",
+        }
+    }
+}
+
+pub(crate) fn drag_value_delta(
     bindings: &Bindings,
     modifiers: egui::Modifiers,
     delta: egui::Vec2,
-) -> Option<f32> {
-    let binding = bindings.get(BRUSH_SIZE_DRAG)?.as_deref()?;
-    if binding == format_binding(modifiers, "Horizontal") {
-        return Some(delta.x);
-    }
-    if binding == format_binding(modifiers, "Vertical") {
-        return Some(-delta.y);
-    }
-    None
+) -> Option<(DragValue, f32)> {
+    let horizontal = format_binding(modifiers, "Horizontal");
+    let vertical = format_binding(modifiers, "Vertical");
+    DragValue::OPTIONS.iter().find_map(|&(target, _)| {
+        let binding = bindings.get(target.id())?.as_deref()?;
+        if binding == horizontal {
+            Some((target, delta.x))
+        } else if binding == vertical {
+            Some((target, -delta.y))
+        } else {
+            None
+        }
+    })
 }
 
 pub(crate) fn wheel_binding(event: &egui::Event) -> Option<String> {
@@ -504,13 +568,43 @@ fn wheel_and_brush_drag_match_modifiers_and_axes() {
     let mut bindings = Bindings::new();
     let ctrl_alt = egui::Modifiers::CTRL | egui::Modifiers::ALT;
     let motion = egui::vec2(8.0, -12.0);
-    assert_eq!(brush_drag_delta(&bindings, ctrl_alt, motion), None);
-    bindings.insert(BRUSH_SIZE_DRAG.into(), Some("Ctrl+Alt+Horizontal".into()));
-    assert_eq!(brush_drag_delta(&bindings, ctrl_alt, motion), Some(8.0));
+    assert_eq!(drag_value_delta(&bindings, ctrl_alt, motion), None);
+    bindings.insert(
+        DragValue::BrushSize.id().into(),
+        Some("Ctrl+Alt+Horizontal".into()),
+    );
     assert_eq!(
-        brush_drag_delta(&bindings, ctrl_alt | egui::Modifiers::SHIFT, motion),
+        drag_value_delta(&bindings, ctrl_alt, motion),
+        Some((DragValue::BrushSize, 8.0))
+    );
+    assert_eq!(
+        drag_value_delta(&bindings, ctrl_alt | egui::Modifiers::SHIFT, motion),
         None
     );
-    bindings.insert(BRUSH_SIZE_DRAG.into(), Some("Ctrl+Alt+Vertical".into()));
-    assert_eq!(brush_drag_delta(&bindings, ctrl_alt, motion), Some(12.0));
+    bindings.insert(
+        DragValue::BrushSize.id().into(),
+        Some("Ctrl+Alt+Vertical".into()),
+    );
+    assert_eq!(
+        drag_value_delta(&bindings, ctrl_alt, motion),
+        Some((DragValue::BrushSize, 12.0))
+    );
+    bindings.remove(DragValue::BrushSize.id());
+    bindings.insert(
+        DragValue::BrushAngle.id().into(),
+        Some("Ctrl+Alt+Horizontal".into()),
+    );
+    bindings.insert(
+        DragValue::Zoom.id().into(),
+        Some("Ctrl+Alt+Vertical".into()),
+    );
+    assert_eq!(
+        drag_value_delta(&bindings, ctrl_alt, motion),
+        Some((DragValue::BrushAngle, 8.0))
+    );
+    bindings.remove(DragValue::BrushAngle.id());
+    assert_eq!(
+        drag_value_delta(&bindings, ctrl_alt, motion),
+        Some((DragValue::Zoom, 12.0))
+    );
 }

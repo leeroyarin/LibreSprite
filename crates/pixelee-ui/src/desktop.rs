@@ -1169,13 +1169,15 @@ struct Editor {
     tool: usize,
     colors: ColorPanel,
     canvas_button: Option<ToolButton>,
+    canvas_tool: Option<usize>,
     onion: OnionSkin,
     playback: Option<Playback>,
     layers: layers::Panel,
     tag_dialog: Option<(usize, u64, TagDraft)>,
     space_pan_armed: bool,
     space_panned: bool,
-    brush_drag_remainder: f32,
+    drag_remainder: f32,
+    drag_target: Option<crate::prefs::DragValue>,
     preview: PreviewState,
     preview_playback: Option<Playback>,
     drop_position: Option<Pos2>,
@@ -1311,13 +1313,15 @@ impl Editor {
             tool: 0,
             colors: ColorPanel::default(),
             canvas_button: None,
+            canvas_tool: None,
             onion,
             playback: None,
             layers: layers::Panel::default(),
             tag_dialog: None,
             space_pan_armed: false,
             space_panned: false,
-            brush_drag_remainder: 0.0,
+            drag_remainder: 0.0,
+            drag_target: None,
             preview: PreviewState::default(),
             preview_playback: None,
             drop_position: None,
@@ -3547,23 +3551,59 @@ impl Editor {
         }
     }
 
-    fn adjust_brush_drag(&mut self, delta: f32) {
+    fn adjust_drag_value(&mut self, target: crate::prefs::DragValue, delta: f32) {
+        use crate::prefs::DragValue;
+        if self.drag_target != Some(target) {
+            self.drag_target = Some(target);
+            self.drag_remainder = 0.0;
+        }
+        let total = self.drag_remainder + delta;
+        let steps = (total / 4.0).trunc();
+        self.drag_remainder = total - steps * 4.0;
+        if steps == 0.0 {
+            return;
+        }
+        if target == DragValue::Zoom {
+            let view = &mut self.view_mut().view;
+            view.zoom_around(view.zoom * 1.08_f32.powf(steps), [0.0; 2]);
+            return;
+        }
         let Some(brush) = self.tools[self.tool].settings().brush else {
-            self.brush_drag_remainder = 0.0;
             return;
         };
         if brush.kind() == pixelee_core::BrushType::Image {
-            self.brush_drag_remainder = 0.0;
             return;
         }
-        let total = self.brush_drag_remainder + delta;
-        let steps = (total / 4.0).trunc();
-        self.brush_drag_remainder = total - steps * 4.0;
-        if steps != 0.0 {
+        let (size, angle) = if target == DragValue::BrushSize {
             let size = (f32::from(brush.size()) + steps)
                 .clamp(1.0, f32::from(pixelee_core::brush::MAX_SIZE)) as u16;
-            *brush = pixelee_core::Brush::new(brush.kind(), size, brush.angle());
+            (size, brush.angle())
+        } else {
+            (
+                brush.size(),
+                ((brush.angle() as f32 + steps * 5.0).rem_euclid(360.0)) as i32,
+            )
+        };
+        if (size, angle) != (brush.size(), brush.angle()) {
+            let mut changed = pixelee_core::Brush::new(brush.kind(), size, angle);
+            changed.set_pattern(brush.pattern());
+            changed.set_pattern_origin(brush.pattern_origin());
+            *brush = changed;
         }
+    }
+
+    fn canvas_tool_for_modifiers(&self, modifiers: Modifiers) -> usize {
+        if modifiers.matches_exact(Modifiers::ALT)
+            && self
+                .bindings
+                .get(crate::prefs::QUICK_PICKER)
+                .and_then(Option::as_deref)
+                == Some("Alt")
+            && let Some(tool) = self.tools.iter().position(|tool| tool.id() == "eyedropper")
+        {
+            return tool;
+        }
+        self.tool
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
@@ -3596,14 +3636,14 @@ impl Editor {
             && self.preferences_dialog.is_none()
             && !ui.ctx().egui_wants_keyboard_input();
         if accepts_mouse_binding && self.canvas_wheel_binding(ui.ctx()) {
-            self.brush_drag_remainder = 0.0;
+            self.drag_target = None;
             ui.ctx().request_repaint();
             return;
         }
-        let brush_drag = accepts_mouse_binding
+        let drag_value = accepts_mouse_binding
             .then(|| {
                 ui.input(|input| {
-                    crate::prefs::brush_drag_delta(
+                    crate::prefs::drag_value_delta(
                         &self.bindings,
                         input.modifiers,
                         input.pointer.delta(),
@@ -3611,10 +3651,10 @@ impl Editor {
                 })
             })
             .flatten();
-        if let Some(delta) = brush_drag {
-            self.adjust_brush_drag(delta);
+        if let Some((target, delta)) = drag_value {
+            self.adjust_drag_value(target, delta);
         } else {
-            self.brush_drag_remainder = 0.0;
+            self.drag_target = None;
         }
         if viewport_resp.hovered() {
             let (scroll_delta, zoom_delta, pointer_pos) = ui.input(|input| {
@@ -3893,6 +3933,10 @@ impl Editor {
                             && ui.input(|input| input.pointer.button_down(pointer))))
                     .then_some(tool)
                 });
+                if self.canvas_button.is_some() {
+                    self.canvas_tool =
+                        Some(self.canvas_tool_for_modifiers(ui.input(|input| input.modifiers)));
+                }
             }
             if self.canvas_button.is_some() {
                 self.draw_to(pixel);
@@ -4003,7 +4047,7 @@ impl Editor {
         let color = self.colors.foreground();
         let doc_id = self.views[self.active_view].doc_id;
         let doc_idx = self.doc_index(doc_id);
-        let tool = self.tools[self.tool].as_mut();
+        let tool = self.tools[self.canvas_tool.unwrap_or(self.tool)].as_mut();
         let editor = &mut self.documents[doc_idx].doc.editor;
         editor.set_background_color(background);
         editor.set_button(button);
@@ -4020,7 +4064,7 @@ impl Editor {
         let color = self.colors.foreground();
         let doc_id = self.views[self.active_view].doc_id;
         let doc_idx = self.doc_index(doc_id);
-        let tool = self.tools[self.tool].as_mut();
+        let tool = self.tools[self.canvas_tool.take().unwrap_or(self.tool)].as_mut();
         let editor = &mut self.documents[doc_idx].doc.editor;
         let result = editor.release(tool, color);
         editor.finish();
@@ -5855,16 +5899,66 @@ mod tests {
             .unwrap();
         editor.tool = index;
         let size = editor.tools[index].settings().brush.unwrap().size();
-        editor.adjust_brush_drag(2.0);
+        editor.adjust_drag_value(crate::prefs::DragValue::BrushSize, 2.0);
         assert_eq!(editor.tools[index].settings().brush.unwrap().size(), size);
-        editor.adjust_brush_drag(3.0);
+        editor.adjust_drag_value(crate::prefs::DragValue::BrushSize, 3.0);
         assert_eq!(
             editor.tools[index].settings().brush.unwrap().size(),
             size + 1
         );
-        assert_eq!(editor.brush_drag_remainder, 1.0);
-        editor.adjust_brush_drag(-1000.0);
+        assert_eq!(editor.drag_remainder, 1.0);
+        editor.adjust_drag_value(crate::prefs::DragValue::BrushSize, -1000.0);
         assert_eq!(editor.tools[index].settings().brush.unwrap().size(), 1);
+    }
+
+    #[test]
+    fn drag_angle_and_zoom_have_independent_motion_and_keep_brush_settings() {
+        use crate::prefs::DragValue;
+        let mut editor = test_editor(Vec::new());
+        editor.new_document();
+        editor.tool = editor
+            .tools
+            .iter_mut()
+            .position(|tool| tool.settings().brush.is_some())
+            .unwrap();
+        let brush = editor.tools[editor.tool].settings().brush.unwrap();
+        brush.set_pattern_origin((7, 3));
+        let angle = brush.angle();
+        let zoom = editor.view().view.zoom;
+        editor.adjust_drag_value(DragValue::Zoom, 3.0);
+        assert_eq!(editor.view().view.zoom, zoom);
+        editor.adjust_drag_value(DragValue::BrushAngle, 1.0);
+        assert_eq!(
+            editor.tools[editor.tool].settings().brush.unwrap().angle(),
+            angle
+        );
+        editor.adjust_drag_value(DragValue::BrushAngle, 3.0);
+        let brush = editor.tools[editor.tool].settings().brush.unwrap();
+        assert_eq!(brush.angle(), (angle + 5).rem_euclid(360));
+        assert_eq!(brush.pattern_origin(), (7, 3));
+        editor.adjust_drag_value(DragValue::Zoom, 4.0);
+        assert!(editor.view().view.zoom > zoom);
+    }
+
+    #[test]
+    fn quick_eyedropper_keeps_the_selected_tool() {
+        let mut editor = test_editor(Vec::new());
+        editor.new_document();
+        let selected = editor.tool;
+        assert_eq!(editor.canvas_tool_for_modifiers(Modifiers::ALT), selected);
+        editor
+            .bindings
+            .insert(crate::prefs::QUICK_PICKER.into(), Some("Alt".into()));
+        let picker = editor.canvas_tool_for_modifiers(Modifiers::ALT);
+        assert_eq!(editor.tools[picker].id(), "eyedropper");
+        assert_eq!(
+            editor.canvas_tool_for_modifiers(Modifiers::ALT | Modifiers::SHIFT),
+            selected
+        );
+        editor.canvas_tool = Some(picker);
+        editor.finish_gesture();
+        assert_eq!(editor.canvas_tool, None);
+        assert_eq!(editor.tool, selected);
     }
 
     #[test]
