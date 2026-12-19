@@ -248,6 +248,7 @@ pub fn run_with_hook(
         raw_input.time = Some(start.elapsed().as_secs_f64());
 
         editor.window_fullscreen = window.fullscreen_state() != sdl3::video::FullscreenType::Off;
+        editor.translate_mouse_shortcuts(&egui_ctx, &mut raw_input);
         let full_output = egui_ctx.run_ui(raw_input.take(), |ui| {
             editor.ui(ui, Some(&window));
         });
@@ -1156,6 +1157,12 @@ enum CloseDecision {
     Cancel,
 }
 
+struct KeyboardPointer {
+    key: Key,
+    button: egui::PointerButton,
+    position: Pos2,
+}
+
 struct Editor {
     documents: Vec<DocumentEntry>,
     next_doc_id: usize,
@@ -1194,6 +1201,8 @@ struct Editor {
     grid_dialog: Option<GridSettings>,
     pending_close_view: Option<usize>,
     last_viewport_size: Vec2,
+    canvas_input_area: Option<(Rect, egui::LayerId)>,
+    keyboard_pointer: Option<KeyboardPointer>,
     status: String,
     close_documents: Option<CloseDocuments>,
     close_requested: bool,
@@ -1339,6 +1348,8 @@ impl Editor {
             grid_dialog: None,
             pending_close_view: None,
             last_viewport_size: Vec2::new(640.0, 480.0),
+            canvas_input_area: None,
+            keyboard_pointer: None,
             status: profile_error,
             close_documents: None,
             close_requested: false,
@@ -3731,6 +3742,138 @@ impl Editor {
             .is_some_and(|shortcut| shortcut.matches(input, input.modifiers))
     }
 
+    fn mouse_shortcut(&self, key: Key, modifiers: Modifiers) -> Option<egui::PointerButton> {
+        use crate::prefs::ActionModifier::{LeftMouseButton, RightMouseButton};
+        use crate::profile::{PointerAction, action_modifier_shortcut};
+        [LeftMouseButton, RightMouseButton]
+            .into_iter()
+            .find_map(|action| {
+                let matches = |shortcut: &crate::profile::PointerShortcut| {
+                    shortcut.key == Some(key)
+                        && Self::modifiers_match_shortcut(modifiers, shortcut.modifiers, key)
+                };
+                let active = match self.bindings.get(action.binding_id()) {
+                    Some(binding) => binding
+                        .as_deref()
+                        .and_then(|text| action_modifier_shortcut(action, text))
+                        .as_ref()
+                        .is_some_and(matches),
+                    None => self.profile.as_ref().is_some_and(|profile| {
+                        profile.pointer_shortcuts.iter().any(|shortcut| {
+                            shortcut.action == PointerAction::Modifier(action) && matches(shortcut)
+                        })
+                    }),
+                };
+                active.then(|| action.mouse_button()).flatten()
+            })
+    }
+
+    fn translate_mouse_shortcuts(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let enabled = self.canvas_input_area.is_some()
+            && !self.home_open
+            && self.preferences_dialog.is_none()
+            && !self.fullscreen_preview.active
+            && self.pending_close_document().is_none()
+            && !ctx.egui_wants_keyboard_input()
+            && ctx.memory(|memory| memory.top_modal_layer().is_none());
+        let (mut position, mut physical_down) = ctx.input(|input| {
+            (
+                input.pointer.hover_pos(),
+                [input.pointer.primary_down(), input.pointer.secondary_down()],
+            )
+        });
+        if let Some(active) = &self.keyboard_pointer {
+            physical_down[usize::from(active.button == egui::PointerButton::Secondary)] = false;
+        }
+        let release = |active: KeyboardPointer, modifiers| egui::Event::PointerButton {
+            pos: active.position,
+            button: active.button,
+            pressed: false,
+            modifiers,
+        };
+        for event in std::mem::take(&mut raw.events) {
+            match event {
+                egui::Event::PointerMoved(pos) => {
+                    position = Some(pos);
+                    if let Some(active) = &mut self.keyboard_pointer {
+                        active.position = pos;
+                    }
+                }
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    ..
+                } => {
+                    position = Some(pos);
+                    if button == egui::PointerButton::Primary
+                        || button == egui::PointerButton::Secondary
+                    {
+                        physical_down[usize::from(button == egui::PointerButton::Secondary)] =
+                            pressed;
+                    }
+                    if self
+                        .keyboard_pointer
+                        .as_ref()
+                        .is_some_and(|active| active.button == button)
+                    {
+                        continue;
+                    }
+                }
+                egui::Event::PointerGone | egui::Event::WindowFocused(false) => {
+                    position = None;
+                    if let Some(active) = self.keyboard_pointer.take() {
+                        raw.events.push(release(active, Modifiers::NONE));
+                    }
+                }
+                egui::Event::Key {
+                    key,
+                    pressed,
+                    repeat,
+                    modifiers,
+                    ..
+                } => {
+                    if self
+                        .keyboard_pointer
+                        .as_ref()
+                        .is_some_and(|active| active.key == key)
+                    {
+                        if !pressed && let Some(active) = self.keyboard_pointer.take() {
+                            raw.events.push(release(active, modifiers));
+                        }
+                        continue;
+                    }
+                    if enabled
+                        && pressed
+                        && !repeat
+                        && self.keyboard_pointer.is_none()
+                        && !physical_down.into_iter().any(|down| down)
+                        && let Some(pos) = position
+                        && self.canvas_input_area.is_some_and(|(area, layer)| {
+                            area.contains(pos) && ctx.layer_id_at(pos) == Some(layer)
+                        })
+                        && let Some(button) = self.mouse_shortcut(key, modifiers)
+                    {
+                        self.keyboard_pointer = Some(KeyboardPointer {
+                            key,
+                            button,
+                            position: pos,
+                        });
+                        raw.events.push(egui::Event::PointerButton {
+                            pos,
+                            button,
+                            pressed: true,
+                            modifiers,
+                        });
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            raw.events.push(event);
+        }
+    }
+
     fn canvas_modifiers(&self, input: &egui::InputState) -> pixelee_editor::Modifiers {
         use crate::prefs::ActionModifier::*;
         let active = |action| self.action_modifier_active(action, input);
@@ -3769,6 +3912,7 @@ impl Editor {
         let available_size = ui.available_size().max(Vec2::splat(32.0));
         let (viewport_rect, viewport_resp) =
             ui.allocate_exact_size(available_size, Sense::click_and_drag());
+        self.canvas_input_area = Some((viewport_rect, ui.layer_id()));
         if viewport_resp.is_pointer_button_down_on() {
             self.timeline_focus = false;
         }
@@ -4684,6 +4828,7 @@ impl Editor {
 
     fn ui(&mut self, ui: &mut egui::Ui, window: Option<&Window>) {
         let ctx = ui.ctx().clone();
+        self.canvas_input_area = None;
         self.run_frame_hook(&ctx);
         let mut files = Vec::new();
         if std::mem::take(&mut self.close_requested) {
@@ -5868,6 +6013,86 @@ mod tests {
         let mut out = ctx.run_ui(raw, |ui| editor.ui(ui, None));
         out.textures_delta.clear();
         assert!(editor.playback.is_some());
+    }
+
+    #[test]
+    fn keyboard_mouse_actions_share_canvas_drag_and_release_on_focus_loss() {
+        use crate::prefs::ActionModifier::{LeftMouseButton, RightMouseButton};
+        let mut editor = test_editor(Vec::new());
+        editor.new_document();
+        editor
+            .bindings
+            .insert(LeftMouseButton.binding_id().into(), Some("Ctrl+F7".into()));
+        editor
+            .bindings
+            .insert(RightMouseButton.binding_id().into(), Some("F8".into()));
+        let ctx = egui::Context::default();
+        assert!(load_fonts(&ctx).is_none());
+        let frame = |editor: &mut Editor, events| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
+                events,
+                ..Default::default()
+            };
+            editor.translate_mouse_shortcuts(&ctx, &mut raw);
+            ctx.run_ui(raw, |ui| editor.ui(ui, None))
+                .textures_delta
+                .clear();
+        };
+        let key = |key, pressed, repeat, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat,
+            modifiers,
+        };
+        frame(&mut editor, Vec::new());
+        frame(
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(Pos2::new(20.0, 5.0)),
+                key(Key::F7, true, false, Modifiers::CTRL),
+            ],
+        );
+        assert!(editor.keyboard_pointer.is_none());
+
+        frame(
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(Pos2::new(400.0, 300.0)),
+                key(Key::F7, true, false, Modifiers::CTRL),
+            ],
+        );
+        assert_eq!(editor.canvas_button, Some(ToolButton::Primary));
+        frame(
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(Pos2::new(445.0, 310.0)),
+                key(Key::F7, true, true, Modifiers::CTRL),
+            ],
+        );
+        frame(
+            &mut editor,
+            vec![key(Key::F7, false, false, Modifiers::NONE)],
+        );
+        assert!(editor.canvas_button.is_none());
+        assert!(editor.keyboard_pointer.is_none());
+        assert!(editor.doc().dirty());
+        frame(
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(Pos2::new(450.0, 348.0)),
+                key(Key::F8, true, false, Modifiers::NONE),
+            ],
+        );
+        assert_eq!(editor.canvas_button, Some(ToolButton::Secondary));
+        frame(&mut editor, vec![egui::Event::WindowFocused(false)]);
+        assert!(editor.canvas_button.is_none());
+        assert!(editor.keyboard_pointer.is_none());
+        editor.undo(false);
+        assert!(editor.doc().dirty());
+        editor.undo(false);
+        assert!(!editor.doc().dirty());
     }
 
     #[test]

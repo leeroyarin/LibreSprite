@@ -45,6 +45,7 @@ pub(crate) struct Draft {
     tool_shortcuts: bool,
     shortcut_page: bool,
     recording: bool,
+    recording_mouse: Option<ActionModifier>,
     shortcut_search: String,
     selection_binding: bool,
 }
@@ -61,6 +62,7 @@ impl Draft {
             tool_shortcuts: false,
             shortcut_page: false,
             recording: false,
+            recording_mouse: None,
             shortcut_search: String::new(),
             selection_binding: false,
         }
@@ -482,6 +484,31 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft, tools: &[Box<dyn pixele
             .response
             .on_hover_text(tooltip);
     }
+    if let Some(action) = draft.recording_mouse {
+        let binding = ui.input_mut(|input| {
+            let index = input.events.iter().position(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            })?;
+            recorded_binding(&input.events.remove(index))
+        });
+        if let Some(binding) = binding {
+            draft.recording_mouse = None;
+            if let Some(binding) = binding
+                && crate::profile::action_modifier_shortcut(action, &binding).is_some()
+            {
+                draft
+                    .bindings
+                    .insert(action.binding_id().into(), Some(binding));
+            }
+        }
+    }
     ui.collapsing("Action modifiers", |ui| {
         for action in ActionModifier::ALL {
             let (_, label, default) = action.details();
@@ -504,6 +531,19 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft, tools: &[Box<dyn pixele
                         {
                             draft.bindings.insert(id.into(), None);
                         }
+                        if action.mouse_button().is_some() {
+                            let recording = draft.recording_mouse == Some(action);
+                            let label = if recording {
+                                "Press a key or Escape"
+                            } else {
+                                "Record shortcut"
+                            };
+                            if ui.button(label).clicked() {
+                                draft.recording = false;
+                                draft.recording_mouse = Some(action);
+                            }
+                            return;
+                        }
                         for chord in [
                             "Ctrl",
                             "Cmd",
@@ -525,9 +565,12 @@ fn shortcut_editor(ui: &mut egui::Ui, draft: &mut Draft, tools: &[Box<dyn pixele
                         }
                     })
                     .response
-                    .on_hover_text(format!(
-                        "Hold the shortcut during the gesture. Default: {default}."
-                    ));
+                    .on_hover_text(if default.is_empty() {
+                        "Press the shortcut over the canvas. Release the key to release the button."
+                            .to_owned()
+                    } else {
+                        format!("Hold the shortcut during the gesture. Default: {default}.")
+                    });
             });
         }
     });
@@ -558,6 +601,8 @@ pub(crate) enum ActionModifier {
     AutoSelectLayer,
     MoveOrigin,
     StraightLine,
+    LeftMouseButton,
+    RightMouseButton,
     AngleSnap,
     MaintainAspect,
     ScaleFromPivot,
@@ -566,7 +611,7 @@ pub(crate) enum ActionModifier {
 }
 
 impl ActionModifier {
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::CopySelection,
         Self::AddSelection,
         Self::SubtractSelection,
@@ -575,6 +620,8 @@ impl ActionModifier {
         Self::AutoSelectLayer,
         Self::MoveOrigin,
         Self::StraightLine,
+        Self::LeftMouseButton,
+        Self::RightMouseButton,
         Self::AngleSnap,
         Self::MaintainAspect,
         Self::ScaleFromPivot,
@@ -587,6 +634,14 @@ impl ActionModifier {
             // The persistent grid toggle already uses the command ID.
             Self::SnapToGrid => "Action:SnapToGrid",
             _ => self.details().0,
+        }
+    }
+
+    pub(crate) fn mouse_button(self) -> Option<egui::PointerButton> {
+        match self {
+            Self::LeftMouseButton => Some(egui::PointerButton::Primary),
+            Self::RightMouseButton => Some(egui::PointerButton::Secondary),
+            _ => None,
         }
     }
 
@@ -614,6 +669,8 @@ impl ActionModifier {
                 "Start a line from the last drawing point",
                 "Shift",
             ),
+            Self::LeftMouseButton => ("LeftMouseButton", "Primary canvas button", ""),
+            Self::RightMouseButton => ("RightMouseButton", "Secondary canvas button", ""),
             Self::AngleSnap => ("AngleSnap", "Snap rotation angle", "Shift"),
             Self::MaintainAspect => (
                 "MaintainAspectRatio",

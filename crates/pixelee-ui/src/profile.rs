@@ -596,7 +596,9 @@ impl ExportRecord {
         key.push_attribute((attribute, action));
         let held = crate::prefs::format_binding(
             self.shortcut.modifiers,
-            self.shortcut.key.map_or("", Key::name),
+            self.shortcut
+                .key
+                .map_or("", |key| legacy_key_name(key).unwrap_or_else(|| key.name())),
         );
         let held = if self.shortcut.key.is_none() {
             held.trim_end_matches('+')
@@ -1075,7 +1077,11 @@ pub(crate) fn action_modifier_shortcut(
     if text.trim().is_empty() {
         return None;
     }
-    held_key(PointerAction::Modifier(action), text)
+    let shortcut = held_key(PointerAction::Modifier(action), text)?;
+    if action.mouse_button().is_some() && shortcut.key.and_then(legacy_key_name).is_none() {
+        return None;
+    }
+    Some(shortcut)
 }
 
 fn held_key(action: PointerAction, text: &str) -> Option<PointerShortcut> {
@@ -1695,6 +1701,10 @@ fn action_key_file_replaces_and_disables_recognized_modifiers() {
     bindings.insert(origin.binding_id().into(), Some("F8".into()));
     let straight = crate::prefs::ActionModifier::StraightLine;
     bindings.insert(straight.binding_id().into(), Some("Alt".into()));
+    let left = crate::prefs::ActionModifier::LeftMouseButton;
+    let right = crate::prefs::ActionModifier::RightMouseButton;
+    bindings.insert(left.binding_id().into(), Some("Ctrl+ArrowUp".into()));
+    bindings.insert(right.binding_id().into(), Some("F8".into()));
     let (xml, omitted) = key_file_export(original, &bindings).unwrap();
     assert_eq!(omitted, 0);
     let text = std::str::from_utf8(&xml).unwrap();
@@ -1715,6 +1725,14 @@ fn action_key_file_replaces_and_disables_recognized_modifiers() {
         [action_modifier_shortcut(LockAxis, "Ctrl+F6").unwrap()]
     );
     assert!(actions(&xml, AngleSnap).is_empty());
+    assert_eq!(
+        actions(&xml, left),
+        [action_modifier_shortcut(left, "Ctrl+Up").unwrap()]
+    );
+    assert_eq!(
+        actions(&xml, right),
+        [action_modifier_shortcut(right, "F8").unwrap()]
+    );
     assert_eq!(
         actions(&xml, straight),
         [action_modifier_shortcut(straight, "Alt").unwrap()]
