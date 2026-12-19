@@ -270,6 +270,9 @@ struct ExportRecord {
 
 type KeyParam = (&'static str, &'static str);
 const COMMAND_PARAMS: &[(&str, &str, KeyParam)] = &[
+    ("Timeline", "Timeline", ("switch", "true")),
+    ("PaletteEditor", "PaletteEditor", ("switch", "true")),
+    ("AddColor", "AddColor", ("source", "fg")),
     ("TiledModeNone", "TiledMode", ("axis", "none")),
     ("TiledMode", "TiledMode", ("axis", "both")),
     ("TiledModeX", "TiledMode", ("axis", "x")),
@@ -366,7 +369,33 @@ fn command_exports(
         // These commands have matching IDs and semantics in LibreSprite.
         let extra_defaults: &[&str] = match id {
             "NewFile" | "OpenFile" | "SaveFile" | "SaveFileAs" | "CloseFile" | "ShowGrid"
-            | "ZoomOut" | "Zoom100" => &[],
+            | "ShowPixelGrid" | "SnapToGrid" | "ShowExtras" | "GridSettings"
+            | "SelectionAsGrid" | "ZoomOut" | "Zoom100" | "SpriteSize" | "ChangePixelFormat"
+            | "LayerProperties" | "TogglePreview" | "FullscreenPreview" | "Timeline"
+            | "PaletteEditor" | "TiledModeNone" | "TiledMode" | "TiledModeX" | "TiledModeY"
+            | "SwitchColors" => &[],
+            "AddColor" | "AdvancedMode" | "AlternateTimeline" | "AlternateToolbar"
+            | "AlternateTouchbar" | "DuplicateView" | "Home" | "LayerVisibility"
+            | "LoadPalette" | "OpenInFolder" | "OpenWithApp" | "SavePalette"
+            | "ShowBrushPreview" | "ShowLayerEdges" | "ShowSelectionEdges" | "ToggleFullscreen"
+            | "ToggleTouchbar" => &[],
+            "Options" if cfg!(target_os = "macos") => &["Cmd+,", "Cmd+Shift+O"],
+            "Options" => &["Ctrl+K", "Ctrl+Shift+O"],
+            "CanvasSize" => &["C"],
+            "SpriteProperties" => &["Primary+P"],
+            "ImportSpriteSheet" => &["Primary+Alt+I"],
+            "ExportSpriteSheet" => &["Primary+Alt+E"],
+            "SaveFileCopyAs" => &["Primary+Alt+Shift+S"],
+            "RepeatLastExport" => &["Primary+Shift+X"],
+            "CloseAllFiles" => &["Primary+Shift+W"],
+            "DeselectMask" => &["Primary+D"],
+            "NewLayer" => &["Primary+Shift+N"],
+            "NewFrame" => &["Alt+N"],
+            "PlayAnimation" => &["Enter"],
+            "ScrollCenter" => &["Shift+C"],
+            "GotoPreviousTab" => &["Ctrl+Shift+Tab", "Ctrl+PgUp"],
+            "GotoNextTab" => &["Ctrl+Tab", "Ctrl+PgDn"],
+            "GotoNextLayer" | "GotoPreviousLayer" => &[],
             "Undo" => &["Primary+U"],
             "Redo" => &["Primary+R"],
             "Cut" => &["Shift+Delete"],
@@ -404,7 +433,12 @@ fn command_exports(
         } else {
             "Ctrl"
         };
-        for chord in crate::prefs::shortcut_labels(spec, &empty, false)
+        let native_normal = match id {
+            "GotoNextLayer" => Some(Key::ArrowUp),
+            "GotoPreviousLayer" => Some(Key::ArrowDown),
+            _ => None,
+        };
+        let defaults = crate::prefs::shortcut_labels(spec, &empty, false)
             .into_iter()
             .chain(
                 extra_defaults
@@ -412,8 +446,9 @@ fn command_exports(
                     .map(|text| text.replace("Primary", primary)),
             )
             .filter_map(|text| parse_shortcut(&text))
-        {
-            let entry = (ShortcutContext::Any, chord);
+            .map(|chord| (ShortcutContext::Any, chord))
+            .chain(native_normal.map(|key| (ShortcutContext::Normal, (Modifiers::NONE, key))));
+        for entry in defaults {
             if !active.contains(&entry)
                 && !imported.iter().any(|s| {
                     s.action == id && s.removed && (s.context, (s.modifiers, s.key)) == entry
@@ -436,10 +471,21 @@ fn command_exports(
             continue;
         }
         let mut write = |context, (modifiers, key), removed| {
+            let shortcut = crate::prefs::format_binding(modifiers, legacy_key_name(key).unwrap());
+            // LibreSprite treats an absent axis as none, but stores both parameter forms separately.
+            if removed && id == "TiledModeNone" {
+                records.push(KeyboardExport {
+                    target: KeyTarget::Command(command),
+                    param: None,
+                    shortcut: shortcut.clone(),
+                    context,
+                    removed,
+                });
+            }
             records.push(KeyboardExport {
                 target: KeyTarget::Command(command),
                 param,
-                shortcut: crate::prefs::format_binding(modifiers, legacy_key_name(key).unwrap()),
+                shortcut,
                 context,
                 removed,
             });
@@ -456,7 +502,12 @@ fn command_exports(
         if global_chord.is_none() {
             for &(context, chord) in &active {
                 if context == ShortcutContext::Any
-                    && !active.contains(&(ShortcutContext::Normal, chord))
+                    && !imported.iter().any(|shortcut| {
+                        shortcut.action == id
+                            && !shortcut.removed
+                            && shortcut.context == ShortcutContext::Normal
+                            && (shortcut.modifiers, shortcut.key) == chord
+                    })
                 {
                     write(ShortcutContext::Normal, chord, false);
                 }
@@ -1100,7 +1151,11 @@ fn held_key(action: PointerAction, text: &str) -> Option<PointerShortcut> {
 
 fn command_with_params<'a>(action: &'a str, params: &[(String, String)]) -> Option<&'a str> {
     if params.is_empty() {
-        return Some(action);
+        return match action {
+            "TiledMode" => Some("TiledModeNone"),
+            "Timeline" | "PaletteEditor" | "AddColor" => None,
+            _ => Some(action),
+        };
     }
     let [(name, value)] = params else { return None };
     COMMAND_PARAMS
@@ -1543,6 +1598,90 @@ fn key_file_export_creates_keyboard_group_and_keeps_latest_override() {
 }
 
 #[cfg(test)]
+#[test]
+fn command_export_keeps_legacy_contexts_parameters_and_extra_defaults() {
+    use ShortcutContext::{Any, Normal, Selection};
+    let original = br#"<keyboard version="1"><commands>
+      <key command="GotoNextLayer" shortcut="F4" context="Normal"/>
+      <key command="Timeline" shortcut="F5"><param name="switch" value="true"/></key>
+      <key command="Timeline" shortcut="F6"><param name="close" value="true"/></key>
+      <key command="TiledMode" shortcut="F7"/>
+      <key command="TiledMode" shortcut="F8"><param name="axis" value="none"/></key>
+      <key command="TiledMode" shortcut="F9"><param name="axis" value="x"/></key>
+    </commands></keyboard>"#;
+    let bindings = crate::prefs::Bindings::from([
+        ("Options".into(), None),
+        ("GotoPreviousLayer".into(), None),
+        ("GotoNextTab".into(), Some("F2".into())),
+        (
+            crate::prefs::selection_binding_id("GotoNextLayer"),
+            Some("F3".into()),
+        ),
+        ("Timeline".into(), None),
+        ("PaletteEditor".into(), Some("F10".into())),
+        ("TiledModeNone".into(), None),
+        ("AddColor".into(), Some("F11".into())),
+        ("RunScript".into(), Some("F12".into())),
+    ]);
+    let (bytes, omitted) = key_file_export(original, &bindings).unwrap();
+    assert_eq!(omitted, 1);
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert!(
+        text.contains(r#"<key command="Timeline" shortcut="F6"><param name="close" value="true""#)
+    );
+    assert!(text.contains(
+        r#"<key command="PaletteEditor" shortcut="F10"><param name="switch" value="true"/>"#
+    ));
+    assert!(text.contains(r#"<key command="TiledMode" shortcut="F7" removed="true"/>"#));
+    assert!(text.contains(
+        r#"<key command="TiledMode" shortcut="F8" removed="true"><param name="axis" value="none"/>"#
+    ));
+
+    let (keys, _) = parse_legacy_shortcuts(&bytes).unwrap();
+    let record = |action: &str, chord: &str, context| {
+        let (modifiers, key) = parse_shortcut(chord).unwrap();
+        keys.iter()
+            .find(|s| {
+                s.action == action
+                    && s.key == key
+                    && s.modifiers == modifiers
+                    && s.context == context
+            })
+            .map(|s| s.removed)
+    };
+    assert_eq!(
+        record(
+            "Options",
+            if cfg!(target_os = "macos") {
+                "Cmd+,"
+            } else {
+                "Ctrl+K"
+            },
+            Any
+        ),
+        Some(true)
+    );
+    assert_eq!(record("GotoPreviousLayer", "Down", Normal), Some(true));
+    assert_eq!(record("GotoNextLayer", "Up", Normal), Some(false));
+    assert_eq!(record("GotoNextLayer", "F4", Normal), Some(false));
+    assert_eq!(record("GotoNextLayer", "F3", Selection), Some(false));
+    assert_eq!(record("GotoNextTab", "Ctrl+PgDn", Any), Some(true));
+    assert_eq!(record("GotoNextTab", "F2", Any), Some(false));
+    assert_eq!(record("Timeline", "Tab", Any), Some(true));
+    assert_eq!(record("Timeline", "F5", Any), Some(true));
+    assert_eq!(record("Timeline", "F6", Any), None);
+    assert!(
+        text.contains(
+            r#"<key command="AddColor" shortcut="F11"><param name="source" value="fg"/>"#
+        )
+    );
+    assert_eq!(record("AddColor", "F11", Any), Some(false));
+    assert_eq!(record("RunScript", "F12", Any), None);
+    assert_eq!(record("TiledModeNone", "F7", Any), Some(true));
+    assert_eq!(record("TiledModeNone", "F8", Any), Some(true));
+    assert_eq!(record("TiledModeX", "F9", Any), Some(false));
+}
+
 #[test]
 fn selection_key_file_export_preserves_normal_fallbacks() {
     // LibreSprite v1 stores command contexts separately, as in data/gui.xml.
