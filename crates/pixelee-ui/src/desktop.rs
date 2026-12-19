@@ -1200,6 +1200,7 @@ struct Editor {
     bindings: crate::prefs::Bindings,
     new_sprite: Option<crate::dialogs::NewSprite>,
     sprite_dialog: Option<crate::dialogs::SpriteDraft>,
+    slice_dialog: Option<(usize, crate::dialogs::slice::Dialog)>,
     output_dialog: OutputDialog,
     sheet_runner: Option<SheetRunner>,
     grid_dialog: Option<GridSettings>,
@@ -1347,6 +1348,7 @@ impl Editor {
             bindings,
             new_sprite: None,
             sprite_dialog: None,
+            slice_dialog: None,
             output_dialog: OutputDialog::default(),
             sheet_runner: None,
             grid_dialog: None,
@@ -2517,6 +2519,14 @@ impl Editor {
                 self.preview_playback = None;
                 let sprite = self.doc().editor.sprite();
                 self.sprite_dialog = Some(crate::dialogs::SpriteDraft::new(command, sprite));
+            }
+            Command::SliceProperties => {
+                self.finish_gesture();
+                self.playback = None;
+                self.preview_playback = None;
+                let id = self.view().doc_id;
+                self.slice_dialog =
+                    Some((id, crate::dialogs::slice::Dialog::new(&self.doc().editor)));
             }
             Command::Open => self.open_dialog(window),
             Command::Save => self.save(false, window),
@@ -4710,6 +4720,26 @@ impl Editor {
             });
     }
 
+    fn show_slice_properties(&mut self, ctx: &egui::Context) {
+        let Some((doc_id, mut dialog)) = self.slice_dialog.take() else {
+            return;
+        };
+        if doc_id != self.view().doc_id {
+            return;
+        }
+        let (closed, command) = dialog.show(ctx, &self.doc().editor);
+        if !closed {
+            self.slice_dialog = Some((doc_id, dialog));
+        }
+        if let Some(command) = command {
+            match self.doc_mut().editor.edit_slice(command) {
+                Ok(Some(edit)) => self.record_active_doc_edit(edit),
+                Ok(None) => {}
+                Err(error) => self.status = error.to_string(),
+            }
+        }
+    }
+
     fn apply_sprite_edit(&mut self, sprite_edit: crate::dialogs::SpriteEdit) {
         let properties_grid = match &sprite_edit {
             crate::dialogs::SpriteEdit::Geometry(
@@ -4896,6 +4926,7 @@ impl Editor {
                 || self.preferences_dialog.is_some()
                 || self.new_sprite.is_some()
                 || self.sprite_dialog.is_some()
+                || self.slice_dialog.is_some()
                 || self.output_dialog.kind.is_some()
                 || self.layers.properties_open()
                 || self.colors.editor_open()
@@ -5003,6 +5034,7 @@ impl Editor {
             self.apply_sprite_edit(sprite_edit);
         }
         if self.pending_close_document().is_none() && !self.should_close {
+            self.show_slice_properties(&ctx);
             let index = self.doc_index(self.views[self.active_view].doc_id);
             let doc = &self.documents[index].doc;
             if let Some(action) = self
@@ -5608,6 +5640,19 @@ mod tests {
         );
         assert!(export_destination("walk", None, "gif").is_err());
         assert!(export_destination("..", Some(&source), "gif").is_err());
+    }
+
+    #[test]
+    fn sprite_menu_opens_a_slice_dialog_for_the_active_document() {
+        let mut editor = test_editor(Vec::new());
+        let active = editor.view().doc_id;
+        assert!(editor.command_available(Command::SliceProperties));
+        editor.dispatch(Command::SliceProperties, None);
+        assert_eq!(
+            editor.slice_dialog.as_ref().map(|(id, _)| *id),
+            Some(active)
+        );
+        assert!(editor.doc().editor.sprite().slices().is_empty());
     }
 
     #[test]

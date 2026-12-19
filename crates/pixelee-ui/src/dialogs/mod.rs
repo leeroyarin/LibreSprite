@@ -2,6 +2,7 @@
 
 pub(crate) mod export;
 pub(crate) mod output;
+pub(crate) mod slice;
 
 use crate::command::{Command, CommandSpec};
 use egui::{Button, Context, Response, Role, Ui, Vec2, WidgetInfo};
