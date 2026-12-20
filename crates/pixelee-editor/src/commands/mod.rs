@@ -12,4 +12,5 @@ pub mod slice;
 pub mod smart_object;
 pub mod sprite;
 pub mod text;
+pub mod tileset;
 pub mod transform;

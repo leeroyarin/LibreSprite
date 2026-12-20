@@ -124,7 +124,7 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 | Draw Tiles | Drawing tiles writes tile ids, with the foreground and background tile, and each flip. | `draw_tiles_mode_writes_ids` | P19 | Covered (`pixelee-core/tests/tileset_edit.rs`, `pixelee-editor/tests/tilemap.rs`) |
 | Manual mode | Draw Pixels in manual mode edits the tile shared by every use, without creating tiles. | `draw_pixels_manual_edits_shared_tile` | P19 | Covered (`pixelee-core/tests/tileset_edit.rs`, `pixelee-editor/tests/tilemap.rs`) |
 | Auto and Stack | Auto creates or reuses tiles and removes unused ones; Stack adds new tiles. Timing of removal, flipped matching and ordering are observed first. | `draw_pixels_auto_and_stack_modes` | P20 | Covered (`pixelee-core/tests/tileset_edit.rs`, `pixelee-editor/tests/tilemap.rs`) |
-| Tileset panel | Choosing, copying and pasting tiles between tilemap layers; Export Tileset writes the tiles as an image. | `tileset_panel_copy_paste_and_export` | P21 | Ignored (awaiting P21) |
+| Tileset panel | Choosing, copying and pasting tiles between tilemap layers; Export Tileset writes the tiles as an image. | `tileset_panel_copy_paste_and_export` | P21 | Partial. Windows tests verify separate brush picks, drawing modes, copying a tile with its metadata between documents, undo, and PNG tile order and pixels against the two-slot native reference. Native interaction and multi-tile selection remain open. |
 
 ## Drawing tools, inks and brushes
 

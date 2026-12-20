@@ -1184,6 +1184,7 @@ struct Editor {
     onion: OnionSkin,
     playback: Option<Playback>,
     layers: layers::Panel,
+    tileset: crate::tileset::Panel,
     tag_dialog: Option<(usize, u64, TagDraft)>,
     space_pan_armed: bool,
     space_gesture_used: bool,
@@ -1333,6 +1334,7 @@ impl Editor {
             onion,
             playback: None,
             layers: layers::Panel::default(),
+            tileset: crate::tileset::Panel::default(),
             tag_dialog: None,
             space_pan_armed: false,
             space_gesture_used: false,
@@ -3150,7 +3152,7 @@ impl Editor {
         }
     }
 
-    fn inspector(&mut self, ui: &mut egui::Ui) {
+    fn inspector(&mut self, ui: &mut egui::Ui, window: Option<&Window>) {
         if self.layout.enabled(Command::AlternateToolbar) != Some(true) {
             self.toolbox(ui);
             ui.add_space(13.0);
@@ -3179,6 +3181,81 @@ impl Editor {
             .show(ui, doc_id, &self.documents[doc_idx].doc.editor)
         {
             self.apply_layer_action(action);
+        }
+        let doc_id = self.view().doc_id;
+        let doc_idx = self.doc_index(doc_id);
+        if let Some(action) = self
+            .tileset
+            .show(ui, doc_id, &self.documents[doc_idx].doc.editor)
+        {
+            self.apply_tileset_action(action, window);
+        }
+    }
+
+    fn apply_tileset_action(&mut self, action: crate::tileset::Action, window: Option<&Window>) {
+        use crate::tileset::Action;
+        self.finish_gesture();
+        match action {
+            Action::Mode(mode) => self.doc_mut().editor.set_tilemap_mode(mode),
+            Action::Pixels(mode) => self.doc_mut().editor.set_tile_pixel_mode(mode),
+            Action::Pick(tile, background) => {
+                if background {
+                    self.doc_mut().editor.set_background_tile(tile);
+                } else {
+                    self.doc_mut().editor.set_foreground_tile(tile);
+                }
+                self.doc_mut()
+                    .editor
+                    .set_tilemap_mode(pixelee_editor::TilemapMode::Tiles);
+            }
+            Action::Copy => {
+                let doc = &self.doc().editor;
+                match doc.copy_tile(doc.foreground_tile().id()) {
+                    Ok(tile) => {
+                        self.tileset.clipboard = Some(tile);
+                        self.status = "Copied tile".into();
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+            }
+            Action::Paste => {
+                if let Some(tile) = self.tileset.clipboard.clone() {
+                    match self.doc_mut().editor.paste_tile(&tile) {
+                        Ok(edit) => {
+                            self.record_active_doc_edit(edit);
+                            self.status = "Pasted tile".into();
+                        }
+                        Err(error) => self.status = error.to_string(),
+                    }
+                }
+            }
+            Action::Export => {
+                let mut dialog = rfd::FileDialog::new()
+                    .add_filter("PNG", &["png"])
+                    .set_file_name("tileset.png");
+                if let Some(window) = window {
+                    dialog = dialog.set_parent(window);
+                }
+                if let Some(path) = dialog.save_file() {
+                    self.export_tileset_to(path);
+                }
+            }
+        }
+    }
+
+    fn export_tileset_to(&mut self, path: PathBuf) {
+        if pixelee_codecs::extension(&path) != "png" {
+            self.status = "Choose a PNG filename for the tileset".into();
+            return;
+        }
+        if self.output_is_open(&path) {
+            return;
+        }
+        let result = pixelee_editor::commands::tileset::export_tileset(&self.doc().editor)
+            .and_then(|sprite| pixelee_codecs::save_frame(&sprite, 0, &path));
+        match result {
+            Ok(()) => self.status = format!("Exported tileset to {}", path.display()),
+            Err(error) => self.status = error.to_string(),
         }
     }
 
@@ -5103,7 +5180,7 @@ impl Editor {
             egui::Panel::right("inspector")
                 .default_size(235.0)
                 .resizable(true)
-                .show(ui, |ui| self.inspector(ui));
+                .show(ui, |ui| self.inspector(ui, window));
             if self.layout.enabled(Command::AlternateToolbar) == Some(true) && !self.home_open {
                 egui::Panel::left("toolbox_left")
                     .default_size(130.0)
@@ -5808,6 +5885,92 @@ mod tests {
         editor.new_document();
         editor.dispatch(Command::Paste, None);
         assert_eq!(editor.doc().editor.sprite().slices()[0].name(), "Slice");
+    }
+
+    #[test]
+    fn tileset_panel_routes_brush_clipboard_and_png_export() {
+        use crate::tileset::Action;
+        use pixelee_core::{Layer, TileEntry, Tileset, UserData};
+        use pixelee_editor::{TilePixelMode, TilemapMode};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.ase");
+        let dest = dir.path().join("destination.ase");
+        let mut sprite = Sprite::empty(8, 8, Depth::Rgba).unwrap();
+        sprite.append_frame(100).unwrap();
+        let mut tileset = Tileset::new(0, "Tiles", 2, 2, Depth::Rgba).unwrap();
+        let mut image = Image::blank(2, 2, Depth::Rgba, 0).unwrap();
+        image.set_pixel(0, 0, &[240, 20, 40, 255]);
+        image.set_pixel(1, 1, &[10, 170, 200, 255]);
+        tileset.push_tile(image).unwrap();
+        tileset
+            .set_tile_user_data(1, UserData::with_text("Copy me"))
+            .unwrap();
+        let index = sprite.add_tileset(tileset).unwrap();
+        sprite
+            .add_layer(Layer::tilemap("Layer", index as u32), 0)
+            .unwrap();
+        let project = Project::new(sprite);
+        project.save(&source).unwrap();
+        project.save(&dest).unwrap();
+
+        let mut editor = test_editor(vec![source.clone(), dest.clone()]);
+        let entry = TileEntry::new(1, false, false, false);
+        editor.apply_tileset_action(Action::Pick(entry, true), None);
+        assert_eq!(editor.doc().editor.background_tile(), entry);
+        assert_eq!(editor.doc().editor.tilemap_mode(), TilemapMode::Tiles);
+        editor.apply_tileset_action(Action::Mode(TilemapMode::Pixels), None);
+        editor.apply_tileset_action(Action::Pixels(TilePixelMode::Stack), None);
+        assert_eq!(editor.doc().editor.tile_pixel_mode(), TilePixelMode::Stack);
+
+        // The native Aseprite export of this pixel pattern is 4x2, with the empty slot first.
+        let png = dir.path().join("tiles.png");
+        editor.export_tileset_to(png.clone());
+        let exported = Project::open(&png)
+            .unwrap()
+            .sprite
+            .render(0, None, false)
+            .unwrap();
+        assert_eq!((exported.width(), exported.height()), (4, 2));
+        assert_eq!(exported.pixel(2, 0).unwrap(), &[240, 20, 40, 255]);
+        assert_eq!(exported.pixel(3, 1).unwrap(), &[10, 170, 200, 255]);
+        assert_eq!(exported.pixel(0, 0).unwrap(), &[0; 4]);
+        assert!(!editor.doc().editor.session().dirty());
+
+        editor.apply_tileset_action(Action::Pick(entry, false), None);
+        editor.apply_tileset_action(Action::Copy, None);
+        let current = editor.active_view;
+        let other = if current == 0 { 1 } else { 0 };
+        editor.activate(other);
+        editor.apply_tileset_action(Action::Paste, None);
+        let (_, tileset) = editor.doc().editor.active_tileset().unwrap();
+        assert_eq!(tileset.tiles().len(), 3);
+        assert_eq!(tileset.tiles()[2], tileset.tiles()[1]);
+        assert_eq!(editor.doc().editor.foreground_tile().id(), 2);
+        editor.dispatch(Command::Undo, None);
+        assert_eq!(
+            editor
+                .doc()
+                .editor
+                .active_tileset()
+                .unwrap()
+                .1
+                .tiles()
+                .len(),
+            2
+        );
+        editor.activate(current);
+        assert_eq!(
+            editor
+                .doc()
+                .editor
+                .active_tileset()
+                .unwrap()
+                .1
+                .tiles()
+                .len(),
+            2
+        );
     }
 
     #[test]
