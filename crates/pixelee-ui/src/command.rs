@@ -26,6 +26,7 @@ pub enum Command {
     UndoAction,
     Copy,
     Cut,
+    DeleteSlices,
     Paste,
     PasteAsNewSprite,
     PasteAsNewLayer,
@@ -404,6 +405,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         shortcuts: &[Shortcut {
             modifiers: Modifiers::Primary,
             key: "X",
+        }],
+    },
+    CommandSpec {
+        command: Command::DeleteSlices,
+        legacy_id: "DeleteSlices",
+        label: "Delete Selected Slices",
+        group: Group::Edit,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::None,
+            key: "Delete",
         }],
     },
     CommandSpec {

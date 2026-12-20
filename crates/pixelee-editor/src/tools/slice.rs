@@ -2,7 +2,7 @@
 
 use pixelee_core::{Slice, SliceBounds, SliceKey};
 
-use crate::commands::slice::SliceCommand;
+use crate::commands::slice::{SliceCommand, group_bounds, resize_handles};
 use crate::{Button, Command, Position, Tool, ToolContext};
 
 #[derive(Default)]
@@ -15,6 +15,36 @@ struct Drag {
     start: Position,
     move_indices: Vec<usize>,
     marquee_only: bool,
+    resize: Option<(SliceBounds, (i8, i8))>,
+}
+
+impl Drag {
+    fn resize_to(&self, at: Position) -> Option<(SliceBounds, SliceBounds)> {
+        let (before, (dx, dy)) = self.resize?;
+        let axis = |start: i32, size: u32, side: i8, delta: i64| {
+            let mut first = i64::from(start);
+            let mut end = first + i64::from(size);
+            match side {
+                -1 => first = (first + delta).min(end - 1),
+                1 => end = (end + delta).max(first + 1),
+                _ => {}
+            }
+            Some((i32::try_from(first).ok()?, u32::try_from(end - first).ok()?))
+        };
+        let (x, w) = axis(
+            before.x(),
+            before.width(),
+            dx,
+            i64::from(at.0) - i64::from(self.start.0),
+        )?;
+        let (y, h) = axis(
+            before.y(),
+            before.height(),
+            dy,
+            i64::from(at.1) - i64::from(self.start.1),
+        )?;
+        Some((before, SliceBounds::new(x, y, w, h)))
+    }
 }
 
 fn bounds_between(a: Position, b: Position) -> SliceBounds {
@@ -82,7 +112,20 @@ impl Tool for SliceTool {
         }
         let marquee_only = context.modifiers.add_selection;
         let mut move_indices = Vec::new();
-        if !marquee_only && let Some(index) = touched(context, bounds_between(at, at)).last() {
+        let resize = if marquee_only {
+            None
+        } else {
+            group_bounds(context.sprite, context.frame, context.selected_slices).and_then(
+                |bounds| {
+                    resize_handles(bounds)
+                        .find_map(|(axis, point)| (point == at).then_some((bounds, axis)))
+                },
+            )
+        };
+        if resize.is_some() {
+            move_indices = context.selected_slices.to_vec();
+        } else if !marquee_only && let Some(index) = touched(context, bounds_between(at, at)).last()
+        {
             move_indices = if context.selected_slices.contains(&index) {
                 context.selected_slices.to_vec()
             } else {
@@ -93,16 +136,21 @@ impl Tool for SliceTool {
             start: at,
             move_indices,
             marquee_only,
+            resize,
         });
         Vec::new()
     }
 
     fn drag(&mut self, _: &ToolContext, at: Position) -> Vec<Command> {
-        self.outline = self
-            .drag
-            .as_ref()
-            .filter(|drag| drag.move_indices.is_empty())
-            .map(|drag| bounds_between(drag.start, at));
+        self.outline = self.drag.as_ref().and_then(|drag| {
+            if drag.resize.is_some() {
+                drag.resize_to(at).map(|(_, after)| after)
+            } else {
+                drag.move_indices
+                    .is_empty()
+                    .then(|| bounds_between(drag.start, at))
+            }
+        });
         Vec::new()
     }
 
@@ -112,6 +160,21 @@ impl Tool for SliceTool {
             return Vec::new();
         };
         let frame = u32::from(context.frame);
+        if drag.resize.is_some() {
+            let Some((before, after)) = drag.resize_to(at) else {
+                return Vec::new();
+            };
+            let selected = drag.move_indices;
+            return vec![
+                Command::Slice(SliceCommand::Resize {
+                    frame,
+                    indices: selected.clone(),
+                    before,
+                    after,
+                }),
+                Command::SelectSlices(selected),
+            ];
+        }
         if !drag.move_indices.is_empty() {
             let offset = (
                 at.0.saturating_sub(drag.start.0),
@@ -193,6 +256,42 @@ mod tests {
         assert!(doc.selected_slices().is_empty());
         doc.undo().unwrap();
         assert_eq!(doc.sprite().slices().len(), 1);
+    }
+
+    #[test]
+    fn resize_handle_scales_both_slices_and_undo_restores_them() {
+        let mut sprite = Sprite::blank(40, 40, Depth::Rgba).unwrap();
+        sprite.append_frame(70).unwrap();
+        let key = SliceKey::new(0, SliceBounds::new(1, 3, 4, 3))
+            .with_center(pixelee_core::SliceCenter::new(1, 1, 2, 1))
+            .with_pivot(pixelee_core::SlicePivot::new(2, 2));
+        sprite.add_slice(Slice::with_keys("First", vec![key]));
+        sprite.add_slice(Slice::with_keys(
+            "Second",
+            vec![SliceKey::new(0, SliceBounds::new(10, 3, 4, 3))],
+        ));
+        let mut doc = Document::new(Project::new(sprite));
+        let mut tool = SliceTool::default();
+        doc.set_frame(1);
+        drag(&mut doc, &mut tool, (0, 0), (13, 5));
+        assert_eq!(doc.selected_slices(), &[0, 1]);
+        let before = doc.sprite().slices().to_vec();
+        drag(&mut doc, &mut tool, (13, 5), (26, 8));
+        let slices = doc.sprite().slices();
+        assert_eq!(slices[0].keys()[0], key);
+        assert_eq!(slices[0].keys()[1].bounds(), SliceBounds::new(1, 3, 8, 6));
+        assert_eq!(
+            slices[0].keys()[1].center(),
+            Some(pixelee_core::SliceCenter::new(2, 2, 4, 2))
+        );
+        assert_eq!(
+            slices[0].keys()[1].pivot(),
+            Some(pixelee_core::SlicePivot::new(4, 4))
+        );
+        assert_eq!(slices[1].keys()[1].bounds(), SliceBounds::new(19, 3, 8, 6));
+        doc.undo().unwrap();
+        assert_eq!(doc.sprite().slices(), before);
+        assert!(doc.undo().is_none());
     }
 
     #[test]

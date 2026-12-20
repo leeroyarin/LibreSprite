@@ -1213,6 +1213,7 @@ struct Editor {
     close_requested: bool,
     should_close: bool,
     clipboard: Option<Image>,
+    slice_clipboard: Vec<pixelee_core::Slice>,
     video: Option<VideoSubsystem>,
     script_runner: Option<ScriptRunner>,
     script_run: Option<script_run::ScriptRun>,
@@ -1361,6 +1362,7 @@ impl Editor {
             close_requested: false,
             should_close: false,
             clipboard: None,
+            slice_clipboard: Vec::new(),
             video,
             script_runner,
             script_run: None,
@@ -2264,7 +2266,19 @@ impl Editor {
         }
     }
 
+    fn slice_tool_focused(&self) -> bool {
+        !self.timeline_focus && self.tools[self.tool].shows_slices()
+    }
+
     fn copy_selection(&mut self) {
+        if self.slice_tool_focused() {
+            let slices = self.doc().editor.copy_selected_slices();
+            if !slices.is_empty() {
+                self.status = format!("Copied {} slice(s)", slices.len());
+                self.slice_clipboard = slices;
+            }
+            return;
+        }
         match self.doc().editor.copy() {
             Ok(image) => {
                 if let Some(video) = &self.video
@@ -2283,6 +2297,21 @@ impl Editor {
     /// as the Timeline's Cut does; otherwise cuts the selected pixels of the active cel.
     fn cut(&mut self) {
         self.finish_gesture();
+        if self.slice_tool_focused() {
+            let slices = self.doc().editor.copy_selected_slices();
+            if slices.is_empty() {
+                return;
+            }
+            match self.doc_mut().editor.delete_selected_slices() {
+                Ok(Some(edit)) => {
+                    self.slice_clipboard = slices;
+                    self.record_active_doc_edit(edit);
+                }
+                Ok(None) => {}
+                Err(error) => self.status = error.to_string(),
+            }
+            return;
+        }
         let background = self.colors.background();
         if self.timeline_focus
             && let Some(range) = self.doc().editor.range().cloned()
@@ -2387,6 +2416,15 @@ impl Editor {
 
     fn paste(&mut self) {
         self.finish_gesture();
+        if self.slice_tool_focused() {
+            let slices = self.slice_clipboard.clone();
+            match self.doc_mut().editor.paste_slices(slices) {
+                Ok(Some(edit)) => self.record_active_doc_edit(edit),
+                Ok(None) => {}
+                Err(error) => self.status = error.to_string(),
+            }
+            return;
+        }
         let Some(image) = self.clipboard_image() else {
             return;
         };
@@ -2441,6 +2479,9 @@ impl Editor {
             Command::Script => self.script_runner.is_some(),
             Command::ImportSheet | Command::ExportSheet => self.sheet_runner.is_some(),
             Command::Filter => self.doc().editor.layer().is_some(),
+            Command::DeleteSlices => {
+                self.slice_tool_focused() && !self.doc().editor.selected_slices().is_empty()
+            }
             Command::SavePalette => {
                 let editor = &self.doc().editor;
                 !editor.sprite().palette(editor.frame()).is_empty()
@@ -2565,6 +2606,14 @@ impl Editor {
             Command::RedoAction => self.undo_by(true, true),
             Command::Copy => self.copy_selection(),
             Command::Cut => self.cut(),
+            Command::DeleteSlices if self.command_available(command) => {
+                match self.doc_mut().editor.delete_selected_slices() {
+                    Ok(Some(edit)) => self.record_active_doc_edit(edit),
+                    Ok(None) => {}
+                    Err(error) => self.status = error.to_string(),
+                }
+            }
+            Command::DeleteSlices => {}
             Command::Paste => self.paste(),
             Command::PasteAsNewSprite => self.paste_special(None),
             Command::PasteAsNewLayer => self.paste_special(Some(PasteTarget::NewLayer)),
@@ -4364,6 +4413,17 @@ impl Editor {
                     paint_outline(key.bounds(), color);
                 }
             }
+            if let Some(bounds) = doc.selected_slice_bounds() {
+                for (_, (x, y)) in pixelee_editor::commands::slice::resize_handles(bounds) {
+                    let center = rect.min
+                        + Vec2::new((x as f32 + 0.5) * scale.x, (y as f32 + 0.5) * scale.y);
+                    painter.rect_filled(
+                        Rect::from_center_size(center, Vec2::splat(4.0)),
+                        0.0,
+                        ACCENT,
+                    );
+                }
+            }
             if doc.in_tool_gesture()
                 && let Some(bounds) = self.tools[self.tool].canvas_outline()
             {
@@ -5707,6 +5767,34 @@ mod tests {
         );
         editor.dispatch(Command::Undo, None);
         assert!(editor.doc().editor.sprite().slices().is_empty());
+    }
+
+    #[test]
+    fn slice_clipboard_and_delete_route_through_the_edit_menu() {
+        let mut editor = test_editor(Vec::new());
+        editor.tool = editor
+            .tools
+            .iter()
+            .position(|tool| tool.id() == "slice")
+            .unwrap();
+        editor.draw_to((1, 1));
+        editor.draw_to((3, 3));
+        editor.finish_gesture();
+        editor.dispatch(Command::Copy, None);
+        editor.dispatch(Command::Paste, None);
+        assert_eq!(editor.doc().editor.selected_slices(), &[1]);
+        let slices = editor.doc().editor.sprite().slices();
+        assert_eq!(slices[1].name(), "Slice 2");
+        assert_eq!(slices[0].keys(), slices[1].keys());
+        editor.dispatch(Command::DeleteSlices, None);
+        assert_eq!(editor.doc().editor.sprite().slices().len(), 1);
+        editor.dispatch(Command::Undo, None);
+        assert_eq!(editor.doc().editor.sprite().slices().len(), 2);
+        editor.dispatch(Command::Undo, None);
+        assert_eq!(editor.doc().editor.sprite().slices().len(), 1);
+        editor.new_document();
+        editor.dispatch(Command::Paste, None);
+        assert_eq!(editor.doc().editor.sprite().slices()[0].name(), "Slice");
     }
 
     #[test]

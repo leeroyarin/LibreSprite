@@ -144,6 +144,14 @@ impl Document {
         }
     }
 
+    pub fn selected_slice_bounds(&self) -> Option<pixelee_core::SliceBounds> {
+        crate::commands::slice::group_bounds(self.sprite(), self.frame(), self.selected_slices())
+    }
+
+    pub(crate) fn set_selected_slices(&mut self, indices: Vec<usize>) {
+        self.selected_slices = (self.session.revision(), indices);
+    }
+
     /// The bounds of the shown pixel selection.
     pub fn selection(&self) -> Option<Rect> {
         self.mask().and_then(Mask::bounds)
@@ -1524,7 +1532,7 @@ impl Document {
                 }
                 Command::Pick(color) => feedback.picked = Some(color),
                 Command::SelectSlices(indices) => {
-                    self.selected_slices = (self.session.revision(), indices);
+                    self.set_selected_slices(indices);
                 }
                 Command::Slice(command) => {
                     feedback.edits.extend(self.session.edit_slice(command)?);
