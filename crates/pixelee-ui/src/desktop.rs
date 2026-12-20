@@ -4381,6 +4381,19 @@ impl Editor {
         if !pressed || panning || editing_color {
             self.finish_gesture();
         }
+        if !panning
+            && !editing_color
+            && !handle_drag
+            && self.tools[self.tool].shows_slices()
+            && viewport_resp.double_clicked_by(egui::PointerButton::Primary)
+            && let Some(index) = pixel.and_then(|point| self.doc().editor.slice_at(point))
+        {
+            let doc_id = self.view().doc_id;
+            self.slice_dialog = Some((
+                doc_id,
+                crate::dialogs::slice::Dialog::for_slice(&self.doc().editor, Some(index)),
+            ));
+        }
         if extras
             && self.doc().overlays.enabled(Command::ShowSelectionEdges) == Some(true)
             && let Some(bounds) = self.doc().editor.selection()
@@ -5795,6 +5808,60 @@ mod tests {
         editor.new_document();
         editor.dispatch(Command::Paste, None);
         assert_eq!(editor.doc().editor.sprite().slices()[0].name(), "Slice");
+    }
+
+    #[test]
+    fn double_click_opens_the_slice_at_the_canvas_pointer() {
+        use pixelee_core::{Slice, SliceBounds, SliceKey};
+        use pixelee_editor::commands::slice::SliceCommand;
+        let mut editor = test_editor(Vec::new());
+        editor.tool = editor
+            .tools
+            .iter()
+            .position(|tool| tool.id() == "slice")
+            .unwrap();
+        let sprite = editor.doc().editor.sprite();
+        let (x, y) = (i32::from(sprite.width / 2), i32::from(sprite.height / 2));
+        for name in ["Bottom", "Top"] {
+            let slice = Slice::with_keys(
+                name,
+                vec![SliceKey::new(0, SliceBounds::new(x - 3, y - 3, 7, 7))],
+            );
+            editor
+                .doc_mut()
+                .editor
+                .edit_slice(SliceCommand::Create(slice))
+                .unwrap();
+        }
+
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0));
+        let input = |time, events| egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input(0.0, Vec::new()), |ui| editor.canvas(ui));
+        output.textures_delta.clear();
+        let point = editor.canvas_input_area.unwrap().0.center();
+        for (time, pressed) in [(0.1, true), (0.12, false), (0.2, true), (0.22, false)] {
+            let events = vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ];
+            let mut output = ctx.run_ui(input(time, events), |ui| editor.canvas(ui));
+            output.textures_delta.clear();
+        }
+
+        assert!(editor.slice_dialog.is_some());
+        assert_eq!(editor.doc().editor.selected_slices(), &[1]);
+        assert_eq!(editor.doc().editor.sprite().slices().len(), 2);
     }
 
     #[test]

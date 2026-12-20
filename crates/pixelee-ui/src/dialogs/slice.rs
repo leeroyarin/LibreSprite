@@ -42,7 +42,7 @@ impl Dialog {
         Self::for_slice(doc, index)
     }
 
-    fn for_slice(doc: &Document, index: Option<usize>) -> Self {
+    pub(crate) fn for_slice(doc: &Document, index: Option<usize>) -> Self {
         let frame = u32::from(doc.frame());
         let slice = index.and_then(|index| doc.sprite().slices().get(index));
         let key = slice.and_then(|slice| slice.active_key_at(frame));

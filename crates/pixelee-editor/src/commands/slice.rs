@@ -38,6 +38,10 @@ impl Document {
         self.session_mut().edit_slice(command)
     }
 
+    pub fn slice_at(&self, (x, y): (u16, u16)) -> Option<usize> {
+        hit_slice(self.sprite(), self.frame(), (i32::from(x), i32::from(y)))
+    }
+
     pub fn copy_selected_slices(&self) -> Vec<Slice> {
         self.selected_slices()
             .iter()
@@ -341,6 +345,18 @@ pub fn resize_handles(bounds: SliceBounds) -> impl Iterator<Item = ((i8, i8), (i
         let x = i32::try_from(xs[(dx + 1) as usize]).ok()?;
         let y = i32::try_from(ys[(dy + 1) as usize]).ok()?;
         Some(((dx, dy), (x, y)))
+    })
+}
+
+pub(crate) fn hit_slice(sprite: &Sprite, frame: u16, (x, y): (i32, i32)) -> Option<usize> {
+    sprite.slices().iter().rposition(|slice| {
+        slice.active_key_at(u32::from(frame)).is_some_and(|key| {
+            let bounds = key.bounds();
+            let dx = i64::from(x) - i64::from(bounds.x());
+            let dy = i64::from(y) - i64::from(bounds.y());
+            (0..i64::from(bounds.width())).contains(&dx)
+                && (0..i64::from(bounds.height())).contains(&dy)
+        })
     })
 }
 

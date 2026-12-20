@@ -2,7 +2,7 @@
 
 use pixelee_core::{Slice, SliceBounds, SliceKey};
 
-use crate::commands::slice::{SliceCommand, group_bounds, resize_handles};
+use crate::commands::slice::{SliceCommand, group_bounds, hit_slice, resize_handles};
 use crate::{Button, Command, Position, Tool, ToolContext};
 
 #[derive(Default)]
@@ -124,8 +124,7 @@ impl Tool for SliceTool {
         };
         if resize.is_some() {
             move_indices = context.selected_slices.to_vec();
-        } else if !marquee_only && let Some(index) = touched(context, bounds_between(at, at)).last()
-        {
+        } else if !marquee_only && let Some(index) = hit_slice(context.sprite, context.frame, at) {
             move_indices = if context.selected_slices.contains(&index) {
                 context.selected_slices.to_vec()
             } else {
