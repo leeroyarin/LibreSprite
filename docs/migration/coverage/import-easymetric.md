@@ -166,12 +166,12 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| GLB container | Check v2 magic, 32 MiB limit, truncated chunks, self-contained single buffer, external buffer/image rejection, Draco, non-triangle primitives, both supported required extensions and unknown required extensions. | `model_glb_accepts_only_supported_containers` | M01 | Ignored (awaiting M01) |
-| Geometry budgets | Check 0, 1, maximum and above-maximum nodes plus triangle, vertex and joint caps. Rejection preserves the previous model. | `model_glb_bounds_geometry_and_allocation` | M01 | Ignored (awaiting M01) |
-| Texture and sparse loading | Decode small PNG and JPEG, including texture transforms and unlit materials. Reject other types, above 4096 px or 128 MiB decoded. Verify sparse overrides use their own stride. | `model_textures_and_sparse_accessors_decode_safely` | M01 | Ignored (awaiting M01) |
-| Skins and warnings | Check skinned and rest poses, first four influences, ignored morph targets/channels and 50% BLEND cutoff warning. A clean fixture imports without warnings. | `model_glb_reports_nonfatal_capability_limits` | M01 | Ignored (awaiting M01) |
-| Animation keys | Check valid times through 600 s, decreasing, equal, negative, nonfinite and oversized times. Verify Step, Linear and Cubic Spline against hand-calculated samples. | `model_animation_interpolates_and_rejects_bad_keys` | M01 | Ignored (awaiting M01) |
-| Sampling | Check auto ceil and explicit counts, end sample with loop on/off, total duration and speed rounding, count cap 256 and byte cap 128 MiB. | `model_export_sampling_preserves_timing_and_caps` | M01 | Ignored (awaiting M01) |
+| GLB container | Check v2 magic, 32 MiB limit, truncated chunks, self-contained single buffer, external buffer/image rejection, Draco, non-triangle primitives, both supported required extensions and unknown required extensions. | `model_glb_accepts_only_supported_containers` | M01 | Covered |
+| Geometry budgets | Check 0, 1, maximum and above-maximum nodes plus triangle, vertex and joint caps. Rejection preserves the previous model. | `model_glb_bounds_geometry_and_allocation` | M01 | Covered. The exact 1.5 million vertex case is checked only above the cap, to keep the test small. |
+| Texture and sparse loading | Decode small PNG and JPEG, including texture transforms and unlit materials. Reject other types, above 4096 px or 128 MiB decoded. Verify sparse overrides use their own stride. | `model_textures_and_sparse_accessors_decode_safely` | M01 | Covered. Over-budget textures are scaled down with a warning, as in aseprite2; the budget is checked through a smaller load budget. |
+| Skins and warnings | Check skinned and rest poses, first four influences, ignored morph targets/channels and 50% BLEND cutoff warning. A clean fixture imports without warnings. | `model_glb_reports_nonfatal_capability_limits` | M01 | Covered |
+| Animation keys | Check valid times through 600 s, decreasing, equal, negative, nonfinite and oversized times. Verify Step, Linear and Cubic Spline against hand-calculated samples. | `model_animation_interpolates_and_rejects_bad_keys` | M01 | Covered |
+| Sampling | Check auto ceil and explicit counts, end sample with loop on/off, total duration and speed rounding, count cap 256 and byte cap 128 MiB. | `model_export_sampling_preserves_timing_and_caps` | M01 | Covered |
 
 ### [M02](../tasks/M02.md) · rasteriser, sRGB, lights, shadows, ground catcher
 
