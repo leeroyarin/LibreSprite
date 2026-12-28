@@ -29,7 +29,7 @@ pub use issue::Result;
 use issue::{ModelIssue, require, warning};
 use math::{IDENTITY, Mat, Quat, Vec3};
 pub use motion::{MotionKey, Track};
-pub use render::{Layers, Light, Outline, Settings};
+pub use render::{Layers, Light, Outline, Pose, Settings};
 pub use sampling::{Sample, Timing};
 pub use texture::Image;
 

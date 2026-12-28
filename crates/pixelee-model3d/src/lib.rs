@@ -5,6 +5,7 @@
 pub mod bake;
 pub mod carve;
 pub mod glb;
+pub mod project;
 pub mod render;
 pub mod surface;
 

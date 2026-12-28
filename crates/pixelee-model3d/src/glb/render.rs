@@ -88,6 +88,35 @@ impl Default for Outline {
     }
 }
 
+/// Pose tweaks layered over the active clip, in percent. Stored and validated here; applying
+/// them needs humanoid rig detection, which comes with the Model Studio screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub posture: f32,
+    pub guard: f32,
+    pub arm_space: f32,
+    pub stance: f32,
+    /// Scales the clip's animated rotations; 100 plays the clip as made.
+    pub activity: f32,
+}
+
+impl Default for Pose {
+    fn default() -> Self {
+        Self {
+            posture: 0.0,
+            guard: 0.0,
+            arm_space: 0.0,
+            stance: 0.0,
+            activity: 100.0,
+        }
+    }
+}
+
+/// Largest pose tweak magnitude.
+pub const MAX_TWEAK: f32 = 100.0;
+/// Largest activity.
+pub const MAX_ACTIVITY: f32 = 200.0;
+
 /// What the renderer needs: model placement, camera, output size, lighting, shades, outline,
 /// the clip time and motion keys.
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +150,9 @@ pub struct Settings {
     pub turntable: bool,
     /// Fits the whole sequence before baking.
     pub fit_sequence_on_bake: bool,
+    /// Keeps the clip's root from moving along x, y and z.
+    pub hold_position: [bool; 3],
+    pub pose: Pose,
     pub position: Vec<MotionKey>,
     pub rotation: Vec<MotionKey>,
     pub scale: Vec<MotionKey>,
@@ -150,6 +182,8 @@ impl Default for Settings {
             timing: Timing::default(),
             turntable: false,
             fit_sequence_on_bake: true,
+            hold_position: [false; 3],
+            pose: Pose::default(),
             position: Vec::new(),
             rotation: Vec::new(),
             scale: Vec::new(),
@@ -331,6 +365,14 @@ impl Model {
         require(
             (0.0..=1.0).contains(&s.shadow_strength),
             issue::LIGHTING_SETTINGS,
+        )?;
+        let p = &s.pose;
+        require(
+            [p.posture, p.guard, p.arm_space, p.stance]
+                .iter()
+                .all(|t| t.abs() <= MAX_TWEAK)
+                && (0.0..=MAX_ACTIVITY).contains(&p.activity),
+            issue::POSE_TWEAKS,
         )?;
         require(
             (2..=8).contains(&s.shades) && (1..=8).contains(&s.outline.width),

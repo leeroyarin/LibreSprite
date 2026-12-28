@@ -46,6 +46,11 @@ macro_rules! ids {
 }
 
 ids! {
+    PROJECT = "the_saved_easymetric_model_or_settings_are_unr";
+    ASSET_VERSION = "this_easymetric_model_uses_an_unsupported_proj";
+    SCENE_VERSION = "the_saved_easymetric_setup_uses_an_unsupported";
+    SCENE_SIZE = "the_easymetric_setup_exceeds_its_project_stora";
+    POSE_TWEAKS = "invalid_pose_tweaks";
     CANCELED = "canceled";
     FILE_SIZE = "glb_must_be_a_valid_file_no_larger_than_32_mib";
     INCOMPLETE = "expected_a_complete_glb_2_0_file";
@@ -109,6 +114,9 @@ ids! {
 
 /// Moving a motion key onto a time another key already holds.
 pub const KEY_EXISTS: &str = "easymetric_model.key_exists";
+
+/// Pasting a config when the clipboard holds no text.
+pub const CLIPBOARD_EMPTY: &str = "easymetric_model.config_clipboard_empty";
 
 /// Warnings: the model loads, but part of it is simplified or left out.
 pub mod warning {

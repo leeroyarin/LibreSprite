@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod color_mode;
 pub mod frame;
 pub mod layer;
+pub mod model_project;
 pub mod palette;
 pub mod range;
 pub mod select;

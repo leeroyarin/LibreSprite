@@ -195,9 +195,9 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Embedded asset | Check version 1, UUID/name/size and base64 36 KiB chunks at boundaries. Save/reopen and duplicate. An invalid asset or scene resets with its error. | `model_asset_round_trips_and_invalid_state_resets` | M04 | Ignored (awaiting M04) |
-| Scene settings and undo | Check scene JSON limit 60,000 chars, current and legacy fields, lighting, timing, frame count, scale, shade, outline, undo labels and editor re-sync on history. | `model_scene_round_trips_and_resyncs_after_history` | M04 | Ignored (awaiting M04) |
-| Configs | Exercise save/load/copy/paste, JSON 64 KiB limit, version, partial sections and flat form. Apply scale/light/output and preserve clip, start/end and motion keys. | `model_configs_preserve_animation_state` | M04 | Ignored (awaiting M04) |
+| Embedded asset | Check version 1, UUID/name/size and base64 36 KiB chunks at boundaries. Save/reopen and duplicate. An invalid asset or scene resets with its error. | `model_asset_round_trips_and_invalid_state_resets` | M04 | Covered. A studio that already shows a model reads the asset again only when its id changes, as in aseprite2. |
+| Scene settings and undo | Check scene JSON limit 60,000 chars, current and legacy fields, lighting, timing, frame count, scale, shade, outline, undo labels and editor re-sync on history. | `model_scene_round_trips_and_resyncs_after_history` | M04 | Covered |
+| Configs | Exercise save/load/copy/paste, JSON 64 KiB limit, version, partial sections and flat form. Apply scale/light/output and preserve clip, start/end and motion keys. | `model_configs_preserve_animation_state` | M04 | Covered. The file dialogs and clipboard come with the screen (M05); the config text, file reading, names and paste rules are tested here. |
 
 ### [M05](../tasks/M05.md) · UI
 
