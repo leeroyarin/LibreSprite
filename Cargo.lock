@@ -1681,6 +1681,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pixelee-recorder"
+version = "0.1.0"
+dependencies = [
+ "pixelee-codecs",
+ "pixelee-core",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "pixelee-scripting"
 version = "0.1.0"
 dependencies = [
