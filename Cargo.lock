@@ -1661,6 +1661,7 @@ dependencies = [
  "pixelee-codecs",
  "pixelee-core",
  "pixelee-model3d",
+ "pixelee-versions",
  "skrifa",
 ]
 

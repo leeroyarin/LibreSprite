@@ -52,21 +52,21 @@ Where aseprite2 names an environment variable `ASEPRITE_*`, the Rust port uses `
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Save Version | Parameters `note` (default empty) and `author` (default `user`) are stored. With the dialog, its text replaces `note`; the entry is limited to 256 characters. | `save_version_command_stores_note_and_author` | V03 | Ignored (awaiting V03) |
-| Save Version | An untitled document runs Save As first. Cancelling Save As, or having no UI, saves no version and reports nothing. | `save_version_untitled_requires_save_as` | V03 | Ignored (awaiting V03) |
-| Save Version | Success reports "Version #NNNN saved". A snapshot failure reports "Failed to save project version." | `save_version_reports_result` | V03 | Ignored (awaiting V03) |
-| Enabled state | All five version commands are enabled only with an open document. | `version_commands_need_an_open_document` | V03 | Ignored (awaiting V03) |
-| Version History | An untitled document shows "Please save this document before viewing version history." | `version_history_untitled_shows_save_first` | V03 | Ignored (awaiting V03) |
-| Restore | A missing entry or a missing snapshot file fails and leaves the document unchanged. | `restore_version_missing_entry_or_file_fails` | V03 | Ignored (awaiting V03) |
-| Restore | Before restoring, an automatic backup version is saved with author `auto` and note "Auto-backup before restoring vNNNN". | `restore_version_saves_auto_backup_first` | V03 | Ignored (awaiting V03) |
-| Restore | If the backup fails, decide whether restore continues and what the message says (the original continues and reports "backup v0000"). | `restore_version_backup_failure` | V03 | Decision needed (Q32) |
-| Restore | A snapshot that fails to load returns an error, leaves the document unchanged, and keeps the backup version. | `restore_version_load_failure_keeps_document_and_backup` | V03 | Ignored (awaiting V03) |
-| Restore | Restore keeps the document's path, including a `.png` path, and leaves it dirty. Whether restore is one undoable edit or replaces the document and its history is decided first. Test undo after restore for the chosen behaviour. | `restore_version_replaces_content` | V03 | Decision needed (Q32) |
-| Restore | Success reports "Restored vNNNN (backup vNNNN created)". | `restore_version_reports_backup_id` | V03 | Ignored (awaiting V03) |
-| Open copy | Opens the snapshot as a new document named `<title> (vNNNN).<ext>` in the original folder, at a path that does not exist yet. The current document is unchanged. | `open_version_copy_creates_new_document` | V03 | Ignored (awaiting V03) |
-| Open copy | Whether the copy is read-only is decided first. | `open_version_copy_read_only` | V03 | Decision needed (Q35) |
-| Open copy | A missing entry or file reports "Failed to open version as copy." | `open_version_copy_missing_fails` | V03 | Ignored (awaiting V03) |
-| Ids | Restore, open and delete ignore an id of 0 or below. | `version_commands_ignore_non_positive_ids` | V03 | Ignored (awaiting V03) |
+| Save Version | Parameters `note` (default empty) and `author` (default `user`) are stored. With the dialog, its text replaces `note`; the entry is limited to 256 characters. The dialog starts with `note` (Q35 decided in V03). | `save_version_command_stores_note_and_author` | V03 | Covered |
+| Save Version | An untitled document runs Save As first. Cancelling Save As, or having no UI, saves no version and reports nothing. | `save_version_untitled_requires_save_as` | V03 | Covered |
+| Save Version | Success reports "Version #NNNN saved". A snapshot failure reports "Failed to save project version." | `save_version_reports_result` | V03 | Covered |
+| Enabled state | All five version commands are enabled only with an open document. | `version_commands_need_an_open_document` | V03 | Covered |
+| Version History | An untitled document shows "Please save this document before viewing version history." | `version_history_untitled_shows_save_first` | V03 | Covered |
+| Restore | A missing entry or a missing snapshot file fails and leaves the document unchanged. | `restore_version_missing_entry_or_file_fails` | V03 | Covered |
+| Restore | Before restoring, an automatic backup version is saved with author `auto` and note "Auto-backup before restoring vNNNN". | `restore_version_saves_auto_backup_first` | V03 | Covered |
+| Restore | If the backup fails, restore continues, since it is undoable, and reports "Restored vNNNN (no backup could be saved)" (Q32 decided in V03). | `restore_version_backup_failure` | V03 | Covered |
+| Restore | A snapshot that fails to load returns an error, leaves the document unchanged, and keeps the backup version. | `restore_version_load_failure_keeps_document_and_backup` | V03 | Covered |
+| Restore | Restore keeps the document's path, including a `.png` path, and leaves it dirty. It is one undoable edit, "Restore vNNNN", that keeps the history (Q32 decided in V03, per RULES §2). Undo returns to the content before the restore. | `restore_version_replaces_content` | V03 | Covered |
+| Restore | Success reports "Restored vNNNN (backup vNNNN created)". | `restore_version_reports_backup_id` | V03 | Covered |
+| Open copy | Opens the snapshot as a new document named `<title> (vNNNN).<ext>` in the original folder, at a path that does not exist yet (` 2`, ` 3`… is added when it does). The current document is unchanged. | `open_version_copy_creates_new_document` | V03 | Covered |
+| Open copy | The copy is not read-only: it can be edited and saved at its path (Q35 decided in V03). | `open_version_copy_read_only` | V03 | Covered |
+| Open copy | A missing entry or file reports "Failed to open version as copy." | `open_version_copy_missing_fails` | V03 | Covered |
+| Ids | Restore, open and delete ignore an id of 0 or below. | `version_commands_ignore_non_positive_ids` | V03 | Covered |
 
 ### [V04](../tasks/V04.md) · Save Version dialog and History window
 

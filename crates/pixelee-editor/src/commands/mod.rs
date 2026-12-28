@@ -14,3 +14,4 @@ pub mod sprite;
 pub mod text;
 pub mod tileset;
 pub mod transform;
+pub mod versions;

@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use pixelee_codecs::{Error, Project, Result};
+use pixelee_core::Sprite;
 
 use crate::manifest::{MANIFEST_FILE, Manifest, VersionEntry};
 use crate::storage::{FsStorage, VersionStorage, versions_dir};
@@ -223,18 +224,30 @@ impl<S: VersionStorage> VersionStore<S> {
         author: &str,
         at: Stamp,
     ) -> Result<VersionEntry> {
+        let snapshot = project.to_bytes(SNAPSHOT_EXTENSION)?.primary;
+        self.save_encoded(&snapshot, &project.sprite, note, author, at)
+    }
+
+    /// [`Self::save`] with the snapshot already encoded as `.aseprite` bytes of `sprite`, as an
+    /// editor session encodes its current state.
+    pub fn save_encoded(
+        &mut self,
+        snapshot: &[u8],
+        sprite: &Sprite,
+        note: &str,
+        author: &str,
+        at: Stamp,
+    ) -> Result<VersionEntry> {
         let mut manifest = self.manifest()?;
         let id = manifest.next_id;
         let base = snapshot_base(id, at);
         let file = format!("{base}.{SNAPSHOT_EXTENSION}");
         let thumbnail = format!("{base}.{THUMBNAIL_EXTENSION}");
-        let snapshot = project.to_bytes(SNAPSHOT_EXTENSION)?.primary;
         // `replace` leaves no partial snapshot.
-        self.storage.replace(&file, &snapshot).map_err(io_error)?;
-        if let Ok(png) = thumbnail_png(&project.sprite) {
+        self.storage.replace(&file, snapshot).map_err(io_error)?;
+        if let Ok(png) = thumbnail_png(sprite) {
             let _ = self.storage.replace(&thumbnail, &png);
         }
-        let sprite = &project.sprite;
         let entry = VersionEntry {
             id,
             file: file.clone(),

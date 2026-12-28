@@ -1161,6 +1161,18 @@ impl Document {
         Ok(edit)
     }
 
+    /// Replaces the document as one undo step named `label`.
+    pub fn replace_sprite_named(&mut self, label: &str, sprite: Sprite) -> Result<Option<Edit>> {
+        self.finish();
+        let edit = self
+            .session
+            .with_label(label, |session| session.replace_sprite(sprite))?;
+        if edit.is_some() {
+            self.clamp_cursor();
+        }
+        Ok(edit)
+    }
+
     /// Replaces the document with a script result. During a control gesture,
     /// such as dragging a script dialog's slider, the result joins that
     /// gesture's undo step; otherwise it is one undo step of its own.
