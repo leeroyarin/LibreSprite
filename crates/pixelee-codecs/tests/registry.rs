@@ -81,7 +81,7 @@ fn indexed_sprite() -> Sprite {
 #[test]
 fn registry_lists_each_format_and_extension_once() {
     let all = formats();
-    assert_eq!(all.len(), 12);
+    assert_eq!(all.len(), 13);
 
     let mut seen_ids = HashSet::new();
     let mut seen_extensions = HashSet::new();
@@ -200,7 +200,11 @@ fn every_registered_format_round_trips_through_bytes() {
     let rgba = opaque_rgba_sprite();
     let indexed = indexed_sprite();
 
-    for format in formats() {
+    // SVG is write-only; its own tests check what it writes.
+    for format in formats()
+        .iter()
+        .filter(|format| format.capabilities().can_read())
+    {
         let source = if format.capabilities().supports_depth(Depth::Rgba) {
             &rgba
         } else {
@@ -249,7 +253,10 @@ fn every_registered_format_round_trips_through_bytes() {
     }
 
     let transparent = transparent_rgba_sprite();
-    for format in formats() {
+    for format in formats()
+        .iter()
+        .filter(|format| format.capabilities().can_read())
+    {
         if format.capabilities().contains(Capabilities::ALPHA)
             && format.capabilities().contains(Capabilities::WRITE)
         {
@@ -512,7 +519,10 @@ fn content_fallback_uses_the_same_registered_decoder_as_the_extension() {
     let directory = tempfile::tempdir().unwrap();
     let rgba = opaque_rgba_sprite();
     let indexed = indexed_sprite();
-    for format in formats() {
+    for format in formats()
+        .iter()
+        .filter(|format| format.capabilities().can_read())
+    {
         let id = format.id();
         let source = if id == FormatId::Flic {
             &indexed

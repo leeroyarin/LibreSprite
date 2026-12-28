@@ -56,6 +56,12 @@ pub struct Options {
     pub power_of_two: bool,
     /// Names the tags in the data; empty for the plain name.
     pub tagname_format: String,
+    /// Frames per row in the rows layout; zero wraps by width.
+    pub columns: u16,
+    /// Frames per column in the columns layout; zero wraps by height.
+    pub rows: u16,
+    /// Name each listed layer's parent group in the data.
+    pub layer_groups: bool,
 }
 
 impl Options {
@@ -548,6 +554,12 @@ fn place(samples: &[Sample], options: &Options) -> Result<(Positions, u16, u16)>
         let columns = options.layout == Layout::Columns;
         let vertical = columns != options.per_tag;
         let limit = if vertical { height } else { width };
+        let count = usize::from(if columns {
+            options.rows
+        } else {
+            options.columns
+        });
+        let mut in_line = 0;
         let mut along = border;
         let mut across = border;
         let mut line_size = 0;
@@ -559,8 +571,10 @@ fn place(samples: &[Sample], options: &Options) -> Result<(Positions, u16, u16)>
             let (w, h) = sample.cell(options);
             let (size, cross) = if vertical { (h, w) } else { (w, h) };
             let new_line = previous_input.is_some_and(|previous| {
-                if options.per_tag || limit == 0 {
+                if options.per_tag || (limit == 0 && count == 0) {
                     previous != sample.input
+                } else if count > 0 {
+                    in_line == count
                 } else {
                     along + size > limit - border
                 }
@@ -569,6 +583,7 @@ fn place(samples: &[Sample], options: &Options) -> Result<(Positions, u16, u16)>
                 along = border;
                 across += line_size + shape;
                 line_size = 0;
+                in_line = 0;
             }
             positions[index] = if vertical {
                 (across, along)
@@ -577,6 +592,7 @@ fn place(samples: &[Sample], options: &Options) -> Result<(Positions, u16, u16)>
             };
             along += size + shape;
             line_size = line_size.max(cross);
+            in_line += 1;
             previous_input = Some(sample.input);
         }
         if width == 0 || height == 0 {
@@ -770,7 +786,7 @@ fn metadata(
         meta["layers"] = Value::Array(
             inputs
                 .iter()
-                .flat_map(|input| layer_metadata(input.sprite))
+                .flat_map(|input| layer_metadata(input.sprite, options.layer_groups))
                 .collect(),
         );
     }
@@ -871,38 +887,69 @@ fn extrude_edges(sheet: &mut Image, x: i32, y: i32, w: i32, h: i32) {
     }
 }
 
-fn layer_metadata(sprite: &Sprite) -> impl Iterator<Item = Value> + '_ {
-    sprite.layers().iter().map(|layer| {
-        let id = layer.id();
-        let mut value = json!({ "name": layer.name() });
-        if !layer.is_group() {
-            value["opacity"] = json!(layer.opacity());
-            value["blendMode"] = json!(layer.blend().name());
-        }
-        add_user_data(&mut value, layer.user_data());
-        let cels: Vec<_> = sprite
-            .frames()
-            .iter()
-            .enumerate()
-            .filter_map(|(frame, item)| {
-                let cel = item.cel(id)?;
-                let data = match cel.data {
-                    CelData::Pixels(_) | CelData::Tilemap(_) => &cel.user_data,
-                    CelData::Link(link) => &sprite.cel(link, id)?.user_data,
-                };
-                if *data == UserData::default() {
-                    return None;
-                }
-                let mut value = json!({ "frame": frame });
-                add_user_data(&mut value, data);
-                Some(value)
-            })
-            .collect();
-        if !cels.is_empty() {
-            value["cels"] = json!(cels);
-        }
-        value
-    })
+/// The index of each layer's parent group.
+pub(crate) fn layer_parents(sprite: &Sprite) -> Vec<Option<usize>> {
+    let layers = sprite.layers();
+    let mut groups: Vec<usize> = Vec::new();
+    layers
+        .iter()
+        .enumerate()
+        .map(|(index, layer)| {
+            while groups
+                .last()
+                .is_some_and(|&group| layers[group].level() >= layer.level())
+            {
+                groups.pop();
+            }
+            let parent = groups.last().copied();
+            if layer.is_group() {
+                groups.push(index);
+            }
+            parent
+        })
+        .collect()
+}
+
+fn layer_metadata(sprite: &Sprite, groups: bool) -> impl Iterator<Item = Value> + '_ {
+    let parents = layer_parents(sprite);
+    sprite
+        .layers()
+        .iter()
+        .zip(parents)
+        .map(move |(layer, parent)| {
+            let id = layer.id();
+            let mut value = json!({ "name": layer.name() });
+            if let Some(parent) = parent.filter(|_| groups) {
+                value["group"] = json!(sprite.layers()[parent].name());
+            }
+            if !layer.is_group() {
+                value["opacity"] = json!(layer.opacity());
+                value["blendMode"] = json!(layer.blend().name());
+            }
+            add_user_data(&mut value, layer.user_data());
+            let cels: Vec<_> = sprite
+                .frames()
+                .iter()
+                .enumerate()
+                .filter_map(|(frame, item)| {
+                    let cel = item.cel(id)?;
+                    let data = match cel.data {
+                        CelData::Pixels(_) | CelData::Tilemap(_) => &cel.user_data,
+                        CelData::Link(link) => &sprite.cel(link, id)?.user_data,
+                    };
+                    if *data == UserData::default() {
+                        return None;
+                    }
+                    let mut value = json!({ "frame": frame });
+                    add_user_data(&mut value, data);
+                    Some(value)
+                })
+                .collect();
+            if !cels.is_empty() {
+                value["cels"] = json!(cels);
+            }
+            value
+        })
 }
 
 fn add_user_data(value: &mut Value, data: &UserData) {

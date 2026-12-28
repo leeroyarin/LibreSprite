@@ -25,7 +25,9 @@ Usage: pixelee-studio [OPTIONS] [FILES]...
       --thumbnail IN OUT [N]  Render the first frame to a PNG thumbnail
       --save-as FILE          Save the previous input to another file
       --script FILE           Run a script with a scripting-enabled build
-      --set KEY=VALUE        Seed storage for later script runs
+      --set KEY=VALUE         Seed storage for later script runs
+      --script-param KEY=VALUE
+                              Same as --set
       --scale FACTOR          Resize previously opened sprites
       --shrink-to W,H         Shrink previously opened sprites to fit
       --crop X,Y,W,H          Apply a crop on each subsequent save
@@ -43,19 +45,38 @@ Usage: pixelee-studio [OPTIONS] [FILES]...
       --sheet-pack            Pack sprites into a compact sheet
       --sheet-width N         Set the sheet width
       --sheet-height N        Set the sheet height
+      --sheet-columns N       Put N frames on each row
+      --sheet-rows N          Put N frames in each column
       --border-padding N      Pad around the sheet
       --shape-padding N       Pad between sprites
       --inner-padding N       Pad inside each sprite
+      --trim-sprite           Trim every frame to the sprite's combined content
+      --trim-by-grid          Grow trimmed bounds to whole grid cells
+      --extrude               Repeat the edge pixels of each frame one pixel outward
+      --merge-duplicates      Place identical frames once on the sheet
+      --power-of-two-size     Round the sheet size up to powers of two
+      --tagname-format FMT    Name tags in the sheet data using placeholders
       --frame-range FROM,TO   Include a zero-based, inclusive range
-      --frame-tag NAME        Include frames in a named tag
+      --frame-tag NAME, --tag NAME
+                              Include frames in a named tag
+      --play-subtags          Save frames in playback order, repeating nested tags
       --all-layers            Include hidden layers
-      --layer NAME            Include one layer from the next sprite
+      --layer NAME            Include a layer from the next sprite (repeat to combine)
+      --ignore-layer NAME     Hide a layer of the next sprite (repeatable)
       --split-layers          Export layers from the next sprite separately
+      --split-tags            Save or export each tag separately
+      --split-grid            Save each grid cell separately
+      --export-tileset        Save the tilesets of visible tilemap layers
+      --oneframe              Keep only the first frame of later sprites
       --trim                  Trim transparent borders
       --ignore-empty          Skip empty frames
       --filename-format FMT   Name output frames using placeholders
       --list-layers           List layers and add them to sheet metadata
+      --list-layer-hierarchy  List layers with their group paths
       --list-tags             List tags and add them to sheet metadata
+      --list-slices           List slices and add them to sheet metadata
+      --preview               Print the files that would be written and write nothing
+      --noinapp               Accepted for compatibility; does nothing
       --state-json[=FILE]     Print or write document-state JSON (version 1)
       --state-out FILE        Write --state-json output to FILE instead of stdout
   -v, --verbose, --debug      Report batch progress
@@ -102,6 +123,23 @@ pub enum Action {
     StateJson(Option<PathBuf>),
     StateOut(PathBuf),
     Verbose,
+    Columns(u16),
+    Rows(u16),
+    SplitTags,
+    SplitGrid,
+    IgnoreLayer(String),
+    TrimSprite,
+    TrimByGrid,
+    Extrude,
+    MergeDuplicates,
+    PowerOfTwo,
+    TagnameFormat(String),
+    ListLayerHierarchy,
+    ListSlices,
+    OneFrame,
+    ExportTileset,
+    PlaySubtags,
+    Preview,
 }
 
 pub fn parse(args: Vec<OsString>) -> Result<Invocation> {
@@ -185,12 +223,12 @@ pub fn parse(args: Vec<OsString>) -> Result<Invocation> {
             }
             "--save-as" => Action::Save(value()?.into()),
             "--script" => Action::Script(value()?.into()),
-            "--set" => {
+            "--set" | "--script-param" => {
                 let line = string()?;
                 let (key, value) = line
                     .split_once('=')
                     .filter(|(key, _)| !key.is_empty())
-                    .ok_or("--set requires KEY=VALUE")?;
+                    .ok_or_else(|| format!("{option} requires KEY=VALUE"))?;
                 Action::Set(key.to_owned(), value.to_owned())
             }
             "--sheet" => Action::Sheet(value()?.into()),
@@ -216,6 +254,8 @@ pub fn parse(args: Vec<OsString>) -> Result<Invocation> {
             }),
             "--sheet-width" => Action::Width(number(&string()?, option)?),
             "--sheet-height" => Action::Height(number(&string()?, option)?),
+            "--sheet-columns" => Action::Columns(positive(&string()?, option)?),
+            "--sheet-rows" => Action::Rows(positive(&string()?, option)?),
             "--border-padding" => Action::Border(number(&string()?, option)?),
             "--shape-padding" => Action::Shape(number(&string()?, option)?),
             "--inner-padding" => Action::Inner(number(&string()?, option)?),
@@ -228,10 +268,26 @@ pub fn parse(args: Vec<OsString>) -> Result<Invocation> {
                 }
                 Action::Range(from, to)
             }
-            "--frame-tag" => Action::Tag(string()?),
+            "--frame-tag" | "--tag" => Action::Tag(string()?),
             "--all-layers" => Action::AllLayers,
             "--layer" | "--import-layer" => Action::Layer(string()?),
+            "--ignore-layer" => Action::IgnoreLayer(string()?),
             "--split-layers" => Action::Split,
+            "--split-tags" => Action::SplitTags,
+            "--split-grid" => Action::SplitGrid,
+            "--trim-sprite" => Action::TrimSprite,
+            "--trim-by-grid" => Action::TrimByGrid,
+            "--extrude" => Action::Extrude,
+            "--merge-duplicates" => Action::MergeDuplicates,
+            "--power-of-two-size" => Action::PowerOfTwo,
+            "--tagname-format" => Action::TagnameFormat(string()?),
+            "--list-layer-hierarchy" => Action::ListLayerHierarchy,
+            "--list-slices" => Action::ListSlices,
+            "--oneframe" => Action::OneFrame,
+            "--export-tileset" => Action::ExportTileset,
+            "--play-subtags" => Action::PlaySubtags,
+            "--preview" => Action::Preview,
+            "--noinapp" => continue,
             "--trim" => Action::Trim,
             "--ignore-empty" => Action::IgnoreEmpty,
             "--filename-format" => Action::Filename(string()?),
@@ -334,10 +390,25 @@ fn parts<'a, const N: usize>(value: &'a str, option: &str) -> Result<[&'a str; N
 #[derive(Default)]
 struct Filters {
     all_layers: bool,
-    layer: Option<String>,
+    layers: Vec<String>,
+    ignore: Vec<String>,
     split: bool,
+    oneframe: bool,
     tag: Option<String>,
     range: Option<(u16, u16)>,
+}
+
+/// Options that shape every later `--save-as`.
+#[derive(Default)]
+struct SaveSettings {
+    crop: Option<Rect>,
+    trim: bool,
+    template: String,
+    split_tags: bool,
+    split_grid: bool,
+    play_subtags: bool,
+    export_tileset: bool,
+    preview: bool,
 }
 
 struct OpenDocument {
@@ -358,8 +429,15 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
     let mut filters = Filters::default();
     let mut documents = Vec::<OpenDocument>::new();
     let mut list_layers = false;
+    let mut list_hierarchy = false;
     let mut list_tags = false;
-    let mut crop = None;
+    let mut list_slices = false;
+    let mut settings = SaveSettings {
+        preview: actions
+            .iter()
+            .any(|action| matches!(action, Action::Preview)),
+        ..SaveSettings::default()
+    };
     let mut verbose = false;
     let mut storage = BTreeMap::new();
     let mut dithering = DitheringAlgorithm::None;
@@ -376,16 +454,51 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                 if filters.all_layers {
                     editor.session_mut().show_all_layers()?;
                 }
+                let names = std::mem::take(&mut filters.layers);
+                let ignored = std::mem::take(&mut filters.ignore);
+                let count = editor.sprite().frames().len() as u16;
+                if (filters.oneframe && count > 1) || !ignored.is_empty() || names.len() > 1 {
+                    let mut sprite = editor.sprite().clone();
+                    if filters.oneframe && count > 1 {
+                        sprite.delete_frame_range(1..=count - 1)?;
+                    }
+                    for name in &ignored {
+                        let id = find_layer(&sprite, name, &path)?;
+                        sprite.set_layer_visible(id, false)?;
+                    }
+                    if names.len() > 1 {
+                        let ids = names
+                            .iter()
+                            .map(|name| find_layer(&sprite, name, &path))
+                            .collect::<Result<Vec<_>>>()?;
+                        show_only(&mut sprite, &ids)?;
+                    }
+                    editor.session_mut().replace_sprite(sprite)?;
+                }
                 let sprite = editor.sprite();
+                let visible = sprite.visible_layers(None, false);
                 if std::mem::take(&mut list_layers) {
-                    let visible = sprite.visible_layers(None, false);
                     for (layer, _) in sprite
                         .layers()
                         .iter()
-                        .zip(visible)
-                        .filter(|(_, visible)| *visible)
+                        .zip(&visible)
+                        .filter(|(_, visible)| **visible)
                     {
                         println!("{}", layer.name());
+                    }
+                }
+                if std::mem::take(&mut list_hierarchy) {
+                    let mut paths = Vec::<String>::new();
+                    for (layer, parent) in sprite.layers().iter().zip(atlas::layer_parents(sprite))
+                    {
+                        let path = match parent {
+                            Some(parent) => format!("{}/{}", paths[parent], layer.name()),
+                            None => layer.name().to_owned(),
+                        };
+                        paths.push(path);
+                    }
+                    for (path, _) in paths.iter().zip(&visible).filter(|(_, visible)| **visible) {
+                        println!("{path}");
                     }
                 }
                 if std::mem::take(&mut list_tags) {
@@ -393,27 +506,24 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                         println!("{}", tag.name());
                     }
                 }
-                let layer = filters.layer.take();
+                if std::mem::take(&mut list_slices) {
+                    for slice in sprite.slices() {
+                        println!("{}", slice.name());
+                    }
+                }
                 let split = std::mem::take(&mut filters.split);
-                let layers = match (layer, split) {
-                    (Some(name), _) => vec![Some(
-                        sprite
-                            .layers()
-                            .iter()
-                            .find(|layer| layer.name() == name)
-                            .map(|layer| layer.id())
-                            .ok_or_else(|| {
-                                format!("layer {name:?} is missing from {}", path.display())
-                            })?,
-                    )],
-                    (None, true) => sprite
+                let layers = if let [name] = names.as_slice() {
+                    vec![Some(find_layer(sprite, name, &path)?)]
+                } else if split {
+                    sprite
                         .layers()
                         .iter()
-                        .zip(sprite.visible_layers(None, false))
-                        .filter(|(layer, visible)| *visible && !layer.is_group())
+                        .zip(&visible)
+                        .filter(|(layer, visible)| **visible && !layer.is_group())
                         .map(|(layer, _)| Some(layer.id()))
-                        .collect(),
-                    _ => vec![None],
+                        .collect()
+                } else {
+                    vec![None]
                 };
                 documents.push(OpenDocument {
                     path,
@@ -431,9 +541,15 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                 if verbose {
                     eprintln!("Saving {}", path.display());
                 }
-                save(doc, &path, crop, options.trim, &options.filename)?;
+                settings.trim = options.trim;
+                settings.template.clone_from(&options.filename);
+                save(doc, &path, &settings)?;
             }
             Action::Script(path) => {
+                if settings.preview {
+                    println!("Would run script {}", path.display());
+                    continue;
+                }
                 if verbose {
                     eprintln!("Running script {}", path.display());
                 }
@@ -460,7 +576,7 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                     }
                 }
             }
-            Action::Crop(bounds) => crop = Some(bounds),
+            Action::Crop(bounds) => settings.crop = Some(bounds),
             Action::ColorMode(depth) => {
                 let options = ColorModeOptions::new()
                     .with_dithering(DitheringOptions::new(dithering).with_matrix(matrix.clone()));
@@ -489,8 +605,38 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
             Action::Range(from, to) => filters.range = Some((from, to)),
             Action::Tag(tag) => filters.tag = Some(tag),
             Action::AllLayers => filters.all_layers = true,
-            Action::Layer(layer) => filters.layer = Some(layer),
+            Action::Layer(layer) => filters.layers.push(layer),
+            Action::IgnoreLayer(layer) => filters.ignore.push(layer),
             Action::Split => filters.split = true,
+            Action::OneFrame => filters.oneframe = true,
+            Action::SplitTags => settings.split_tags = true,
+            Action::SplitGrid => settings.split_grid = true,
+            Action::PlaySubtags => settings.play_subtags = true,
+            Action::ExportTileset => settings.export_tileset = true,
+            Action::Preview => {}
+            Action::Columns(columns) => {
+                options.columns = columns;
+                options.layout = atlas::Layout::Rows;
+            }
+            Action::Rows(rows) => {
+                options.rows = rows;
+                options.layout = atlas::Layout::Columns;
+            }
+            Action::TrimSprite => options.trim_sprite = true,
+            Action::TrimByGrid => options.trim_by_grid = true,
+            Action::Extrude => options.extrude = true,
+            Action::MergeDuplicates => options.merge_duplicates = true,
+            Action::PowerOfTwo => options.power_of_two = true,
+            Action::TagnameFormat(format) => options.tagname_format = format,
+            Action::ListLayerHierarchy => {
+                list_hierarchy = true;
+                options.list_layers = true;
+                options.layer_groups = true;
+            }
+            Action::ListSlices => {
+                list_slices = true;
+                options.list_slices = true;
+            }
             Action::Trim => options.trim = true,
             Action::IgnoreEmpty => options.ignore_empty = true,
             Action::Filename(filename) => options.filename = filename,
@@ -550,6 +696,10 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                 };
                 let json = report.to_json();
                 if let Some(target) = explicit_out.as_ref().or(state_out.as_ref()) {
+                    if settings.preview {
+                        println!("Would write {}", target.display());
+                        continue;
+                    }
                     if verbose {
                         eprintln!("Writing state JSON to {}", target.display());
                     }
@@ -606,24 +756,132 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
         if verbose {
             eprintln!("Exporting sprite sheet");
         }
-        atlas::export_with_metadata(&inputs, &options, Some(&mut std::io::stdout().lock()))?;
+        if settings.split_tags {
+            export_tag_sheets(&inputs, &mut options, settings.preview)?;
+        } else {
+            export_sheet(&inputs, &options, settings.preview)?;
+        }
     }
     Ok(())
 }
 
-fn save(
-    doc: &mut OpenDocument,
-    path: &Path,
-    crop: Option<Rect>,
-    trim: bool,
-    template: &str,
+fn find_layer(sprite: &Sprite, name: &str, path: &Path) -> Result<LayerId> {
+    sprite
+        .layers()
+        .iter()
+        .find(|layer| layer.name() == name)
+        .map(|layer| layer.id())
+        .ok_or_else(|| format!("layer {name:?} is missing from {}", path.display()).into())
+}
+
+/// Shows only `layers`, with their contents and the groups that hold them.
+fn show_only(sprite: &mut Sprite, layers: &[LayerId]) -> Result<()> {
+    let mut shown = vec![false; sprite.layers().len()];
+    for &layer in layers {
+        let visible = sprite.visible_layers(Some(layer), false);
+        let position = sprite
+            .layers()
+            .iter()
+            .position(|item| item.id() == layer)
+            .ok_or("selected layer is missing from the sprite")?;
+        let mut level = sprite.layers()[position].level();
+        for (index, parent) in sprite.layers()[..position].iter().enumerate().rev() {
+            if parent.is_group() && parent.level() < level {
+                shown[index] = true;
+                level = parent.level();
+            }
+        }
+        for (shown, visible) in shown.iter_mut().zip(visible) {
+            *shown |= visible;
+        }
+    }
+    for (index, visible) in shown.into_iter().enumerate() {
+        let id = sprite.layers()[index].id();
+        sprite.set_layer_visible(id, visible)?;
+    }
+    Ok(())
+}
+
+fn export_sheet(
+    inputs: &[atlas::Input<'_>],
+    options: &atlas::Options,
+    preview: bool,
 ) -> Result<()> {
-    let sequence = format_for_path(path)
-        .is_some_and(|format| format.capabilities().contains(Capabilities::SEQUENCES))
-        && doc.editor.sprite().frames().len() > 1;
+    if preview {
+        for path in options.image.iter().chain(&options.data) {
+            println!("Would write {}", path.display());
+        }
+        return Ok(());
+    }
+    atlas::export_with_metadata(inputs, options, Some(&mut std::io::stdout().lock()))
+}
+
+/// Exports one sheet per tag name, with the tag in the output paths.
+fn export_tag_sheets(
+    inputs: &[atlas::Input<'_>],
+    options: &mut atlas::Options,
+    preview: bool,
+) -> Result<()> {
+    let mut names = Vec::new();
+    for tag in inputs.iter().flat_map(|input| input.sprite.tags()) {
+        if !names.contains(&tag.name()) {
+            names.push(tag.name());
+        }
+    }
+    if names.is_empty() {
+        return export_sheet(inputs, options, preview);
+    }
+    let image = options.image.take();
+    let data = options.data.take();
+    for name in names {
+        let tagged = inputs
+            .iter()
+            .filter_map(|input| {
+                let tag = input.sprite.tags().iter().find(|tag| tag.name() == name)?;
+                let from = tag.from().max(input.frames.0);
+                let to = tag.to().min(input.frames.1);
+                (from <= to).then_some(atlas::Input {
+                    frames: (from, to),
+                    tag: Some(tag.name()),
+                    ..*input
+                })
+            })
+            .collect::<Vec<_>>();
+        if tagged.is_empty() {
+            continue;
+        }
+        options.image = image.as_deref().map(|path| tag_path(path, name));
+        options.data = data.as_deref().map(|path| tag_path(path, name));
+        export_sheet(&tagged, options, preview)?;
+    }
+    Ok(())
+}
+
+/// Puts `tag` in place of `{tag}`, or before the extension as ` #tag`.
+fn tag_path(path: &Path, tag: &str) -> PathBuf {
+    let text = path.to_string_lossy();
+    PathBuf::from(if text.contains("{tag}") {
+        text.replace("{tag}", tag)
+    } else {
+        atlas::filename(
+            "{path}/{title} #{tag}.{extension}",
+            path,
+            "",
+            tag,
+            tag,
+            None,
+            None,
+        )
+    })
+}
+
+fn save(doc: &mut OpenDocument, path: &Path, settings: &SaveSettings) -> Result<()> {
+    if settings.export_tileset {
+        return save_tilesets(doc, path, settings);
+    }
     for index in 0..doc.layers.len() {
         let layer = doc.layers[index];
-        if let Some(bounds) = crop {
+        if let Some(bounds) = settings.crop {
             let mut sprite = doc.editor.sprite().clone();
             sprite.crop(bounds)?;
             doc.editor.session_mut().replace_sprite(sprite)?;
@@ -631,86 +889,320 @@ fn save(
         let original = doc.editor.sprite();
         let mut copy = original.clone();
         if let Some(layer) = layer {
-            let mut visible = copy.visible_layers(Some(layer), false);
-            let position = copy
-                .layers()
-                .iter()
-                .position(|item| item.id() == layer)
-                .ok_or("selected layer is missing from the sprite")?;
-            let mut level = copy.layers()[position].level();
-            for (index, parent) in copy.layers()[..position].iter().enumerate().rev() {
-                if parent.is_group() && parent.level() < level {
-                    visible[index] = true;
-                    level = parent.level();
-                }
-            }
-            for (index, visible) in visible.into_iter().enumerate() {
-                let id = copy.layers()[index].id();
-                copy.set_layer_visible(id, visible)?;
-            }
+            show_only(&mut copy, &[layer])?;
         }
-        if trim {
+        if settings.trim {
             trim_sprite(&mut copy)?;
         }
         let name = layer
             .and_then(|id| original.layer(id))
-            .map_or("", |layer| layer.name());
-        let default = match (doc.split, sequence) {
-            (true, true) => "{path}/{title} ({layer}) {frame}.{extension}",
-            (true, false) => "{path}/{title} ({layer}).{extension}",
-            (false, _) => "{fullname}",
-        };
-        let pattern = if template.is_empty() {
-            default
+            .map_or("", |layer| layer.name())
+            .to_owned();
+        for (tag, sprite) in variants(&copy, settings)? {
+            let target = Target {
+                path,
+                source: &doc.path,
+                layer: &name,
+                tag: tag.as_deref(),
+                split: doc.split,
+            };
+            write_sprite(&doc.editor, &sprite, &target, settings)?;
+        }
+    }
+    Ok(())
+}
+
+/// The sprites one save writes: one per tag with `--split-tags`, in playback
+/// order with `--play-subtags`.
+fn variants(sprite: &Sprite, settings: &SaveSettings) -> Result<Vec<(Option<String>, Sprite)>> {
+    if settings.split_tags && !sprite.tags().is_empty() {
+        let last = sprite.frames().len() as u16 - 1;
+        return sprite
+            .tags()
+            .iter()
+            .enumerate()
+            .map(|(index, tag)| {
+                let order = if settings.play_subtags {
+                    playback_order(sprite, Some(index))?
+                } else {
+                    (tag.from().min(last)..=tag.to().min(last)).collect()
+                };
+                Ok((Some(tag.name().to_owned()), arrange(sprite, &order)?))
+            })
+            .collect();
+    }
+    if settings.play_subtags {
+        return Ok(vec![(
+            None,
+            arrange(sprite, &playback_order(sprite, None)?)?,
+        )]);
+    }
+    Ok(vec![(None, sprite.clone())])
+}
+
+fn playback_order(sprite: &Sprite, tag: Option<usize>) -> Result<Vec<u16>> {
+    let mut playback = sprite.export_playback(tag, None, None, true)?;
+    let order = playback
+        .by_ref()
+        .take(usize::from(u16::MAX))
+        .collect::<Vec<_>>();
+    if playback.next().is_some() {
+        return Err("the playback order has too many frames".into());
+    }
+    Ok(order)
+}
+
+/// A copy of `sprite` holding the frames of `order`. A contiguous run keeps
+/// the tags; any other order drops them.
+fn arrange(sprite: &Sprite, order: &[u16]) -> Result<Sprite> {
+    let mut result = sprite.clone();
+    let count = sprite.frames().len() as u16;
+    let contiguous = order.windows(2).all(|pair| pair[1] == pair[0] + 1);
+    if let (true, Some(&first), Some(&last)) = (contiguous, order.first(), order.last()) {
+        if last + 1 < count {
+            result.delete_frame_range(last + 1..=count - 1)?;
+        }
+        if first > 0 {
+            result.delete_frame_range(0..=first - 1)?;
+        }
+        return Ok(result);
+    }
+    while !result.tags().is_empty() {
+        result.remove_tag(0)?;
+    }
+    for &frame in order {
+        result.insert_frame(result.frames().len() as u16, 1, Some(frame))?;
+    }
+    result.delete_frame_range(0..=count - 1)?;
+    Ok(result)
+}
+
+/// Where one save goes and what names its files.
+struct Target<'a> {
+    path: &'a Path,
+    /// The opened file, which names the parts of a placeholder `path`.
+    source: &'a Path,
+    layer: &'a str,
+    tag: Option<&'a str>,
+    split: bool,
+}
+
+fn write_sprite(
+    editor: &Document,
+    sprite: &Sprite,
+    target: &Target<'_>,
+    settings: &SaveSettings,
+) -> Result<()> {
+    let sequence = format_for_path(target.path)
+        .is_some_and(|format| format.capabilities().contains(Capabilities::SEQUENCES))
+        && sprite.frames().len() > 1;
+    let named = target.split || target.tag.is_some();
+    let default = if named {
+        format!(
+            "{{path}}/{{title}}{}{}{}.{{extension}}",
+            if target.split { " ({layer})" } else { "" },
+            if target.tag.is_some() { " #{tag}" } else { "" },
+            if sequence { " {frame}" } else { "" },
+        )
+    } else {
+        "{fullname}".to_owned()
+    };
+    let text = target.path.to_string_lossy();
+    let placeholders = settings.template.is_empty() && text.contains('{');
+    let (pattern, path) = if !settings.template.is_empty() {
+        (settings.template.as_str(), target.path)
+    } else if placeholders {
+        (text.as_ref(), target.source)
+    } else {
+        (default.as_str(), target.path)
+    };
+    let explicit = named || placeholders || !settings.template.is_empty();
+    let cells = if settings.split_grid {
+        grid_cells(sprite)?
+    } else {
+        vec![None]
+    };
+    for (cell, bounds) in cells.into_iter().enumerate() {
+        let cropped;
+        let sprite = if let Some(bounds) = bounds {
+            let mut copy = sprite.clone();
+            copy.crop(bounds)?;
+            cropped = copy;
+            &cropped
         } else {
-            template
+            sprite
+        };
+        let mark = |destination: PathBuf| {
+            if bounds.is_some() {
+                cell_path(&destination, cell)
+            } else {
+                destination
+            }
         };
         if sequence {
-            let explicit = doc.split || !template.is_empty();
-            for frame in 0..copy.frames().len() as u16 {
+            for frame in 0..sprite.frames().len() as u16 {
                 let destination = if explicit {
-                    let tags = copy
+                    let tags = sprite
                         .tags()
                         .iter()
                         .filter(|tag| (tag.from()..=tag.to()).contains(&frame));
                     let inner = tags.clone().min_by_key(|tag| tag.to() - tag.from());
                     let outer = tags.max_by_key(|tag| tag.to() - tag.from());
-                    let name = atlas::filename(
+                    let (inner_name, outer_name, tag_frame) = match target.tag {
+                        Some(tag) => (tag, tag, frame),
+                        None => (
+                            inner.map_or("", |tag| tag.name()),
+                            outer.map_or("", |tag| tag.name()),
+                            inner.map_or(frame, |tag| frame - tag.from()),
+                        ),
+                    };
+                    let name = PathBuf::from(atlas::filename(
                         pattern,
                         path,
-                        name,
-                        inner.map_or("", |tag| tag.name()),
-                        outer.map_or("", |tag| tag.name()),
+                        target.layer,
+                        inner_name,
+                        outer_name,
                         Some(frame),
-                        Some(inner.map_or(frame, |tag| frame - tag.from())),
-                    );
-                    let name = PathBuf::from(name);
+                        Some(tag_frame),
+                    ));
                     if pattern.contains("{frame") || pattern.contains("{tagframe") {
                         name
                     } else {
                         numbered_path(&name, frame, false)?
                     }
                 } else {
-                    numbered_path(path, frame, true)?
+                    numbered_path(target.path, frame, true)?
                 };
-                pixelee_codecs::save_frame(&copy, frame, &destination)?;
+                let destination = mark(destination);
+                if settings.preview {
+                    println!("Would write {}", destination.display());
+                    continue;
+                }
+                pixelee_codecs::save_frame(sprite, frame, &destination)?;
             }
         } else {
-            let destination = atlas::filename(pattern, path, name, "", "", None, None);
-            #[cfg(feature = "scripting")]
-            if let Some(job) = crate::scripting::formats::start_save(&copy, Path::new(&destination))
-            {
-                job.wait()
-                    .map_err(|error| format!("{destination}: {error}"))?;
+            let tag = target.tag.unwrap_or_default();
+            let destination = mark(PathBuf::from(atlas::filename(
+                pattern,
+                path,
+                target.layer,
+                tag,
+                tag,
+                None,
+                None,
+            )));
+            if settings.preview {
+                println!("Would write {}", destination.display());
                 continue;
             }
-            doc.editor
+            #[cfg(feature = "scripting")]
+            if let Some(job) = crate::scripting::formats::start_save(sprite, &destination) {
+                job.wait()
+                    .map_err(|error| format!("{}: {error}", destination.display()))?;
+                continue;
+            }
+            editor
                 .session()
-                .save_copy(&copy, Path::new(&destination))
-                .map_err(|error| format!("{destination}: {error}"))?;
+                .save_copy(sprite, &destination)
+                .map_err(|error| format!("{}: {error}", destination.display()))?;
         }
     }
     Ok(())
+}
+
+/// The canvas part of each grid cell, row by row.
+fn grid_cells(sprite: &Sprite) -> Result<Vec<Option<Rect>>> {
+    let grid = sprite.grid();
+    if grid.is_empty() {
+        return Err("--split-grid requires a sprite grid".into());
+    }
+    let step = (i32::from(grid.width()), i32::from(grid.height()));
+    let size = (i32::from(sprite.width), i32::from(sprite.height));
+    let start = |origin: i32, step: i32| {
+        let offset = origin.rem_euclid(step);
+        if offset > 0 { offset - step } else { 0 }
+    };
+    let mut cells = Vec::new();
+    let mut y = start(grid.y(), step.1);
+    while y < size.1 {
+        let mut x = start(grid.x(), step.0);
+        while x < size.0 {
+            let (left, top) = (x.max(0), y.max(0));
+            let (right, bottom) = ((x + step.0).min(size.0), (y + step.1).min(size.1));
+            cells.push(Some(Rect {
+                x: left,
+                y: top,
+                w: (right - left) as u16,
+                h: (bottom - top) as u16,
+            }));
+            x += step.0;
+        }
+        y += step.1;
+    }
+    Ok(cells)
+}
+
+/// `path` with `-cell` added to its file stem.
+fn cell_path(path: &Path, cell: usize) -> PathBuf {
+    let text = path.to_string_lossy();
+    PathBuf::from(match path.extension() {
+        Some(extension) => {
+            let extension = extension.to_string_lossy();
+            let stem = &text[..text.len() - extension.len() - 1];
+            format!("{stem}-{cell}.{extension}")
+        }
+        None => format!("{text}-{cell}"),
+    })
+}
+
+/// Saves the tileset of each visible tilemap layer.
+fn save_tilesets(doc: &mut OpenDocument, path: &Path, settings: &SaveSettings) -> Result<()> {
+    let sprite = doc.editor.sprite();
+    let layers = sprite
+        .layers()
+        .iter()
+        .zip(sprite.visible_layers(None, false))
+        .filter(|(layer, visible)| *visible && layer.is_tilemap())
+        .map(|(layer, _)| (layer.id(), layer.name().to_owned()))
+        .collect::<Vec<_>>();
+    if layers.is_empty() {
+        return Err(format!("{} has no visible tilemap layer", doc.path.display()).into());
+    }
+    let default = if layers.len() > 1 {
+        "{path}/{title} ({layer}).{extension}"
+    } else {
+        "{fullname}"
+    };
+    let pattern = if settings.template.is_empty() {
+        default
+    } else {
+        settings.template.as_str()
+    };
+    let active = doc.editor.layer();
+    let mut result = Ok(());
+    for (id, name) in &layers {
+        let destination = PathBuf::from(atlas::filename(pattern, path, name, "", "", None, None));
+        if settings.preview {
+            println!("Would write {}", destination.display());
+            continue;
+        }
+        doc.editor.set_layer(*id);
+        result = pixelee_editor::commands::tileset::export_tileset(&doc.editor)
+            .map_err(Into::into)
+            .and_then(|tileset| {
+                doc.editor
+                    .session()
+                    .save_copy(&tileset, &destination)
+                    .map_err(|error| format!("{}: {error}", destination.display()).into())
+            });
+        if result.is_err() {
+            break;
+        }
+    }
+    if let Some(layer) = active {
+        doc.editor.set_layer(layer);
+    }
+    result
 }
 
 /// Opens `path`, through the script format for its extension when one

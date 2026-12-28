@@ -14,6 +14,7 @@ pub mod pixly;
 pub mod png_codec;
 mod raster;
 pub mod registry;
+pub mod svg;
 
 pub use bundle::{recover_bundle, save_bundle};
 pub use options::{

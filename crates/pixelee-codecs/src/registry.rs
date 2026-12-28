@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 use crate::options::ExportOptions;
-use crate::{Error, Project, Result, ase, pixly, png_codec, raster};
+use crate::{Error, Project, Result, ase, pixly, png_codec, raster, svg};
 use pixelee_core::{Depth, Sprite};
 use std::io::Cursor;
 use std::ops::{BitOr, BitOrAssign};
@@ -22,6 +22,7 @@ pub enum FormatId {
     Pcx,
     Flic,
     Pixly,
+    Svg,
 }
 
 /// Capabilities advertised by a registered file format.
@@ -303,7 +304,7 @@ const STILL_ALPHA_RASTER: Capabilities = Capabilities::READ
     .union(Capabilities::SEQUENCES)
     .union(Capabilities::FRAME_EXPORT);
 
-static FORMATS: [Format; 12] = [
+static FORMATS: [Format; 13] = [
     Format {
         id: FormatId::Ase,
         name: "ASE sprite",
@@ -483,6 +484,26 @@ static FORMATS: [Format; 12] = [
         read: read_pixly,
         write: write_pixly,
         write_frame: None,
+    },
+    Format {
+        id: FormatId::Svg,
+        name: "SVG",
+        extensions: &["svg"],
+        sidecar_extension: None,
+        capabilities: Capabilities::WRITE
+            .union(ALL_DEPTHS)
+            .union(Capabilities::ALPHA)
+            .union(Capabilities::SEQUENCES)
+            .union(Capabilities::FRAME_EXPORT),
+        max_read_bytes: 0,
+        read: |_, _| Err(Error::Unsupported("SVG does not support reading".into())),
+        write: |_, sprite| {
+            Ok(EncodedFile {
+                primary: svg::encode_frame(sprite, 0)?,
+                sidecar: None,
+            })
+        },
+        write_frame: Some(svg::encode_frame),
     },
 ];
 
