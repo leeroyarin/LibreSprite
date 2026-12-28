@@ -10,6 +10,7 @@ mod permissions;
 mod platform;
 mod range;
 mod runtime;
+mod slice;
 mod smart;
 mod sprite;
 mod steps;

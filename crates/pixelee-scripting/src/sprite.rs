@@ -337,8 +337,10 @@ pub(crate) fn sprite_object(context: &mut Context) -> JsResult<JsObject> {
         let sprite = state.sprite.as_ref().ok_or_else(crate::no_sprite)?;
         Ok((sprite.tags().len() as u32).into())
     });
+    let get_slice_count = crate::slice::count_getter(context);
 
-    Ok(ObjectInitializer::new(context)
+    let mut builder = ObjectInitializer::new(context);
+    builder
         .accessor(
             js_string!("width"),
             Some(get_width),
@@ -576,8 +578,9 @@ pub(crate) fn sprite_object(context: &mut Context) -> JsResult<JsObject> {
             }),
             js_string!("loadPalette"),
             1,
-        )
-        .build())
+        );
+    crate::slice::install(&mut builder, get_slice_count);
+    Ok(builder.build())
 }
 
 fn layer_object(context: &mut Context, position: usize) -> JsResult<JsValue> {
