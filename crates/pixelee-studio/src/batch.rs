@@ -66,6 +66,8 @@ Usage: pixelee-studio [OPTIONS] [FILES]...
       --split-layers          Export layers from the next sprite separately
       --split-tags            Save or export each tag separately
       --split-grid            Save each grid cell separately
+      --slice NAME            Cut the next sprite to a slice
+      --split-slices          Export the slices of the next sprite separately
       --export-tileset        Save the tilesets of visible tilemap layers
       --oneframe              Keep only the first frame of later sprites
       --trim                  Trim transparent borders
@@ -140,6 +142,8 @@ pub enum Action {
     ExportTileset,
     PlaySubtags,
     Preview,
+    Slice(String),
+    SplitSlices,
 }
 
 pub fn parse(args: Vec<OsString>) -> Result<Invocation> {
@@ -275,6 +279,8 @@ pub fn parse(args: Vec<OsString>) -> Result<Invocation> {
             "--split-layers" => Action::Split,
             "--split-tags" => Action::SplitTags,
             "--split-grid" => Action::SplitGrid,
+            "--slice" => Action::Slice(string()?),
+            "--split-slices" => Action::SplitSlices,
             "--trim-sprite" => Action::TrimSprite,
             "--trim-by-grid" => Action::TrimByGrid,
             "--extrude" => Action::Extrude,
@@ -394,9 +400,14 @@ struct Filters {
     ignore: Vec<String>,
     split: bool,
     oneframe: bool,
+    slice: Option<String>,
+    split_slices: bool,
     tag: Option<String>,
     range: Option<(u16, u16)>,
 }
+
+/// A part of a sprite: the whole canvas, or one slice's name and area.
+type Part = Option<(String, Rect)>;
 
 /// Options that shape every later `--save-as`.
 #[derive(Default)]
@@ -416,6 +427,8 @@ struct OpenDocument {
     editor: Document,
     layers: Vec<Option<LayerId>>,
     split: bool,
+    slices: Vec<Part>,
+    split_slices: bool,
     tag: Option<String>,
     range: Option<(u16, u16)>,
 }
@@ -525,11 +538,15 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                 } else {
                     vec![None]
                 };
+                let split_slices = std::mem::take(&mut filters.split_slices);
+                let slices = slice_parts(sprite, filters.slice.take(), split_slices, &path)?;
                 documents.push(OpenDocument {
                     path,
                     editor,
                     layers,
                     split,
+                    slices,
+                    split_slices,
                     tag: filters.tag.clone(),
                     range: filters.range,
                 });
@@ -611,6 +628,8 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
             Action::OneFrame => filters.oneframe = true,
             Action::SplitTags => settings.split_tags = true,
             Action::SplitGrid => settings.split_grid = true,
+            Action::Slice(name) => filters.slice = Some(name),
+            Action::SplitSlices => filters.split_slices = true,
             Action::PlaySubtags => settings.play_subtags = true,
             Action::ExportTileset => settings.export_tileset = true,
             Action::Preview => {}
@@ -716,8 +735,24 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
         }
     }
     if options.enabled() {
+        let cropped = documents
+            .iter()
+            .map(|doc| {
+                doc.slices
+                    .iter()
+                    .map(|part| {
+                        part.as_ref()
+                            .map(|(_, area)| {
+                                let mut sprite = doc.editor.sprite().clone();
+                                sprite.crop(*area).map(|()| sprite)
+                            })
+                            .transpose()
+                    })
+                    .collect::<std::result::Result<Vec<_>, _>>()
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         let mut inputs = Vec::new();
-        for doc in &documents {
+        for (doc, cropped) in documents.iter().zip(&cropped) {
             let sprite = doc.editor.sprite();
             let tag = doc
                 .tag
@@ -744,13 +779,16 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
                 .into());
             }
             for &layer in &doc.layers {
-                inputs.push(atlas::Input {
-                    path: &doc.path,
-                    sprite,
-                    layer,
-                    frames: range,
-                    tag: tag.map(|tag| tag.name()).or(doc.range.map(|_| "Tag")),
-                });
+                for (part, copy) in doc.slices.iter().zip(cropped) {
+                    inputs.push(atlas::Input {
+                        path: &doc.path,
+                        sprite: copy.as_ref().unwrap_or(sprite),
+                        layer,
+                        frames: range,
+                        tag: tag.map(|tag| tag.name()).or(doc.range.map(|_| "Tag")),
+                        slice: part.as_ref().map(|(name, _)| name.as_str()),
+                    });
+                }
             }
         }
         if verbose {
@@ -763,6 +801,56 @@ pub fn run(actions: Vec<Action>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The parts a sprite is saved and exported as.
+fn slice_parts(
+    sprite: &Sprite,
+    slice: Option<String>,
+    split: bool,
+    path: &Path,
+) -> Result<Vec<Part>> {
+    if let Some(name) = slice {
+        let found = sprite
+            .slices()
+            .iter()
+            .find(|slice| slice.name() == name)
+            .ok_or_else(|| format!("slice {name:?} is missing from {}", path.display()))?;
+        let area = slice_area(sprite, found).ok_or_else(|| {
+            format!(
+                "slice {name:?} has no visible bounds on frame 0 in {}",
+                path.display()
+            )
+        })?;
+        return Ok(vec![Some((name, area))]);
+    }
+    if !split {
+        return Ok(vec![None]);
+    }
+    let parts = sprite
+        .slices()
+        .iter()
+        .filter_map(|slice| Some(Some((slice.name().to_owned(), slice_area(sprite, slice)?))))
+        .collect::<Vec<_>>();
+    if parts.is_empty() {
+        return Err(format!("--split-slices found no slice in {}", path.display()).into());
+    }
+    Ok(parts)
+}
+
+/// A slice's bounds on frame 0, clipped to the canvas. A hidden key has no width.
+fn slice_area(sprite: &Sprite, slice: &pixelee_core::Slice) -> Option<Rect> {
+    let bounds = slice.key_at(0)?.bounds();
+    let left = i64::from(bounds.x()).max(0);
+    let top = i64::from(bounds.y()).max(0);
+    let right = (i64::from(bounds.x()) + i64::from(bounds.width())).min(i64::from(sprite.width));
+    let bottom = (i64::from(bounds.y()) + i64::from(bounds.height())).min(i64::from(sprite.height));
+    (right > left && bottom > top).then(|| Rect {
+        x: left as i32,
+        y: top as i32,
+        w: (right - left) as u16,
+        h: (bottom - top) as u16,
+    })
 }
 
 fn find_layer(sprite: &Sprite, name: &str, path: &Path) -> Result<LayerId> {
@@ -879,34 +967,39 @@ fn save(doc: &mut OpenDocument, path: &Path, settings: &SaveSettings) -> Result<
     if settings.export_tileset {
         return save_tilesets(doc, path, settings);
     }
-    for index in 0..doc.layers.len() {
-        let layer = doc.layers[index];
-        if let Some(bounds) = settings.crop {
-            let mut sprite = doc.editor.sprite().clone();
-            sprite.crop(bounds)?;
-            doc.editor.session_mut().replace_sprite(sprite)?;
-        }
-        let original = doc.editor.sprite();
-        let mut copy = original.clone();
-        if let Some(layer) = layer {
-            show_only(&mut copy, &[layer])?;
-        }
-        if settings.trim {
-            trim_sprite(&mut copy)?;
-        }
+    if let Some(bounds) = settings.crop {
+        let mut sprite = doc.editor.sprite().clone();
+        sprite.crop(bounds)?;
+        doc.editor.session_mut().replace_sprite(sprite)?;
+    }
+    let original = doc.editor.sprite();
+    for &layer in &doc.layers {
         let name = layer
             .and_then(|id| original.layer(id))
-            .map_or("", |layer| layer.name())
-            .to_owned();
-        for (tag, sprite) in variants(&copy, settings)? {
-            let target = Target {
-                path,
-                source: &doc.path,
-                layer: &name,
-                tag: tag.as_deref(),
-                split: doc.split,
-            };
-            write_sprite(&doc.editor, &sprite, &target, settings)?;
+            .map_or("", |layer| layer.name());
+        for part in &doc.slices {
+            let mut copy = original.clone();
+            if let Some((_, area)) = part {
+                copy.crop(*area)?;
+            }
+            if let Some(layer) = layer {
+                show_only(&mut copy, &[layer])?;
+            }
+            if settings.trim {
+                trim_sprite(&mut copy)?;
+            }
+            for (tag, sprite) in variants(&copy, settings)? {
+                let target = Target {
+                    path,
+                    source: &doc.path,
+                    layer: name,
+                    tag: tag.as_deref(),
+                    slice: part.as_ref().map(|(name, _)| name.as_str()),
+                    split: doc.split,
+                    split_slices: doc.split_slices,
+                };
+                write_sprite(&doc.editor, &sprite, &target, settings)?;
+            }
         }
     }
     Ok(())
@@ -984,7 +1077,9 @@ struct Target<'a> {
     source: &'a Path,
     layer: &'a str,
     tag: Option<&'a str>,
+    slice: Option<&'a str>,
     split: bool,
+    split_slices: bool,
 }
 
 fn write_sprite(
@@ -996,11 +1091,16 @@ fn write_sprite(
     let sequence = format_for_path(target.path)
         .is_some_and(|format| format.capabilities().contains(Capabilities::SEQUENCES))
         && sprite.frames().len() > 1;
-    let named = target.split || target.tag.is_some();
+    let named = target.split || target.split_slices || target.tag.is_some();
     let default = if named {
         format!(
-            "{{path}}/{{title}}{}{}{}.{{extension}}",
+            "{{path}}/{{title}}{}{}{}{}.{{extension}}",
             if target.split { " ({layer})" } else { "" },
+            if target.split_slices {
+                " ({slice})"
+            } else {
+                ""
+            },
             if target.tag.is_some() { " #{tag}" } else { "" },
             if sequence { " {frame}" } else { "" },
         )
@@ -1017,6 +1117,8 @@ fn write_sprite(
         (default.as_str(), target.path)
     };
     let explicit = named || placeholders || !settings.template.is_empty();
+    let pattern = pattern.replace("{slice}", target.slice.unwrap_or_default());
+    let pattern = pattern.as_str();
     let cells = if settings.split_grid {
         grid_cells(sprite)?
     } else {

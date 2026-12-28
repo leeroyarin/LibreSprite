@@ -106,6 +106,7 @@ fn run_sheet(
                 layer: None,
                 frames: (0, (sprite.frames().len() - 1) as u16),
                 tag: None,
+                slice: None,
             };
             let options = atlas::Options {
                 data: settings.metadata.then(|| path.with_extension("json")),

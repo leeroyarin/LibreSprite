@@ -81,6 +81,7 @@ fn input<'a>(sprite: &'a Sprite, path: &'a str) -> Input<'a> {
         layer: None,
         frames: (0, sprite.frames().len() as u16 - 1),
         tag: None,
+        slice: None,
     }
 }
 

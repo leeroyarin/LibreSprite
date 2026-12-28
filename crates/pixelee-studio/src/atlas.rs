@@ -77,6 +77,8 @@ pub struct Input<'a> {
     pub layer: Option<LayerId>,
     pub frames: (u16, u16),
     pub tag: Option<&'a str>,
+    /// The slice this input shows, named in its frame names.
+    pub slice: Option<&'a str>,
 }
 
 struct Sample {
@@ -447,10 +449,15 @@ fn sample_filename(input: &Input<'_>, options: &Options, frame: u16, multi: bool
     let outer = containing.max_by_key(|tag| tag.to() - tag.from());
     let default;
     let template = if options.filename.is_empty() {
-        default = if multi || layer.is_some() || input.tag.is_some() {
+        default = if multi || layer.is_some() || input.tag.is_some() || input.slice.is_some() {
             format!(
-                "{{title}}{}{}{}.{{extension}}",
+                "{{title}}{}{}{}{}.{{extension}}",
                 if layer.is_some() { " ({layer})" } else { "" },
+                if input.slice.is_some() {
+                    " ({slice})"
+                } else {
+                    ""
+                },
                 if input.tag.is_some() { " #{tag}" } else { "" },
                 if multi { " {frame}" } else { "" }
             )
@@ -462,7 +469,9 @@ fn sample_filename(input: &Input<'_>, options: &Options, frame: u16, multi: bool
         &options.filename
     };
     let duration = input.sprite.frames()[usize::from(frame)].duration();
-    let template = template.replace("{duration}", &duration.to_string());
+    let template = template
+        .replace("{duration}", &duration.to_string())
+        .replace("{slice}", input.slice.unwrap_or_default());
     filename(
         &template,
         input.path,
@@ -795,7 +804,7 @@ fn metadata(
         meta["slices"] = Value::Array(
             inputs
                 .iter()
-                .filter(|input| listed.insert(std::ptr::from_ref(input.sprite)))
+                .filter(|input| listed.insert(input.path))
                 .flat_map(|input| input.sprite.slices())
                 .map(slice_metadata)
                 .collect(),

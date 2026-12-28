@@ -172,6 +172,7 @@ fn export_metadata(sprite: &Sprite, frames: (u16, u16), options: Options) -> Val
         layer: None,
         frames,
         tag: None,
+        slice: None,
     };
     export(&[entry], &options).unwrap();
     let json: Value =
@@ -277,6 +278,7 @@ fn invalid_export_range_fails_without_publishing_files() {
         layer: None,
         frames: (0, 4),
         tag: None,
+        slice: None,
     };
     assert!(export(&[input], &options).is_err());
     assert!(!image.exists());
@@ -321,6 +323,7 @@ fn hash_metadata_preserves_capture_order_and_rejects_duplicate_names() {
         layer: None,
         frames: (0, 11),
         tag: None,
+        slice: None,
     };
     export(&[input], &options).unwrap();
     let raw = std::fs::read_to_string(&path).unwrap();
@@ -363,6 +366,7 @@ fn sprite_sheet_export_excludes_reference_layer_pixels() {
         layer: None,
         frames: (0, 0),
         tag: None,
+        slice: None,
     };
     export(&[input], &options).unwrap();
     let exported = png_codec::decode(&std::fs::read(&sheet_path).unwrap()).unwrap();

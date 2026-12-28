@@ -766,6 +766,7 @@ fn cel_range_e2e_tag_states_and_sheet_export_round_trip() {
         layer: None,
         frames: (0, 3),
         tag: None,
+        slice: None,
     };
     let options = crate::atlas::Options {
         image: Some(sheet.clone()),
