@@ -21,20 +21,60 @@ pub struct GridImport {
     pub partial_tiles: bool,
 }
 
+/// The gaps between tiles and how many to take.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GridSpacing {
+    /// Pixels between columns.
+    pub padding_x: u16,
+    /// Pixels between rows.
+    pub padding_y: u16,
+    /// The most columns to take; 0 takes every column that fits.
+    pub columns: u16,
+    /// The most rows to take; 0 takes every row that fits.
+    pub rows: u16,
+}
+
 /// Splits the active sheet into one animation layer and records a single document edit.
 pub fn import_grid(session: &mut Session, grid: GridImport) -> Result<Option<Edit>> {
+    import_grid_with(session, grid, GridSpacing::default())
+}
+
+/// [`import_grid`] with padding between tiles and limits on the columns and rows.
+pub fn import_grid_with(
+    session: &mut Session,
+    grid: GridImport,
+    spacing: GridSpacing,
+) -> Result<Option<Edit>> {
     let sprite = session.sprite();
     let mut animation = Sprite::empty(grid.tile.w, grid.tile.h, sprite.depth)?;
     let partial = grid.partial_tiles && grid.layout != GridLayout::Columns;
+    let limit = |count: u64, most: u16| match most {
+        0 => count,
+        most => count.min(u64::from(most)),
+    };
     let columns = if grid.layout == GridLayout::Vertical {
         1
     } else {
-        tile_count(grid.tile.x, grid.tile.w, sprite.width, partial)
+        let fit = tile_count(
+            grid.tile.x,
+            grid.tile.w,
+            spacing.padding_x,
+            sprite.width,
+            partial,
+        );
+        limit(fit, spacing.columns)
     };
     let rows = if grid.layout == GridLayout::Horizontal {
         1
     } else {
-        tile_count(grid.tile.y, grid.tile.h, sprite.height, partial)
+        let fit = tile_count(
+            grid.tile.y,
+            grid.tile.h,
+            spacing.padding_y,
+            sprite.height,
+            partial,
+        );
+        limit(fit, spacing.rows)
     };
     let count = columns * rows;
     if count == 0 {
@@ -70,9 +110,11 @@ pub fn import_grid(session: &mut Session, grid: GridImport) -> Result<Option<Edi
         } else {
             (index % columns, index / columns)
         };
+        let step_x = i64::from(grid.tile.w) + i64::from(spacing.padding_x);
+        let step_y = i64::from(grid.tile.h) + i64::from(spacing.padding_y);
         let bounds = Rect {
-            x: (i64::from(grid.tile.x) + x as i64 * i64::from(grid.tile.w)) as i32,
-            y: (i64::from(grid.tile.y) + y as i64 * i64::from(grid.tile.h)) as i32,
+            x: (i64::from(grid.tile.x) + x as i64 * step_x) as i32,
+            y: (i64::from(grid.tile.y) + y as i64 * step_y) as i32,
             ..grid.tile
         };
         let source_frame = (index as usize).min(durations.len() - 1);
@@ -94,13 +136,15 @@ pub fn import_grid(session: &mut Session, grid: GridImport) -> Result<Option<Edi
     Ok(session.replace_sprite(animation)?)
 }
 
-fn tile_count(origin: i32, step: u16, end: u16, partial: bool) -> u64 {
+/// How many tiles of `size`, `padding` apart, start at `origin` before `end`: whole tiles, or
+/// any tile that starts inside when `partial`.
+fn tile_count(origin: i32, size: u16, padding: u16, end: u16, partial: bool) -> u64 {
     let span = (i64::from(end) - i64::from(origin)).max(0) as u64;
-    let step = u64::from(step);
+    let step = u64::from(size) + u64::from(padding);
     if partial {
         span.div_ceil(step)
     } else {
-        span / step
+        (span + u64::from(padding)) / step
     }
 }
 

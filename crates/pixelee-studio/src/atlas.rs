@@ -3,11 +3,13 @@
 
 mod import;
 
-pub use import::{GridImport, GridLayout, import_grid};
+pub use import::{GridImport, GridLayout, GridSpacing, import_grid, import_grid_with};
 
 use crate::{APP_ID, Result, VERSION};
 use pixelee_codecs::{Format, FormatId, atomic_write, format_for_path, png_codec};
-use pixelee_core::{CelData, Depth, Image, LayerId, PaletteEntry, Rect, Sprite, UserData};
+use pixelee_core::{
+    CelData, Depth, Image, LayerId, PaletteEntry, Rect, Sprite, SpriteGrid, UserData,
+};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -41,6 +43,19 @@ pub struct Options {
     /// Group tagged frames together within each selected input range.
     pub per_tag: bool,
     pub filename: String,
+    /// Cut every frame of an input to the union of their content. `trim` wins.
+    pub trim_sprite: bool,
+    /// Grow trimmed bounds to whole cells of the sprite grid.
+    pub trim_by_grid: bool,
+    /// Repeat each frame's outermost pixels one pixel outward.
+    pub extrude: bool,
+    /// Give frames with equal pixels one place on the sheet.
+    pub merge_duplicates: bool,
+    pub list_slices: bool,
+    /// Round the sheet's width and height up to powers of two.
+    pub power_of_two: bool,
+    /// Names the tags in the data; empty for the plain name.
+    pub tagname_format: String,
 }
 
 impl Options {
@@ -69,12 +84,24 @@ struct Sample {
 }
 
 impl Sample {
+    /// The frame rect's size, inner padding included.
     fn size(&self, inner: i32) -> (i32, i32) {
         (
             i32::from(self.bounds.w) + 2 * inner,
             i32::from(self.bounds.h) + 2 * inner,
         )
     }
+
+    /// The sheet cell's size: the frame rect and its extrusion.
+    fn cell(&self, options: &Options) -> (i32, i32) {
+        let (w, h) = self.size(options.inner.into());
+        let extrude = extrusion(options);
+        (w + 2 * extrude, h + 2 * extrude)
+    }
+}
+
+fn extrusion(options: &Options) -> i32 {
+    i32::from(options.extrude)
 }
 
 pub fn export(inputs: &[Input<'_>], options: &Options) -> Result<()> {
@@ -121,9 +148,14 @@ pub(crate) fn export_with_metadata(
     let mut sheet = Image::blank(width, height, depth, transparent.unwrap_or(0))?;
     if options.image.is_some() {
         let inner = i32::from(options.inner);
+        let extrude = extrusion(options);
         for (sample, &(x, y)) in samples.iter().zip(&positions) {
             if let Some(pixels) = &sample.pixels {
-                sheet.blit(pixels, x + inner, y + inner)?;
+                sheet.blit(pixels, x + extrude + inner, y + extrude + inner)?;
+                if extrude > 0 {
+                    let (w, h) = sample.size(inner);
+                    extrude_edges(&mut sheet, x + extrude, y + extrude, w, h);
+                }
             }
         }
     }
@@ -195,6 +227,10 @@ fn shared_palette<'a>(inputs: &[Input<'a>]) -> Option<(&'a [PaletteEntry], u8)> 
 fn capture(inputs: &[Input<'_>], options: &Options, indexed: bool) -> Result<Vec<Sample>> {
     let mut samples: Vec<Sample> = Vec::new();
     let mut used_bytes = 0;
+    let trims = options.trim || options.trim_sprite;
+    // Frames without content are left out when trimming each frame or ignoring empty ones.
+    let skips_empty = options.trim || options.ignore_empty;
+    let mut unique = HashMap::<(u16, u16, u64), Vec<usize>>::new();
     for (index, input) in inputs.iter().enumerate() {
         let mut previous = HashMap::<u16, usize>::new();
         let sprite = input.sprite;
@@ -219,6 +255,8 @@ fn capture(inputs: &[Input<'_>], options: &Options, indexed: bool) -> Result<Vec
             .iter()
             .zip(visible)
             .any(|(layer, visible)| layer.background() && visible);
+        let first = samples.len();
+        let mut union: Option<Rect> = None;
         for frame in from..=to {
             let cel = input.layer.and_then(|layer| sprite.cel(frame, layer));
             let target = cel.and_then(|cel| match cel.data {
@@ -228,23 +266,19 @@ fn capture(inputs: &[Input<'_>], options: &Options, indexed: bool) -> Result<Vec
             let filename = sample_filename(input, options, frame, multi);
             let duration = sprite.frames()[usize::from(frame)].duration();
             if let Some(target) = target {
-                let bounds = samples[target].bounds;
                 previous.insert(frame, target);
                 samples.push(Sample {
                     input: index,
                     filename,
                     duration,
                     source,
-                    bounds,
+                    bounds: source,
                     pixels: None,
                     duplicate: Some(target),
                 });
                 continue;
             }
-            if (options.trim || options.ignore_empty)
-                && layer.is_some_and(|layer| !layer.is_group())
-                && cel.is_none()
-            {
+            if skips_empty && layer.is_some_and(|layer| !layer.is_group()) && cel.is_none() {
                 continue;
             }
             let native_indexed = sprite.depth == Depth::Indexed;
@@ -254,26 +288,31 @@ fn capture(inputs: &[Input<'_>], options: &Options, indexed: bool) -> Result<Vec
                 sprite.render(frame, input.layer, false)?
             };
             let mut bounds = source;
-            if options.trim || options.ignore_empty {
-                let reference = if options.trim && background {
+            if trims || options.ignore_empty {
+                let reference = if trims && background {
                     rendered.pixel(0, 0).unwrap_or(&[]).to_vec()
                 } else if native_indexed {
                     vec![sprite.transparent]
                 } else {
                     vec![0; 4]
                 };
-                let by_alpha = !(native_indexed || options.trim && background);
-                let Some(content) = rendered.bounds_where(|pixel| {
+                let by_alpha = !(native_indexed || trims && background);
+                let content = rendered.bounds_where(|pixel| {
                     if by_alpha {
                         pixel[3] != 0
                     } else {
                         pixel != reference
                     }
-                }) else {
-                    continue;
-                };
-                if options.trim {
-                    bounds = content;
+                });
+                match content {
+                    None if skips_empty => continue,
+                    None => {}
+                    Some(content) if options.trim => {
+                        bounds = snap_to_grid(content, sprite.grid(), source, options);
+                    }
+                    Some(content) => {
+                        union = Some(union.map_or(content, |union| join(union, content)));
+                    }
                 }
             }
             let rendered = if native_indexed && !indexed {
@@ -281,15 +320,6 @@ fn capture(inputs: &[Input<'_>], options: &Options, indexed: bool) -> Result<Vec
             } else {
                 rendered
             };
-            let pixels = if bounds != source {
-                rendered.crop(bounds, if indexed { sprite.transparent } else { 0 })?
-            } else {
-                rendered
-            };
-            used_bytes += pixels.byte_len();
-            if used_bytes > 256 * 1024 * 1024 || samples.len() >= 65_535 {
-                return Err("sprite sheet exceeds export limits".into());
-            }
             previous.insert(frame, samples.len());
             samples.push(Sample {
                 input: index,
@@ -297,12 +327,99 @@ fn capture(inputs: &[Input<'_>], options: &Options, indexed: bool) -> Result<Vec
                 duration,
                 source,
                 bounds,
-                pixels: Some(pixels),
+                pixels: Some(rendered),
                 duplicate: None,
             });
         }
+        // Trimming each frame collects no union, so `trim` wins.
+        let sprite_bounds = options
+            .trim_sprite
+            .then_some(union)
+            .flatten()
+            .map(|union| snap_to_grid(union, sprite.grid(), source, options));
+        for at in first..samples.len() {
+            if let Some(target) = samples[at].duplicate {
+                samples[at].bounds = samples[target].bounds;
+                continue;
+            }
+            if let Some(bounds) = sprite_bounds {
+                samples[at].bounds = bounds;
+            }
+            let sample = &mut samples[at];
+            if sample.bounds != source
+                && let Some(pixels) = &sample.pixels
+            {
+                let fill = if indexed { sprite.transparent } else { 0 };
+                sample.pixels = Some(pixels.crop(sample.bounds, fill)?);
+            }
+            let pixels = sample
+                .pixels
+                .as_ref()
+                .expect("a unique frame keeps its pixels");
+            used_bytes += pixels.byte_len();
+            // `at` counts the frames captured before this one.
+            if used_bytes > 256 * 1024 * 1024 || at >= 65_535 {
+                return Err("sprite sheet exceeds export limits".into());
+            }
+            if options.merge_duplicates {
+                let bytes = pixels.to_bytes();
+                let key = (pixels.width(), pixels.height(), fnv1a(&bytes));
+                let earlier = unique.entry(key).or_default();
+                let same = earlier.iter().copied().find(|&other| {
+                    samples[other]
+                        .pixels
+                        .as_ref()
+                        .is_some_and(|other| other.to_bytes() == bytes)
+                });
+                match same {
+                    Some(other) => {
+                        samples[at].pixels = None;
+                        samples[at].duplicate = Some(other);
+                    }
+                    None => earlier.push(at),
+                }
+            }
+        }
     }
     Ok(samples)
+}
+
+/// `content` grown outward to whole cells of `grid` within `canvas`, when trimming by grid.
+fn snap_to_grid(content: Rect, grid: SpriteGrid, canvas: Rect, options: &Options) -> Rect {
+    if !options.trim_by_grid || grid.is_empty() {
+        return content;
+    }
+    let snap = |start: i32, size: u16, origin: i32, step: u16, end: u16| {
+        let (step, origin) = (i64::from(step), i64::from(origin));
+        let low = origin + (i64::from(start) - origin).div_euclid(step) * step;
+        let high = i64::from(start) + i64::from(size);
+        let high = origin + (high - origin + step - 1).div_euclid(step) * step;
+        let (low, high) = (low.max(0), high.min(i64::from(end)));
+        (low as i32, (high - low) as u16)
+    };
+    let (x, w) = snap(content.x, content.w, grid.x(), grid.width(), canvas.w);
+    let (y, h) = snap(content.y, content.h, grid.y(), grid.height(), canvas.h);
+    Rect { x, y, w, h }
+}
+
+/// The smallest rect holding both.
+fn join(a: Rect, b: Rect) -> Rect {
+    let x = a.x.min(b.x);
+    let y = a.y.min(b.y);
+    let right = (a.x + i32::from(a.w)).max(b.x + i32::from(b.w));
+    let bottom = (a.y + i32::from(a.h)).max(b.y + i32::from(b.h));
+    Rect {
+        x,
+        y,
+        w: (right - x) as u16,
+        h: (bottom - y) as u16,
+    }
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 fn sample_filename(input: &Input<'_>, options: &Options, frame: u16, multi: bool) -> String {
@@ -338,8 +455,10 @@ fn sample_filename(input: &Input<'_>, options: &Options, frame: u16, multi: bool
     } else {
         &options.filename
     };
+    let duration = input.sprite.frames()[usize::from(frame)].duration();
+    let template = template.replace("{duration}", &duration.to_string());
     filename(
-        template,
+        &template,
         input.path,
         layer.unwrap_or_default(),
         inner.unwrap_or_default(),
@@ -417,13 +536,12 @@ fn place(samples: &[Sample], options: &Options) -> Result<(Positions, u16, u16)>
     let mut height = i32::from(options.height);
     let border = i32::from(options.border);
     let shape = i32::from(options.shape);
-    let inner = i32::from(options.inner);
     if options.layout == Layout::Packed {
         let sizes = samples
             .iter()
             .enumerate()
             .filter(|(_, sample)| sample.duplicate.is_none())
-            .map(|(index, sample)| (index, sample.size(inner)))
+            .map(|(index, sample)| (index, sample.cell(options)))
             .collect::<Vec<_>>();
         (width, height) = pack(&sizes, &mut positions, width, height)?;
     } else {
@@ -438,7 +556,7 @@ fn place(samples: &[Sample], options: &Options) -> Result<(Positions, u16, u16)>
             if sample.duplicate.is_some() {
                 continue;
             }
-            let (w, h) = sample.size(inner);
+            let (w, h) = sample.cell(options);
             let (size, cross) = if vertical { (h, w) } else { (w, h) };
             let new_line = previous_input.is_some_and(|previous| {
                 if options.per_tag || limit == 0 {
@@ -472,9 +590,13 @@ fn place(samples: &[Sample], options: &Options) -> Result<(Positions, u16, u16)>
             positions[index] = positions[previous];
         }
         let (x, y) = positions[index];
-        let (w, h) = sample.size(inner);
+        let (w, h) = sample.cell(options);
         width = width.max(x + w + border);
         height = height.max(y + h + border);
+    }
+    if options.power_of_two {
+        width = (width.max(1) as u32).next_power_of_two() as i32;
+        height = (height.max(1) as u32).next_power_of_two() as i32;
     }
     let max = i32::from(pixelee_core::MAX_IMAGE_DIMENSION);
     if width > max || height > max {
@@ -578,8 +700,10 @@ fn metadata(
     image: &Image,
     options: &Options,
 ) -> Result<Vec<u8>> {
+    let extrude = extrusion(options);
     let records = samples.iter().zip(positions).map(|(sample, &(x, y))| {
         let (w, h) = sample.size(options.inner.into());
+        let (x, y) = (x + extrude, y + extrude);
         let mut record = json!({
             "frame": { "x": x, "y": y, "w": w, "h": h },
             "rotated": false,
@@ -607,14 +731,35 @@ fn metadata(
         meta["frameTags"] = Value::Array(
             inputs
                 .iter()
-                .flat_map(|input| input.sprite.tags())
-                .map(|tag| {
+                .flat_map(|input| input.sprite.tags().iter().map(move |tag| (input, tag)))
+                .map(|(input, tag)| {
+                    let name = if options.tagname_format.is_empty() {
+                        tag.name().to_owned()
+                    } else {
+                        let layer = input
+                            .layer
+                            .and_then(|id| input.sprite.layer(id))
+                            .map_or("", |layer| layer.name());
+                        let template = options.tagname_format.replace("{duration}", "");
+                        filename(
+                            &template,
+                            input.path,
+                            layer,
+                            tag.name(),
+                            tag.name(),
+                            None,
+                            None,
+                        )
+                    };
                     let mut value = json!({
-                        "name": tag.name(),
+                        "name": name,
                         "from": tag.from(),
                         "to": tag.to(),
                         "direction": tag.direction().name(),
                     });
+                    if tag.repeat() > 0 {
+                        value["repeat"] = json!(tag.repeat().to_string());
+                    }
                     add_user_data(&mut value, tag.user_data());
                     value
                 })
@@ -626,6 +771,17 @@ fn metadata(
             inputs
                 .iter()
                 .flat_map(|input| layer_metadata(input.sprite))
+                .collect(),
+        );
+    }
+    if options.list_slices {
+        let mut listed = HashSet::new();
+        meta["slices"] = Value::Array(
+            inputs
+                .iter()
+                .filter(|input| listed.insert(std::ptr::from_ref(input.sprite)))
+                .flat_map(|input| input.sprite.slices())
+                .map(slice_metadata)
                 .collect(),
         );
     }
@@ -656,6 +812,63 @@ fn metadata(
     serde_json::to_writer(&mut bytes, &meta)?;
     bytes.extend_from_slice(b"\n}\n");
     Ok(bytes)
+}
+
+fn slice_metadata(slice: &pixelee_core::Slice) -> Value {
+    let mut value = json!({ "name": slice.name(), "color": "#0000ffff" });
+    add_user_data(&mut value, slice.user_data());
+    let keys = slice
+        .keys()
+        .iter()
+        .filter(|key| !key.is_hidden())
+        .map(|key| {
+            let bounds = key.bounds();
+            let mut entry = json!({
+                "frame": key.frame(),
+                "bounds": {
+                    "x": bounds.x(),
+                    "y": bounds.y(),
+                    "w": bounds.width(),
+                    "h": bounds.height(),
+                },
+            });
+            if let Some(center) = key.center() {
+                entry["center"] = json!({
+                    "x": center.x(),
+                    "y": center.y(),
+                    "w": center.width(),
+                    "h": center.height(),
+                });
+            }
+            if let Some(pivot) = key.pivot() {
+                entry["pivot"] = json!({ "x": pivot.x(), "y": pivot.y() });
+            }
+            entry
+        })
+        .collect();
+    value["keys"] = Value::Array(keys);
+    value
+}
+
+/// Repeats the outermost pixels of the `w` × `h` rect at (`x`, `y`) one pixel outward.
+fn extrude_edges(sheet: &mut Image, x: i32, y: i32, w: i32, h: i32) {
+    let mut copy = |from: (i32, i32), to: (i32, i32)| {
+        let pixel = u16::try_from(from.0)
+            .ok()
+            .zip(u16::try_from(from.1).ok())
+            .and_then(|(fx, fy)| sheet.pixel(fx, fy).map(<[u8]>::to_vec));
+        if let (Some(pixel), Ok(tx), Ok(ty)) = (pixel, u16::try_from(to.0), u16::try_from(to.1)) {
+            sheet.set_pixel(tx, ty, &pixel);
+        }
+    };
+    for row in y..y + h {
+        copy((x, row), (x - 1, row));
+        copy((x + w - 1, row), (x + w, row));
+    }
+    for column in x - 1..=x + w {
+        copy((column, y), (column, y - 1));
+        copy((column, y + h - 1), (column, y + h));
+    }
 }
 
 fn layer_metadata(sprite: &Sprite) -> impl Iterator<Item = Value> + '_ {
