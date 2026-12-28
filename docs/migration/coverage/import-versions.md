@@ -12,26 +12,26 @@ Where aseprite2 names an environment variable `ASEPRITE_*`, the Rust port uses `
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Store location | The store folder is the normalized document path plus `.versions`, created with all missing parents. | `version_store_creates_folder_next_to_document` | V01 | Ignored (awaiting V01) |
-| Manifest | A missing manifest starts fresh with format 1, the document basename and next id 1. | `version_manifest_missing_starts_fresh` | V01 | Ignored (awaiting V01) |
-| Manifest | An unparseable manifest, a manifest with the wrong format number, and one that is not a JSON object each start fresh without panicking. | `version_manifest_invalid_starts_fresh` | V01 | Ignored (awaiting V01) |
-| Manifest | On load, next id is raised to max(id) + 1 when the stored next id is lower. | `version_manifest_next_id_never_reuses_an_id` | V01 | Ignored (awaiting V01) |
-| Manifest | Every entry field round-trips: id, file, thumbnail, created, note, author, width, height, frames, layers (recursive count including groups' children), bytes. | `version_manifest_entry_round_trips_all_fields` | V01 | Ignored (awaiting V01) |
-| Manifest | Authors `user`, `agent`, `auto` and an unknown string are kept as written. | `version_manifest_keeps_any_author` | V01 | Ignored (awaiting V01) |
-| Manifest | `created` is written as local time to the second. Whether it carries a UTC offset is decided first. | `version_created_timestamp_format` | V01 | Decision needed (Q33) |
-| Save | Each save takes the next id, then increments it. Two saves within the same second get distinct ids and distinct file names. | `version_save_assigns_increasing_ids_within_one_second` | V01 | Ignored (awaiting V01) |
-| Save | The snapshot file is a complete native document named `vNNNN_YYYYMMDD-HHMMSS` with four-digit zero-padded ids, and reopening it gives the saved sprite. | `version_snapshot_reopens_to_saved_sprite` | V01 | Ignored (awaiting V01) |
-| Save | A dirty document is saved from memory. The document's own path and dirty flag do not change. | `version_save_captures_unsaved_edits_without_cleaning_document` | V01 | Ignored (awaiting V01) |
-| Thumbnail | The thumbnail is frame 0 flattened, scaled so the longest side is 128 px. A sprite smaller than 128 px is not upscaled. Cover wide, tall, square and 1×1 sprites. | `version_thumbnail_fits_128_without_upscaling` | V01 | Ignored (awaiting V01) |
-| Thumbnail | A thumbnail write failure still saves the version, and the entry still names the thumbnail file. | `version_thumbnail_failure_keeps_version` | V01 | Ignored (awaiting V01) |
-| Save failure | When the snapshot write fails, save returns an error, the manifest is unchanged and the id is not consumed: the next successful save uses it. | `version_snapshot_failure_does_not_consume_id` | V01 | Ignored (awaiting V01) |
-| Atomic write | The manifest is written to a temporary file and renamed. A failed rename returns an error rather than reporting success. | `version_manifest_write_is_atomic_and_checked` | V01 | Ignored (awaiting V01) |
-| List | Lists all versions in a defined order. The order (ascending as the code does, or newest first as the doc says) is decided first. | `version_list_order` | V01 | Decision needed (Q33) |
-| Delete | Delete removes the snapshot, the thumbnail and the entry. A missing thumbnail or snapshot file is ignored. Next id is not decremented. | `version_delete_removes_files_and_keeps_next_id` | V01 | Ignored (awaiting V01) |
-| Delete | Deleting an unknown id, id 0 and a negative id fails and changes nothing. | `version_delete_rejects_unknown_and_non_positive_ids` | V01 | Ignored (awaiting V01) |
-| Rebuild | A corrupt or missing manifest with snapshots present: either rebuild the list by scanning the files, or list nothing. The choice is decided first. With rebuild, ids and next id come from the file names. | `version_manifest_rebuild_by_scan` | V01 | Decision needed (Q33) |
-| Cache | An external manifest change is seen on the next read, including a change of equal size within the same second. | `version_manifest_cache_sees_external_change` | V01 | Ignored (awaiting V01) |
-| Storage | The store works over a byte-storage interface, so a browser or Android host can supply it. An in-memory store passes the same save, list and delete cases. | `version_store_runs_on_in_memory_storage` | V01 | Decision needed (Q34) |
+| Store location | The store folder is the normalized document path plus `.versions`, created with all missing parents. | `version_store_creates_folder_next_to_document` | V01 | Covered |
+| Manifest | A missing manifest starts fresh with format 1, the document basename and next id 1. | `version_manifest_missing_starts_fresh` | V01 | Covered |
+| Manifest | An unparseable manifest, a manifest with the wrong format number, and one that is not a JSON object each start fresh without panicking. | `version_manifest_invalid_starts_fresh` | V01 | Covered |
+| Manifest | On load, next id is raised to max(id) + 1 when the stored next id is lower. | `version_manifest_next_id_never_reuses_an_id` | V01 | Covered |
+| Manifest | Every entry field round-trips: id, file, thumbnail, created, note, author, width, height, frames, layers (recursive count including groups' children), bytes. | `version_manifest_entry_round_trips_all_fields` | V01 | Covered |
+| Manifest | Authors `user`, `agent`, `auto` and an unknown string are kept as written. | `version_manifest_keeps_any_author` | V01 | Covered |
+| Manifest | `created` is written as local time to the second, `YYYY-MM-DDTHH:MM:SS` with no UTC offset (Q33 decided in V01). | `version_created_timestamp_format` | V01 | Covered |
+| Save | Each save takes the next id, then increments it. Two saves within the same second get distinct ids and distinct file names. | `version_save_assigns_increasing_ids_within_one_second` | V01 | Covered |
+| Save | The snapshot file is a complete native document named `vNNNN_YYYYMMDD-HHMMSS` with four-digit zero-padded ids, and reopening it gives the saved sprite. | `version_snapshot_reopens_to_saved_sprite` | V01 | Covered |
+| Save | A dirty document is saved from memory. The document's own path and dirty flag do not change. | `version_save_captures_unsaved_edits_without_cleaning_document` | V01 | Covered |
+| Thumbnail | The thumbnail is frame 0 flattened, scaled so the longest side is 128 px. A sprite smaller than 128 px is not upscaled. Cover wide, tall, square and 1×1 sprites. | `version_thumbnail_fits_128_without_upscaling` | V01 | Covered |
+| Thumbnail | A thumbnail write failure still saves the version, and the entry still names the thumbnail file. | `version_thumbnail_failure_keeps_version` | V01 | Covered |
+| Save failure | When the snapshot write fails, save returns an error, the manifest is unchanged and the id is not consumed: the next successful save uses it. | `version_snapshot_failure_does_not_consume_id` | V01 | Covered |
+| Atomic write | The manifest is written to a temporary file and renamed. A failed rename returns an error rather than reporting success. | `version_manifest_write_is_atomic_and_checked` | V01 | Covered |
+| List | Lists all versions in ascending id order, as the code does (Q33 decided in V01). A UI may reverse it. | `version_list_order` | V01 | Covered |
+| Delete | Delete removes the snapshot, the thumbnail and the entry. A missing thumbnail or snapshot file is ignored. Next id is not decremented. | `version_delete_removes_files_and_keeps_next_id` | V01 | Covered |
+| Delete | Deleting an unknown id, id 0 and a negative id fails and changes nothing. | `version_delete_rejects_unknown_and_non_positive_ids` | V01 | Covered |
+| Rebuild | A corrupt or missing manifest with snapshots present rebuilds the list by scanning the files (Q33 decided in V01). Ids, next id and `created` come from the file names, the author is `recovered`, and listing does not write the manifest. | `version_manifest_rebuild_by_scan` | V01 | Covered |
+| Cache | An external manifest change is seen on the next read, including a change of equal size within the same second. V01 keeps no cache, so every read parses the manifest. | `version_manifest_cache_sees_external_change` | V01 | Covered |
+| Storage | The store works over the `VersionStorage` byte-storage trait, so a browser or Android host can supply it (Q34 decided in V01). An in-memory store passes the same save, list and delete cases. | `version_store_runs_on_in_memory_storage` | V01 | Covered |
 
 ### [V02](../tasks/V02.md) · Pixel diff
 

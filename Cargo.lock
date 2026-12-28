@@ -1725,6 +1725,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pixelee-versions"
+version = "0.1.0"
+dependencies = [
+ "pixelee-codecs",
+ "pixelee-core",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "pixelee-web"
 version = "0.1.0"
 dependencies = [
