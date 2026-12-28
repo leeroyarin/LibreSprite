@@ -95,6 +95,12 @@ ids! {
     MISSING_JOINT = "glb_vertex_refers_to_a_missing_joint";
     TIMING = "set_a_valid_animation_range_and_frame_rate";
     BAKE_SIZE = "a_bake_may_contain_at_most_256_frames_and_128";
+    OUTPUT_SIZE = "output_size_must_be_8_to_512_pixels_per_side";
+    ANIMATION_SETTINGS = "invalid_animation_settings";
+    MODEL_SETTINGS = "invalid_model_or_camera_settings";
+    LIGHTING_SETTINGS = "invalid_lighting_settings";
+    LIGHT_COUNT = "at_most_four_lights_are_supported";
+    POSE_RANGE = "the_sampled_glb_pose_is_out_of_range";
 }
 
 /// Warnings: the model loads, but part of it is simplified or left out.

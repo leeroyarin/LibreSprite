@@ -955,6 +955,16 @@ fn model_glb_reports_nonfatal_capability_limits() {
     let expected = [0.5f32, 1.0, 0.0];
     let length = (expected[0] * expected[0] + expected[1] * expected[1]).sqrt();
     assert!(near(n, [expected[0] / length, expected[1] / length, 0.0]));
+
+    // Skinned normals turn with their joint.
+    let mut g = skinned([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
+    let normals = g.floats(&[1.0, 0.0, 0.0].repeat(3), "VEC3");
+    g.primitive()["attributes"]["NORMAL"] = json!(normals);
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    g.doc["nodes"][1]["rotation"] = json!([0.0, 0.0, half, half]);
+    let posed = rest(&load(&g));
+    assert!(near(posed[0].normals[0], [0.0, 1.0, 0.0]));
+    assert!(near(posed[0].positions[1], [0.0, 1.0, 0.0]));
 }
 
 /// The triangle with one clip that animates node 0 with `values` at `times`.

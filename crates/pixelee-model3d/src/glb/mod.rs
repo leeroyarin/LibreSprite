@@ -5,10 +5,12 @@
 
 mod accessor;
 pub mod animation;
+mod bvh;
 mod container;
 pub mod issue;
 mod json;
 pub mod math;
+pub mod render;
 pub mod sampling;
 pub mod texture;
 
@@ -24,6 +26,7 @@ pub use container::MAX_FILE_BYTES;
 pub use issue::Result;
 use issue::{ModelIssue, require, warning};
 use math::{IDENTITY, Mat, Quat, Vec3};
+pub use render::{Light, Settings};
 pub use sampling::{Sample, Timing};
 pub use texture::Image;
 
@@ -749,39 +752,48 @@ impl Model {
                         .collect()
                 })
                 .unwrap_or_default();
+            let joint_normals: Vec<Mat> = joint_matrices.iter().map(math::normal_matrix).collect();
+            let node_normals = math::normal_matrix(&node_matrix);
             for primitive_index in instance.primitives.clone() {
                 let primitive = &self.primitives[primitive_index];
                 let skinned = instance.skin.is_some() && !primitive.joints.is_empty();
                 let mut positions = Vec::with_capacity(primitive.positions.len());
                 let mut normals = Vec::with_capacity(primitive.normals.len());
                 for (v, &position) in primitive.positions.iter().enumerate() {
-                    let mut matrix = node_matrix;
+                    let normal = primitive.normals.get(v).copied();
+                    let (mut p, mut n) = (
+                        math::transform(&node_matrix, position),
+                        normal.map(|n| math::transform(&node_normals, n)),
+                    );
                     if skinned && primitive.weights[v].iter().sum::<f32>() > 0.0 {
-                        matrix = [0.0; 16];
+                        p = [0.0; 3];
+                        n = normal.map(|_| [0.0; 3]);
                         for k in 0..4 {
                             let weight = primitive.weights[v][k];
                             if weight == 0.0 {
                                 continue;
                             }
-                            let joint = joint_matrices
-                                .get(usize::from(primitive.joints[v][k]))
+                            let joint = usize::from(primitive.joints[v][k]);
+                            let matrix = joint_matrices
+                                .get(joint)
                                 .ok_or(ModelIssue::new(issue::MISSING_JOINT))?;
-                            for (slot, value) in matrix.iter_mut().zip(joint) {
-                                *slot += weight * value;
+                            p = math::add(
+                                p,
+                                math::scale(math::transform(matrix, position), weight),
+                            );
+                            if let (Some(sum), Some(normal)) = (n.as_mut(), normal) {
+                                let turned = math::transform(&joint_normals[joint], normal);
+                                *sum = math::add(*sum, math::scale(turned, weight));
                             }
                         }
                     }
-                    let p = math::transform(&matrix, position);
                     require(
                         p.iter().all(|x| x.is_finite() && x.abs() < MAX_COORDINATE),
                         issue::COORDINATES,
                     )?;
                     positions.push(p);
-                    if let Some(&normal) = primitive.normals.get(v) {
-                        normals.push(math::unit(math::transform(
-                            &math::normal_matrix(&matrix),
-                            normal,
-                        )));
+                    if let Some(n) = n {
+                        normals.push(math::unit(n));
                     }
                 }
                 posed.push(PosedPrimitive {

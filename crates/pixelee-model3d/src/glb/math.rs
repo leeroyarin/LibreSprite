@@ -145,3 +145,31 @@ pub fn compose(t: Vec3, r: Quat, s: Vec3) -> Mat {
         1.0,
     ]
 }
+
+/// A rotation from Euler angles in degrees, applied X then Y then Z.
+pub fn euler(v: Vec3) -> Quat {
+    let [x, y, z] = v.map(|d| d.to_radians() / 2.0);
+    let (sx, sy, sz) = (x.sin(), y.sin(), z.sin());
+    let (cx, cy, cz) = (x.cos(), y.cos(), z.cos());
+    [
+        sx * cy * cz - cx * sy * sz,
+        cx * sy * cz + sx * cy * sz,
+        cx * cy * sz - sx * sy * cz,
+        cx * cy * cz + sx * sy * sz,
+    ]
+}
+
+/// Rotates `v` by the unit quaternion `q`.
+pub fn rotate(q: Quat, v: Vec3) -> Vec3 {
+    let axis = [q[0], q[1], q[2]];
+    let t = scale(cross(axis, v), 2.0);
+    add(add(v, scale(t, q[3])), cross(axis, t))
+}
+
+pub fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+pub fn length(v: Vec3) -> f32 {
+    dot(v, v).sqrt()
+}

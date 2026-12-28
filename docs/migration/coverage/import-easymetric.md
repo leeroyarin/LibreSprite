@@ -177,10 +177,10 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Raster pipeline | Exercise dense and tiny geometry, orthographic scaling, depth, backface cull and double-sided material, alpha mask, unlit path and sRGB-to-linear conversion. | `model_raster_matches_pixel_and_color_oracles` | M02 | Ignored (awaiting M02) |
-| Lights | Compare ambient extremes, disabled lights, four-light max, directional and point, attenuation near/outside range, linear colors and intensity bounds. | `model_lighting_uses_type_color_and_range` | M02 | Ignored (awaiting M02) |
-| Shadow visibility | Cover self-shadow and strength changes, smooth convex terminator, small and reflected meshes, BVH occlusion and masked textures casting through opaque texels only. | `model_shadow_casters_respect_mask_and_transform` | M02 | Ignored (awaiting M02) |
-| Ground catcher | Check downward threshold at front.y 1e-3, level and up cameras, minimum-Y ground, disable and zero strength, and changes in light. | `model_ground_catcher_requires_downward_camera` | M02 | Ignored (awaiting M02) |
+| Raster pipeline | Exercise dense and tiny geometry, orthographic scaling, depth, backface cull and double-sided material, alpha mask, unlit path and sRGB-to-linear conversion. | `model_raster_matches_pixel_and_color_oracles` | M02 | Covered |
+| Lights | Compare ambient extremes, disabled lights, four-light max, directional and point, attenuation near/outside range, linear colors and intensity bounds. | `model_lighting_uses_type_color_and_range` | M02 | Covered |
+| Shadow visibility | Cover self-shadow and strength changes, smooth convex terminator, small and reflected meshes, BVH occlusion and masked textures casting through opaque texels only. | `model_shadow_casters_respect_mask_and_transform` | M02 | Covered |
+| Ground catcher | Check downward threshold at front.y 1e-3, level and up cameras, minimum-Y ground, disable and zero strength, and changes in light. | `model_ground_catcher_requires_downward_camera` | M02 | Covered. The 1e-3 threshold is checked through `ground_catcher_visible`, because so shallow a camera puts no pixel on the shadow. |
 
 ### [M03](../tasks/M03.md) · shades, outline, fit, turntable, motion keys
 
