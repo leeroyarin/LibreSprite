@@ -123,14 +123,26 @@ pub fn render_surface_scene(
     view: &View,
     links: impl Fn(&str) -> ColumnLinks,
 ) -> SceneRender {
+    render_surface_scene_timed(scene, view, links, &|| 0.0).0
+}
+
+/// [`render_surface_scene`], also returning the milliseconds `clock` counted while carving.
+pub(crate) fn render_surface_scene_timed(
+    scene: &[SceneSource],
+    view: &View,
+    links: impl Fn(&str) -> ColumnLinks,
+    clock: &dyn Fn() -> f64,
+) -> (SceneRender, f64) {
     let linked: Vec<LinkedSamples> = scene
         .iter()
         .map(|source| LinkedSamples::new(&source.samples, links(&source.key)))
         .collect();
+    let start = clock();
     let volumes: Vec<_> = linked
         .iter()
         .map(|samples| carve(samples, view.pivot))
         .collect();
+    let volume_ms = clock() - start;
     let objects: Vec<SceneObject> = scene
         .iter()
         .zip(&linked)
@@ -143,7 +155,7 @@ pub fn render_surface_scene(
             grids: false,
         })
         .collect();
-    render_scene(&objects, view)
+    (render_scene(&objects, view), volume_ms)
 }
 
 /// The fixed view of a baked render: Textured Lit, outline and cutouts on, cut texels hidden,

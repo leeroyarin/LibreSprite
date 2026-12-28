@@ -154,6 +154,30 @@ const COMMANDS: &[CommandDesc] = &[
         friendly_name: "Select All",
         params: &[],
     },
+    CommandDesc {
+        id: "EasymetricStudio",
+        friendly_name: "Easymetric Studio",
+        params: &[
+            ParamDesc {
+                name: "action",
+                description: "The headless action, such as state, newObject or previewStats.",
+                required: false,
+                default_value: "",
+            },
+            ParamDesc {
+                name: "object",
+                description: "The object to work on: a key or name, Object 1, root or empty.",
+                required: false,
+                default_value: "",
+            },
+            ParamDesc {
+                name: "out",
+                description: "The file that receives the JSON or the export.",
+                required: false,
+                default_value: "",
+            },
+        ],
+    },
 ];
 
 pub(crate) fn build_command_constructor(
@@ -338,14 +362,17 @@ fn run_command_call(
         }
     }
     let params = read_params_map(&bag, context)?;
-    let result = execute_command(id, &params, context);
+    let result = if id == "EasymetricStudio" {
+        crate::surface::run(params, context)
+    } else {
+        execute_command(id, &params, context).map(|executed| i32::from(executed).into())
+    };
     if has_transient_params && let Some(obj) = this.as_object() {
         let sym = crate::host(context)?.borrow().command_params_sym.clone();
         let fresh = ObjectInitializer::new(context).build();
         obj.set(sym, fresh, false, context)?;
     }
-    let executed = result?;
-    Ok(if executed { 1 } else { 0 }.into())
+    result
 }
 
 fn execute_command(

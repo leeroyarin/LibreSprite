@@ -4,6 +4,7 @@
 //! through an [`EditHost`] so they share the frontends' edit path.
 
 use crate::smart::{LoadedSource, NO_SOURCES, SourceLink};
+use crate::surface::{NO_SURFACE_HOST, SurfaceOutcome, SurfaceRequest};
 use boa_engine::{
     Context, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string,
     object::{ObjectInitializer, builtins::JsArray},
@@ -72,12 +73,22 @@ pub struct RangeRequest<'a> {
     pub edit: &'a RangeEdit,
 }
 
-/// Runs range edits for a script and finds Smart Object sources. The
-/// studio implements it with the editor's commands and source cache.
+/// Runs range edits and Easymetric Studio actions for a script and finds
+/// Smart Object sources. The studio implements it with the editor's commands
+/// and source cache.
 pub trait EditHost {
     /// The edited sprite, `None` when nothing changed, or why the edit
     /// failed.
     fn edit_range(&mut self, request: RangeRequest<'_>) -> Result<Option<Sprite>, String>;
+
+    /// Runs an `EasymetricStudio` call; `None` when it names no action.
+    fn surface_action(
+        &mut self,
+        request: SurfaceRequest<'_>,
+    ) -> Result<Option<SurfaceOutcome>, String> {
+        let _ = request;
+        Err(NO_SURFACE_HOST.to_owned())
+    }
 
     /// The source `object` links to, from the cache when unchanged on disk.
     fn smart_source(&mut self, object: &SmartObject) -> Result<LoadedSource, String> {

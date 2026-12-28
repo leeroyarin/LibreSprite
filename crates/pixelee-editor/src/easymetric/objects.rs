@@ -19,6 +19,8 @@ use super::sheets::{band_y, blank_canvas, floor_half, object_rects, object_sizes
 
 /// Display name of the root object.
 pub const ROOT_NAME: &str = "Object 1";
+/// The error of deleting the root.
+pub const DELETE_ROOT_ERROR: &str = "Object 1 cannot be deleted";
 /// Default colour of a new object's block.
 pub const NEW_OBJECT_COLOR: Rgba = [34, 32, 52, 255];
 /// Alpha of the other objects' pixels drawn faded under the focused object.
@@ -195,7 +197,7 @@ fn remove_object_slices(sprite: &mut Sprite, key: &str) -> Result<()> {
 /// Removes an object's group, sheets and slices on every frame and closes its band.
 pub(crate) fn delete_object(sprite: &mut Sprite, key: &str) -> Result<()> {
     if key == ROOT_KEY {
-        return Err(Error::Invalid("Object 1 cannot be deleted"));
+        return Err(Error::Invalid(DELETE_ROOT_ERROR));
     }
     let Some(group) = find_object_group(sprite, key) else {
         return Err(Error::Invalid("no such object"));

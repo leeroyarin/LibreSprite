@@ -14,6 +14,7 @@ mod smart;
 mod sprite;
 mod steps;
 mod storage;
+mod surface;
 mod tools;
 
 use boa_engine::builtins::promise::PromiseState;
@@ -49,6 +50,7 @@ pub use platform::{
 pub use range::{EditHost, RangeEdit, RangeRequest, SmartFields};
 pub use smart::{LoadedSource, SourceLink};
 pub use steps::Steps;
+pub use surface::{NO_SURFACE_HOST, SurfaceOutcome, SurfaceRequest};
 pub use tools::{
     BrushOptions, Gesture, INK_IDS, Pointer, PointerEvent, TOOL_IDS, Text, ToolCall, ToolHost,
     ToolOutcome, ToolRequest,

@@ -12,12 +12,16 @@ use grants::Grants;
 use pixelee_codecs::Project;
 use pixelee_core::{SmartObject, Sprite};
 use pixelee_editor::commands::smart_object::{SmartTransform, TransformFields, TransformScope};
+use pixelee_editor::easymetric::SurfaceEnv;
 use pixelee_editor::smart_object::{
     LinkStatus, NativeFiles, SourceCache, SourceFiles, Sources, link_status, resolve_source_path,
 };
 use pixelee_editor::tools::Brush;
 use pixelee_editor::{Document, Edit};
-use pixelee_scripting::{Access, EditHost, LoadedSource, RangeEdit, RangeRequest, SourceLink};
+use pixelee_scripting::{
+    Access, EditHost, LoadedSource, RangeEdit, RangeRequest, SourceLink, SurfaceOutcome,
+    SurfaceRequest,
+};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
@@ -213,6 +217,54 @@ struct StudioEdits {
 }
 
 impl EditHost for StudioEdits {
+    fn surface_action(
+        &mut self,
+        request: SurfaceRequest<'_>,
+    ) -> std::result::Result<Option<SurfaceOutcome>, String> {
+        let SurfaceRequest {
+            sprite,
+            params,
+            frame,
+            layer,
+            filename,
+            ui_available,
+        } = request;
+        // The actions take the active frame and layer from `env`.
+        let mut document = Document::new(Project::new(sprite.clone()));
+        let start = std::time::Instant::now();
+        let clock = || start.elapsed().as_secs_f64() * 1000.0;
+        let temp = std::env::temp_dir();
+        let ticks = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_nanos());
+        let env = SurfaceEnv {
+            frame,
+            layer,
+            filename,
+            ui_available,
+            sources: Some(Sources {
+                cache: &mut self.cache,
+                files: &NativeFiles,
+                host_folder: self.folder.as_deref(),
+            }),
+            temp: Some((&temp, ticks)),
+            clock: &clock,
+        };
+        let Some(reply) = document
+            .run_surface_action(params, env)
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        // The studio panels that act on focus and pop-out requests are S13 and S15.
+        Ok(Some(SurfaceOutcome {
+            sprite: (document.sprite() != sprite).then(|| document.sprite().clone()),
+            json: reply.json,
+            print: reply.print,
+            files: reply.files,
+        }))
+    }
+
     fn edit_range(
         &mut self,
         request: RangeRequest<'_>,
@@ -489,6 +541,58 @@ mod tests {
         assert_eq!(green.pixel(3, 3), Some([0, 255, 0, 255].as_slice()));
         assert!(document.undo().is_some());
         assert_eq!(document.sprite(), &host);
+    }
+
+    #[test]
+    fn easymetric_studio_scripts_run_headless_actions_as_one_step() {
+        use pixelee_editor::easymetric::{object_groups, shared_layers};
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = Sprite::empty(8, 8, Depth::Rgba).unwrap();
+        host.append_frame(100).unwrap();
+        let mut document = Document::new(Project::new(host.clone()));
+        let host_file = dir.path().join("model.aseprite");
+        let script = dir.path().join("studio.js");
+        fs::write(
+            &script,
+            r#"
+            const same = (a, e, what) => {
+                if (JSON.stringify(a) !== JSON.stringify(e))
+                    throw new Error(what + ": " + JSON.stringify(a));
+            };
+            const studio = (params) => command.EasymetricStudio(params);
+            same(studio({action: "setupSurfaces"}), 1, "setup");
+            same(studio({action: "newObject", name: "Tree", block: true, bw: 2, bh: 2, bd: 2}), 1, "new");
+            const state = JSON.parse(studio({action: "state", object: "Tree"}));
+            same(state.studio, {open: false}, "closed studio");
+            same(state.objects.map(o => o.key), ["", "Tree"], "objects");
+            same(state.hasSurfaces, true, "surfaces");
+            same(state.modelSize, [8, 8, 8], "model");
+            const stats = JSON.parse(studio({action: "previewStats", shades: 3}));
+            same(stats.objects.map(o => o.key), ["", "Tree"], "preview objects");
+            same(stats.shades, 3, "shades");
+            if (!(stats.extractMs >= 0 && stats.renderMs >= 0 && stats.volumeMs >= 0))
+                throw new Error("timings");
+            let error = "";
+            try { studio({action: "deleteObject"}); } catch (e) { error = e.message; }
+            same(error, "Object 1 cannot be deleted", "root");
+            same(studio({}), 0, "no action");
+            "#,
+        )
+        .unwrap();
+        let edit = run(
+            &script,
+            Some(&host_file),
+            Some(&mut document),
+            true,
+            BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(edit.is_some());
+        let sprite = document.sprite();
+        assert!(shared_layers(sprite).base.is_some());
+        assert_eq!(object_groups(sprite).len(), 1);
+        assert!(document.undo().is_some());
+        assert!(document.sprite() == &host, "one undo step");
     }
 
     fn decode_png_data_url(url: &str) -> Vec<u8> {

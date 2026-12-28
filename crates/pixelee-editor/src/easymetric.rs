@@ -7,7 +7,9 @@
 mod align;
 mod block;
 mod depth;
+mod flip;
 mod ghost;
+mod headless;
 mod lookup;
 mod meta;
 mod objects;
@@ -33,9 +35,14 @@ pub use depth::{
     GENERATE_DEPTH_LABEL, GENERATED_DEPTH_TIP, depth_footprint, depth_key, depth_line,
     depth_normal_size, depth_step, depth_value,
 };
+pub use flip::{FLIP_H_LABEL, FLIP_V_LABEL};
 pub use ghost::{
     FaceGrid, GHOST_BAND_ALPHA, GHOST_DEFAULT_ON, GHOST_TOOLTIP, GhostHints, Occupancy,
     face_occupancy, ghost_hints, ghost_toggle_tip, grid_cells,
+};
+pub use headless::{
+    PreviewFloat, PreviewStats, SHADES_ERROR, SOURCES_ERROR, StudioRequest, SurfaceEnv,
+    SurfaceReply, parse_face, preview_stats, run_surface_action, surface_state,
 };
 pub use lookup::{
     BASE, DEPTH, OBJECT_PREFIX, OBJECT_PROPERTY, ROOT_KEY, ROOT_PROPERTY, SharedLayers, TEXTURE,
@@ -44,11 +51,11 @@ pub use lookup::{
 };
 pub use meta::{ObjectMeta, RootProps};
 pub use objects::{
-    BlockSpec, DRAWN_ALPHA, GHOST_ALPHA, NEW_OBJECT_COLOR, NewObject, ObjectEdit, ObjectInfo,
-    PaintedBox, Place, Placement, ROOT_NAME, composited_objects, delete_prompt, deleted_tip,
-    face_image, focus_after, ghost_overlay, is_drawn, model_box, object_name, painted_box,
-    place_block, previous_object_key, resolve_object_key, resolve_objects, root_props,
-    unique_object_key,
+    BlockSpec, DELETE_ROOT_ERROR, DRAWN_ALPHA, GHOST_ALPHA, NEW_OBJECT_COLOR, NewObject,
+    ObjectEdit, ObjectInfo, PaintedBox, Place, Placement, ROOT_NAME, composited_objects,
+    delete_prompt, deleted_tip, face_image, focus_after, ghost_overlay, is_drawn, model_box,
+    object_name, painted_box, place_block, previous_object_key, resolve_object_key,
+    resolve_objects, root_props, unique_object_key,
 };
 pub use render::{
     ISO_DEPTH, ISO_DIFFUSE, ISO_NORMAL, IsoMaps, ObjBundle, RENDER_LABEL, SceneSource,
@@ -391,6 +398,26 @@ impl Session {
         })
     }
 
+    /// Mirrors `face` of the object `key` within its rect on `frame`, on its Base, Texture and
+    /// Depth, as one undo step named after the axis. A cel that does not cover the face grows to
+    /// the canvas first. `None` when no sheet has a cel there.
+    pub fn flip_surface_face(
+        &mut self,
+        key: &str,
+        face: Face,
+        horizontal: bool,
+        frame: u16,
+    ) -> Result<Option<Edit>> {
+        let label = if horizontal {
+            FLIP_H_LABEL
+        } else {
+            FLIP_V_LABEL
+        };
+        self.edit_surfaces(label, |sprite| {
+            flip::flip_face(sprite, key, face, horizontal, frame)
+        })
+    }
+
     /// Renders frame 0 at `yaw` and `pitch` with the fixed bake view and writes the Depth,
     /// Normal and Diffuse maps into the `Iso_` layers on frame 0, as one undo step. A missing
     /// layer is added on top. Refused unless the sprite is RGBA.
@@ -543,6 +570,29 @@ impl Document {
     pub fn generate_depth_from_base(&mut self, key: &str, frame: u16) -> Result<Option<Edit>> {
         self.finish();
         self.session_mut().generate_depth_from_base(key, frame)
+    }
+
+    /// See [`Session::flip_surface_face`].
+    pub fn flip_surface_face(
+        &mut self,
+        key: &str,
+        face: Face,
+        horizontal: bool,
+        frame: u16,
+    ) -> Result<Option<Edit>> {
+        self.finish();
+        self.session_mut()
+            .flip_surface_face(key, face, horizontal, frame)
+    }
+
+    /// See [`run_surface_action`].
+    pub fn run_surface_action(
+        &mut self,
+        params: &std::collections::BTreeMap<String, String>,
+        env: SurfaceEnv<'_>,
+    ) -> Result<Option<SurfaceReply>> {
+        self.finish();
+        run_surface_action(self.session_mut(), params, env)
     }
 
     /// See [`Session::bake_surface_render`].
