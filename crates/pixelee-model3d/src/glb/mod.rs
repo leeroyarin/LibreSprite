@@ -10,8 +10,10 @@ mod container;
 pub mod issue;
 mod json;
 pub mod math;
+pub mod motion;
 pub mod render;
 pub mod sampling;
+mod shade;
 pub mod texture;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -26,7 +28,8 @@ pub use container::MAX_FILE_BYTES;
 pub use issue::Result;
 use issue::{ModelIssue, require, warning};
 use math::{IDENTITY, Mat, Quat, Vec3};
-pub use render::{Light, Settings};
+pub use motion::{MotionKey, Track};
+pub use render::{Layers, Light, Outline, Settings};
 pub use sampling::{Sample, Timing};
 pub use texture::Image;
 

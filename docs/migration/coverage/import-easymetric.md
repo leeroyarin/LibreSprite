@@ -186,10 +186,10 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Shades and outlines | Exercise 2–8 perceptual steps, texture fidelity, unlit bypass and animated silhouettes at radii 1–8. Compare model, outline and combined images. Ground shadows receive no outline. | `model_shades_and_outline_follow_animation` | M03 | Ignored (awaiting M03) |
-| Fit and clipping | Check rest bounds center and diagonal × 1.12, sequence across at least 32 samples and fitIfClipped with on-screen and off-screen projected vertices. | `model_fit_handles_rest_sequence_and_clipping` | M03 | Ignored (awaiting M03) |
-| Transform and turntable | Verify bounding normalization, centered/base pivots, orientation/heading, scale range and full 360° Y turntable over its duration. | `model_transform_preserves_orientation_and_base_pivot` | M03 | Ignored (awaiting M03) |
-| Motion tracks | Check position/rotation/scale, increasing times, range checks, per-track limit 256, exact/interpolated values, replace same-time key and block duplicate move. | `model_motion_keys_preserve_order_and_track_limits` | M03 | Ignored (awaiting M03) |
+| Shades and outlines | Exercise 2–8 perceptual steps, texture fidelity, unlit bypass and animated silhouettes at radii 1–8. Compare model, outline and combined images. Ground shadows receive no outline. | `model_shades_and_outline_follow_animation` | M03 | Covered |
+| Fit and clipping | Check rest bounds center and diagonal × 1.12, sequence across at least 32 samples and fitIfClipped with on-screen and off-screen projected vertices. | `model_fit_handles_rest_sequence_and_clipping` | M03 | Covered |
+| Transform and turntable | Verify bounding normalization, centered/base pivots, orientation/heading, scale range and full 360° Y turntable over its duration. | `model_transform_preserves_orientation_and_base_pivot` | M03 | Covered. The heading is only validated here: it does not move the model, and the screen (M05) uses it for the view buttons. |
+| Motion tracks | Check position/rotation/scale, increasing times, range checks, per-track limit 256, exact/interpolated values, replace same-time key and block duplicate move. | `model_motion_keys_preserve_order_and_track_limits` | M03 | Covered |
 
 ### [M04](../tasks/M04.md) · project persistence, scene JSON, configs, undo re-sync
 

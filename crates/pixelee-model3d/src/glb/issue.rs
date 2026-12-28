@@ -101,7 +101,14 @@ ids! {
     LIGHTING_SETTINGS = "invalid_lighting_settings";
     LIGHT_COUNT = "at_most_four_lights_are_supported";
     POSE_RANGE = "the_sampled_glb_pose_is_out_of_range";
+    SHADING_SETTINGS = "invalid_shading_or_outline_settings";
+    KEY_COUNT = "at_most_256_keys_are_supported_per_track";
+    MOTION_KEY = "invalid_motion_key";
+    SCALE_KEY = "invalid_scale_key";
 }
+
+/// Moving a motion key onto a time another key already holds.
+pub const KEY_EXISTS: &str = "easymetric_model.key_exists";
 
 /// Warnings: the model loads, but part of it is simplified or left out.
 pub mod warning {

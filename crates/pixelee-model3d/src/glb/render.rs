@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-//! Orthographic rasteriser for a posed model: sRGB textures, up to four lights, BVH shadows and a
-//! ground shadow catcher.
+//! Orthographic rasteriser for a posed model: sRGB textures, up to four lights, BVH shadows, a
+//! ground shadow catcher, shades and an outline, plus framing that fits the model.
 
 use super::bvh::Bvh;
 use super::issue::{self, Result, require};
-use super::math::{Vec3, add, cross, dot, euler, length, rotate, scale, sub, unit};
+use super::math::{
+    Vec3, add, cross, dot, euler, length, quat_multiply, rotate, scale, slerp, sub, unit,
+};
+use super::motion::{self, MAX_KEYS, MotionKey};
+use super::sampling::MAX_DURATION;
+use super::shade::{self, luminance};
 use super::{Material, Model, Primitive, Timing, texture::Image};
 
 /// Most lights a scene may hold.
@@ -60,11 +65,37 @@ pub fn light_direction(light: &Light) -> Vec3 {
     ]
 }
 
-/// What the renderer needs: model placement, camera, output size, lighting and the clip time.
+/// The outline ring around the model silhouette.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outline {
+    pub enabled: bool,
+    /// Radius in pixels, 1..8.
+    pub width: u32,
+    /// sRGB with alpha.
+    pub color: [u8; 4],
+    /// Bakes the outline to its own layer.
+    pub separate_layer: bool,
+}
+
+impl Default for Outline {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            width: 1,
+            color: [0, 0, 0, 255],
+            separate_layer: false,
+        }
+    }
+}
+
+/// What the renderer needs: model placement, camera, output size, lighting, shades, outline,
+/// the clip time and motion keys.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// Euler angles in degrees.
     pub orientation: Vec3,
+    /// The yaw that counts as the front view, in degrees.
+    pub heading: f32,
     pub model_scale: f32,
     /// Puts the pivot at the bottom of the model instead of its centre.
     pub base_pivot: bool,
@@ -79,15 +110,27 @@ pub struct Settings {
     pub shadow_strength: f32,
     pub ground_shadow: bool,
     pub lights: Vec<Light>,
+    pub shades_enabled: bool,
+    /// Light steps when shades are on, 2..8.
+    pub shades: u32,
+    pub outline: Outline,
     /// `None` shows the rest pose.
     pub clip: Option<usize>,
     pub timing: Timing,
+    /// Adds a full turn about Y over the output duration.
+    pub turntable: bool,
+    /// Fits the whole sequence before baking.
+    pub fit_sequence_on_bake: bool,
+    pub position: Vec<MotionKey>,
+    pub rotation: Vec<MotionKey>,
+    pub scale: Vec<MotionKey>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             orientation: [0.0; 3],
+            heading: 0.0,
             model_scale: 1.0,
             base_pivot: false,
             yaw: 45.0,
@@ -100,8 +143,16 @@ impl Default for Settings {
             shadow_strength: 1.0,
             ground_shadow: true,
             lights: vec![Light::default()],
+            shades_enabled: false,
+            shades: 3,
+            outline: Outline::default(),
             clip: None,
             timing: Timing::default(),
+            turntable: false,
+            fit_sequence_on_bake: true,
+            position: Vec::new(),
+            rotation: Vec::new(),
+            scale: Vec::new(),
         }
     }
 }
@@ -151,6 +202,16 @@ pub fn ground_catcher_visible(s: &Settings) -> bool {
 /// A point's pixel position and its depth toward the camera.
 pub fn project(s: &Settings, point: Vec3) -> Vec3 {
     project_with(s, &camera(s), point)
+}
+
+/// `point` moved by `dx` pixels right and `dy` pixels down on screen.
+pub fn move_in_view(s: &Settings, point: Vec3, dx: f32, dy: f32) -> Vec3 {
+    let axes = camera(s);
+    let pixels = s.framing / s.width.min(s.height) as f32;
+    add(
+        point,
+        scale(sub(scale(axes.right, dx), scale(axes.up, dy)), pixels),
+    )
 }
 
 pub fn srgb_to_linear(x: f32) -> f32 {
@@ -259,6 +320,7 @@ impl Model {
         require(
             finite(s.orientation)
                 && finite(s.target)
+                && s.heading.is_finite()
                 && s.yaw.is_finite()
                 && s.pitch.abs() <= 75.0
                 && (1e-12..=1e15).contains(&s.framing)
@@ -269,6 +331,10 @@ impl Model {
         require(
             (0.0..=1.0).contains(&s.shadow_strength),
             issue::LIGHTING_SETTINGS,
+        )?;
+        require(
+            (2..=8).contains(&s.shades) && (1..=8).contains(&s.outline.width),
+            issue::SHADING_SETTINGS,
         )?;
         require(s.lights.len() <= MAX_LIGHTS, issue::LIGHT_COUNT)?;
         for light in &s.lights {
@@ -283,15 +349,31 @@ impl Model {
                 issue::LIGHTING_SETTINGS,
             )?;
         }
+        for track in [&s.position, &s.rotation, &s.scale] {
+            require(track.len() <= MAX_KEYS, issue::KEY_COUNT)?;
+            let mut last = -1;
+            for key in track {
+                require(
+                    key.time > last && i64::from(key.time) <= MAX_DURATION && finite(key.value),
+                    issue::MOTION_KEY,
+                )?;
+                if std::ptr::eq(track, &s.scale) {
+                    require((0.01..=100.0).contains(&key.value[0]), issue::SCALE_KEY)?;
+                }
+                last = key.time;
+            }
+        }
         Ok(())
     }
 
     /// Poses the model for `time` on the output timeline, normalised to unit size around its
-    /// rest centre, oriented and scaled.
+    /// rest centre, oriented, scaled and moved by the motion keys and turntable. `rest` shows
+    /// the rest pose without motion.
     fn scene_pose(
         &self,
         s: &Settings,
         time: f64,
+        rest: bool,
         canceled: &dyn Fn() -> bool,
     ) -> Result<Vec<PosedMesh<'_>>> {
         let t = &s.timing;
@@ -305,7 +387,23 @@ impl Model {
         } else {
             [0.0; 3]
         };
-        let posed = self.pose_cancellable(s.clip, source, canceled)?;
+        let (translation, turn, size) = if rest {
+            ([0.0; 3], [0.0, 0.0, 0.0, 1.0], 1.0)
+        } else {
+            let (a, b, f) = motion::interval(&s.rotation, time, [0.0; 3]);
+            let mut turn = slerp(euler(a), euler(b), f);
+            if s.turntable {
+                let degrees = 360.0 * time / f64::from(t.duration().max(1));
+                turn = quat_multiply(euler([0.0, degrees as f32, 0.0]), turn);
+            }
+            (
+                motion::lerp(motion::interval(&s.position, time, [0.0; 3])),
+                turn,
+                motion::lerp(motion::interval(&s.scale, time, [1.0; 3]))[0],
+            )
+        };
+        let clip = if rest { None } else { s.clip };
+        let posed = self.pose_cancellable(clip, source, canceled)?;
         Ok(posed
             .into_iter()
             .map(|p| {
@@ -315,13 +413,17 @@ impl Model {
                     .iter()
                     .map(|&v| {
                         let local = sub(scale(sub(v, origin), 1.0 / extent), pivot);
-                        add(scale(rotate(orientation, local), s.model_scale), pivot)
+                        let placed = scale(rotate(orientation, local), size * s.model_scale);
+                        add(add(rotate(turn, placed), pivot), translation)
                     })
                     .collect();
                 let normals = if p.normals.is_empty() {
                     vec![[0.0; 3]; primitive.positions.len()]
                 } else {
-                    p.normals.iter().map(|&n| rotate(orientation, n)).collect()
+                    p.normals
+                        .iter()
+                        .map(|&n| rotate(turn, rotate(orientation, n)))
+                        .collect()
                 };
                 PosedMesh {
                     primitive,
@@ -333,7 +435,7 @@ impl Model {
             .collect())
     }
 
-    /// Renders the model at `time` milliseconds on the output timeline.
+    /// Renders the model at `time` milliseconds on the output timeline, with its outline.
     pub fn render(&self, s: &Settings, time: f64) -> Result<Image> {
         self.render_cancellable(s, time, &|| false)
     }
@@ -344,13 +446,27 @@ impl Model {
         time: f64,
         canceled: &dyn Fn() -> bool,
     ) -> Result<Image> {
+        Ok(self.render_layers_cancellable(s, time, canceled)?.combined)
+    }
+
+    /// Renders the model, its outline, and the outline drawn over the model.
+    pub fn render_layers(&self, s: &Settings, time: f64) -> Result<Layers> {
+        self.render_layers_cancellable(s, time, &|| false)
+    }
+
+    pub fn render_layers_cancellable(
+        &self,
+        s: &Settings,
+        time: f64,
+        canceled: &dyn Fn() -> bool,
+    ) -> Result<Layers> {
         self.validate(s)?;
         let (width, height) = (s.width as usize, s.height as usize);
         let mut rgba = vec![0u8; width * height * 4];
         let mut depth = vec![f32::NEG_INFINITY; width * height];
         let mut hits: Vec<Option<Hit>> = vec![None; width * height];
         let axes = camera(s);
-        let meshes = self.scene_pose(s, time, canceled)?;
+        let meshes = self.scene_pose(s, time, false, canceled)?;
         let mut low = [f32::INFINITY; 3];
         let mut high = [f32::NEG_INFINITY; 3];
         for (m, mesh) in meshes.iter().enumerate() {
@@ -386,6 +502,7 @@ impl Model {
         let ground = ground_catcher_visible(s);
         let ground_y = if posed { low[1] } else { 0.0 };
         let inv_scale = s.framing / s.width.min(s.height) as f32;
+        let (darkest, brightest) = shade::light_bounds(s);
 
         for y in 0..height {
             if y.is_multiple_of(8) {
@@ -398,6 +515,9 @@ impl Model {
                 if let Some(hit) = &hits[index] {
                     let light = if hit.unlit {
                         [1.0; 3]
+                    } else if s.shades_enabled {
+                        let light = illuminate(s, &meshes, &bvh, &shadow, hit);
+                        shade::quantize(light, darkest, brightest, s.shades)
                     } else {
                         illuminate(s, &meshes, &bvh, &shadow, hit)
                     };
@@ -417,12 +537,134 @@ impl Model {
                 }
             }
         }
-        Ok(Image {
+        let image = |rgba| Image {
             width: s.width,
             height: s.height,
             rgba,
+        };
+        let mut outline = vec![0u8; width * height * 4];
+        let mut combined = rgba.clone();
+        if s.outline.enabled && s.outline.color[3] > 0 {
+            let covered: Vec<bool> = hits.iter().map(Option::is_some).collect();
+            let ring = shade::outline(&covered, width, height, s.outline.width as i32);
+            for (i, _) in ring.iter().enumerate().filter(|r| *r.1) {
+                outline[i * 4..i * 4 + 4].copy_from_slice(&s.outline.color);
+                shade::blend_over(&mut combined[i * 4..i * 4 + 4], s.outline.color);
+            }
+        }
+        Ok(Layers {
+            model: image(rgba),
+            outline: image(outline),
+            combined: image(combined),
         })
     }
+
+    /// The target and framing that fit the rest pose, or with `sequence` every bake sample
+    /// and at least 32 evenly spaced times.
+    pub fn fit(&self, s: &mut Settings, sequence: bool) -> Result<()> {
+        self.fit_cancellable(s, sequence, &|| false)
+    }
+
+    pub fn fit_cancellable(
+        &self,
+        s: &mut Settings,
+        sequence: bool,
+        canceled: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        self.validate(s)?;
+        let mut bounds = Span::default();
+        if sequence {
+            for time in sequence_times(s)? {
+                for mesh in self.scene_pose(s, time, false, canceled)? {
+                    mesh.positions.iter().for_each(|&p| bounds.add(p));
+                }
+            }
+        } else {
+            for mesh in self.scene_pose(s, 0.0, true, canceled)? {
+                mesh.positions.iter().for_each(|&p| bounds.add(p));
+            }
+        }
+        bounds.frame(s);
+        Ok(())
+    }
+
+    /// Fits the sequence like [`Model::fit`] only when some vertex projects outside the frame.
+    /// Returns whether it refit.
+    pub fn fit_if_clipped(&self, s: &mut Settings) -> Result<bool> {
+        self.fit_if_clipped_cancellable(s, &|| false)
+    }
+
+    pub fn fit_if_clipped_cancellable(
+        &self,
+        s: &mut Settings,
+        canceled: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        self.validate(s)?;
+        let axes = camera(s);
+        let mut bounds = Span::default();
+        let mut clipped = false;
+        for time in sequence_times(s)? {
+            for mesh in self.scene_pose(s, time, false, canceled)? {
+                for &p in &mesh.positions {
+                    bounds.add(p);
+                    let q = project_with(s, &axes, p);
+                    clipped |= !(0.0..=s.width as f32).contains(&q[0])
+                        || !(0.0..=s.height as f32).contains(&q[1]);
+                }
+            }
+        }
+        if !clipped {
+            return Ok(false);
+        }
+        bounds.frame(s);
+        Ok(true)
+    }
+}
+
+/// The model, outline and combined images of one render.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layers {
+    pub model: Image,
+    pub outline: Image,
+    pub combined: Image,
+}
+
+/// Bounds grown point by point.
+struct Span {
+    low: Vec3,
+    high: Vec3,
+}
+
+impl Default for Span {
+    fn default() -> Self {
+        Self {
+            low: [f32::INFINITY; 3],
+            high: [f32::NEG_INFINITY; 3],
+        }
+    }
+}
+
+impl Span {
+    fn add(&mut self, p: Vec3) {
+        self.low = [0, 1, 2].map(|k| self.low[k].min(p[k]));
+        self.high = [0, 1, 2].map(|k| self.high[k].max(p[k]));
+    }
+
+    /// Centres the camera on the bounds and frames their diagonal with some margin.
+    fn frame(&self, s: &mut Settings) {
+        s.target = scale(add(self.low, self.high), 0.5);
+        s.framing = (length(sub(self.high, self.low)) * 1.12).max(0.001);
+    }
+}
+
+/// The bake sample times followed by at least 32 evenly spaced times over the duration.
+fn sequence_times(s: &Settings) -> Result<Vec<f64>> {
+    let samples = s.timing.samples(s.width, s.height)?;
+    let total = f64::from(s.timing.duration());
+    let dense = samples.len().max(32);
+    let mut times: Vec<f64> = samples.iter().map(|x| x.time).collect();
+    times.extend((0..=dense).map(|i| i as f64 * total / dense as f64));
+    Ok(times)
 }
 
 fn edge(a: Vec3, b: Vec3, p: [f32; 2]) -> f32 {
@@ -598,10 +840,6 @@ fn illuminate(
         );
     }
     result
-}
-
-fn luminance(c: Vec3) -> f32 {
-    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
 /// The ground shadow's alpha under `point`: the share of downward light that the model blocks,

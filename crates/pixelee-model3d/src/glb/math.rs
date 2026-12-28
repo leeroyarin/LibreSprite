@@ -105,6 +105,18 @@ pub fn normalized(q: Quat) -> Quat {
     q.map(|x| x * inv)
 }
 
+/// The rotation `b` followed by `a`.
+pub fn quat_multiply(a: Quat, b: Quat) -> Quat {
+    let [ax, ay, az, aw] = a;
+    let [bx, by, bz, bw] = b;
+    [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ]
+}
+
 /// Spherical interpolation along the shorter arc.
 pub fn slerp(a: Quat, b: Quat, t: f32) -> Quat {
     let a = normalized(a);
@@ -172,4 +184,24 @@ pub fn sub(a: Vec3, b: Vec3) -> Vec3 {
 
 pub fn length(v: Vec3) -> f32 {
     dot(v, v).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn products_rotate_by_the_second_then_the_first() {
+        let a = normalized([0.3, -0.5, 0.7, 0.4]);
+        let b = normalized([-0.6, 0.2, 0.1, 0.8]);
+        let v = [0.9, -1.3, 0.4];
+        let both = rotate(quat_multiply(a, b), v);
+        let each = rotate(a, rotate(b, v));
+        assert!(
+            (0..3).all(|k| (both[k] - each[k]).abs() < 1e-5),
+            "{both:?} {each:?}"
+        );
+        let q = quat_multiply(a, b);
+        assert!((q.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-5);
+    }
 }
