@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ase;
+pub mod bundle;
 mod flic;
 mod gif_codec;
 pub mod msk;
@@ -14,6 +15,7 @@ pub mod png_codec;
 mod raster;
 pub mod registry;
 
+pub use bundle::{recover_bundle, save_bundle};
 pub use options::{
     AseOptions, ExportOptions, GifOptions, IcoEntry, IcoOptions, JpegOptions, WebpOptions,
 };

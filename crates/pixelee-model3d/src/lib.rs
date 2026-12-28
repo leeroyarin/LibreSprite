@@ -2,10 +2,15 @@
 
 //! Six Surface and Model Studio geometry. Pure and deterministic: RGBA buffers and rects in, results out.
 
+pub mod bake;
 pub mod carve;
 pub mod render;
 pub mod surface;
 
+pub use bake::{
+    MATERIAL_NAME, ObjIndices, ObjPart, SINGLE_OBJECT_NAME, format_g, mtl_text, obj_object_name,
+    obj_text, write_obj_mesh,
+};
 pub use carve::{
     ColumnLinks, LinkedSamples, PIVOT_CENTER, Pivot, VOLUME_CACHE_SIZE, Volume, VolumeCache, carve,
     column_of, is_upper, volume_key,

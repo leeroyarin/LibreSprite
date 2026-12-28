@@ -6,7 +6,7 @@
 use pixelee_codecs::{Error, Result};
 use pixelee_core::user_data::PropertyValue;
 use pixelee_core::{Cel, CelData, Depth, Image, Layer, LayerId, Rgba, Sprite};
-use pixelee_model3d::{Face, FaceSizes, UvCoord};
+use pixelee_model3d::{Face, FaceSizes, PriorityInput, UvCoord, object_priorities};
 
 use super::block::{BlockPlan, box_face_sizes, start_from_block};
 use super::lookup::{
@@ -447,22 +447,6 @@ pub struct ObjectInfo {
     pub priority: usize,
 }
 
-/// Whether `a` is behind `b`: automatic ranks are behind manual ones, then a lower manual rank,
-/// then a larger drawn volume, then an earlier creation order.
-fn behind(a: &ObjectInfo, b: &ObjectInfo) -> bool {
-    let (manual_a, manual_b) = (a.meta.rank >= 0, b.meta.rank >= 0);
-    if manual_a != manual_b {
-        return manual_b;
-    }
-    if manual_a && a.meta.rank != b.meta.rank {
-        return a.meta.rank < b.meta.rank;
-    }
-    if a.volume != b.volume {
-        return a.volume > b.volume;
-    }
-    a.meta.order < b.meta.order
-}
-
 /// The root, then the objects in creation order, each with its priority.
 pub fn resolve_objects(sprite: &Sprite) -> Vec<ObjectInfo> {
     let props = root_props(sprite);
@@ -501,17 +485,16 @@ pub fn resolve_objects(sprite: &Sprite) -> Vec<ObjectInfo> {
             |found| found.volume(),
         );
     }
-    // A stable insertion sort that only asks whether one object is behind another.
-    let mut order: Vec<usize> = (0..objects.len()).collect();
-    for next in 1..order.len() {
-        let mut at = next;
-        while at > 0 && behind(&objects[order[at]], &objects[order[at - 1]]) {
-            order.swap(at, at - 1);
-            at -= 1;
-        }
-    }
-    for (priority, index) in order.into_iter().enumerate() {
-        objects[index].priority = priority;
+    let inputs: Vec<PriorityInput> = objects
+        .iter()
+        .map(|object| PriorityInput {
+            rank: u32::try_from(object.meta.rank).ok(),
+            volume: i64::try_from(object.volume).unwrap_or(i64::MAX),
+            order: i64::from(object.meta.order),
+        })
+        .collect();
+    for (object, priority) in objects.iter_mut().zip(object_priorities(&inputs)) {
+        object.priority = priority as usize;
     }
     objects
 }

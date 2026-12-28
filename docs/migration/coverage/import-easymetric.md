@@ -65,9 +65,9 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Iso bake | Create and replace Iso_Depth, Iso_Normal and Iso_Diffuse in one named transaction. Verify shadow/background settings stay preview-only where specified. | `surface_bake_is_atomic_and_excludes_preview_background` | S07 | Ignored (awaiting S07) |
-| OBJ bundle | Parse OBJ, MTL and PNG. Verify Y up, exposed quads, clamped atlas UVs, world positions, one or multiple objects, normalized names, material channels and PNG reference. | `surface_export_writes_coherent_obj_bundle` | S07 | Ignored (awaiting S07) |
-| Output failure | Force failed publication after staging multiple outputs. Verify no inconsistent bundle survives and any earlier valid bundle stays recoverable under the format rule. | `surface_export_failure_preserves_existing_bundle` | S07 | Ignored (awaiting S07) |
+| Iso bake | Create and replace Iso_Depth, Iso_Normal and Iso_Diffuse in one named transaction. Verify shadow/background settings stay preview-only where specified. | `surface_bake_is_atomic_and_excludes_preview_background` | S07 | Covered (`pixelee-editor/tests/easymetric_bake.rs`); the maps are transparent where no ray hits, so no background reaches the layers, and the Render button writes the preview's maps as given. Shadows are not part of the C++ bake |
+| OBJ bundle | Parse OBJ, MTL and PNG. Verify Y up, exposed quads, clamped atlas UVs, world positions, one or multiple objects, normalized names, material channels and PNG reference. | `surface_export_writes_coherent_obj_bundle` | S07 | Covered (`pixelee-editor/tests/easymetric_bake.rs`, with the exact OBJ text in `pixelee-model3d/src/bake/obj.rs` unit tests); the test parses the OBJ itself instead of with a library |
+| Output failure | Force failed publication after staging multiple outputs. Verify no inconsistent bundle survives and any earlier valid bundle stays recoverable under the format rule. | `surface_export_failure_preserves_existing_bundle` | S07 | Covered (`pixelee-editor/tests/easymetric_bake.rs`, with the journal steps in `pixelee-codecs/src/bundle.rs` unit tests); a failure before the commit point rolls back at once, and an interrupted save is rolled back by the next export |
 
 ### [S08](../tasks/S08.md) · objects, groups, metadata, bands, priority
 

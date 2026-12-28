@@ -11,6 +11,7 @@ mod ghost;
 mod lookup;
 mod meta;
 mod objects;
+mod render;
 mod resize;
 mod setup;
 mod sheets;
@@ -20,7 +21,7 @@ use std::path::Path;
 
 use pixelee_codecs::Result;
 use pixelee_core::{LayerId, Rgba, Sprite};
-use pixelee_model3d::Face;
+use pixelee_model3d::{Face, RenderMaps};
 
 use crate::smart_object::Sources;
 use crate::{Document, Edit, Position, Region, Session};
@@ -48,6 +49,11 @@ pub use objects::{
     face_image, focus_after, ghost_overlay, is_drawn, model_box, object_name, painted_box,
     place_block, previous_object_key, resolve_object_key, resolve_objects, root_props,
     unique_object_key,
+};
+pub use render::{
+    ISO_DEPTH, ISO_DIFFUSE, ISO_NORMAL, IsoMaps, ObjBundle, RENDER_LABEL, SceneSource,
+    SurfaceExport, bake_render, bake_view, export_surface_obj, render_surface_scene,
+    surface_obj_bundle, surface_scene,
 };
 pub use resize::{
     block_tip, links_legacy_faces, model_size_prompt, model_size_tip, needs_unify,
@@ -384,6 +390,29 @@ impl Session {
             depth::generate(sprite, key, frame)
         })
     }
+
+    /// Renders frame 0 at `yaw` and `pitch` with the fixed bake view and writes the Depth,
+    /// Normal and Diffuse maps into the `Iso_` layers on frame 0, as one undo step. A missing
+    /// layer is added on top. Refused unless the sprite is RGBA.
+    pub fn bake_surface_render(&mut self, yaw: i32, pitch: i32) -> Result<Option<Edit>> {
+        let maps = render::bake_render(self.sprite(), yaw, pitch)?;
+        self.edit_surfaces(RENDER_LABEL, |sprite| {
+            render::write_iso_layers(sprite, 0, &maps, IsoMaps::ALL)
+        })
+    }
+
+    /// Writes the preview's `maps` into the chosen `Iso_` layers on `frame`, as one undo step.
+    /// None chosen writes all three. Refused unless the sprite is RGBA.
+    pub fn bake_surface_maps(
+        &mut self,
+        frame: u16,
+        maps: &RenderMaps,
+        chosen: IsoMaps,
+    ) -> Result<Option<Edit>> {
+        self.edit_surfaces(RENDER_LABEL, |sprite| {
+            render::write_iso_layers(sprite, frame, maps, chosen)
+        })
+    }
 }
 
 impl Document {
@@ -514,5 +543,22 @@ impl Document {
     pub fn generate_depth_from_base(&mut self, key: &str, frame: u16) -> Result<Option<Edit>> {
         self.finish();
         self.session_mut().generate_depth_from_base(key, frame)
+    }
+
+    /// See [`Session::bake_surface_render`].
+    pub fn bake_surface_render(&mut self, yaw: i32, pitch: i32) -> Result<Option<Edit>> {
+        self.finish();
+        self.session_mut().bake_surface_render(yaw, pitch)
+    }
+
+    /// See [`Session::bake_surface_maps`].
+    pub fn bake_surface_maps(
+        &mut self,
+        frame: u16,
+        maps: &RenderMaps,
+        chosen: IsoMaps,
+    ) -> Result<Option<Edit>> {
+        self.finish();
+        self.session_mut().bake_surface_maps(frame, maps, chosen)
     }
 }
