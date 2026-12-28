@@ -618,6 +618,98 @@ impl Sprite {
         self.rebuild_smart_object_cels(layer, source, updated, Some(&old))
     }
 
+    /// Draws host frame `frame` of Smart Object `layer` again as an
+    /// unlinked cel, from source frame `linked` or else the frame it maps
+    /// to; cels linked to it keep their pixels. A frame cleared after the
+    /// layer had cels stays cleared. `false` when nothing was drawn.
+    pub fn render_smart_object_frame(
+        &mut self,
+        layer: LayerId,
+        frame: u16,
+        source: &Self,
+        linked: Option<u16>,
+    ) -> Result<bool> {
+        let mut object = self
+            .layer(layer)
+            .and_then(crate::Layer::smart_object_data)
+            .ok_or(Error::Invalid("missing Smart Object layer"))?
+            .clone();
+        if usize::from(frame) >= self.frames().len() {
+            return Ok(false);
+        }
+        let Some(mapped) = linked.or_else(|| object.map_frame(frame, source)) else {
+            return Ok(false);
+        };
+        if usize::from(mapped) >= source.frames().len() {
+            return Ok(false);
+        }
+        let existing = self.cel(frame, layer).cloned();
+        let initialized =
+            object.had_cels || self.frames().iter().any(|frame| frame.cel(layer).is_some());
+        if existing.is_none() && initialized && !object.pending_frames.contains(&frame) {
+            return Ok(false);
+        }
+        let image = source.render(mapped, None, false)?;
+        let image = self.import_cel_image(
+            frame,
+            &image,
+            IndexedPalette {
+                palette: source.palette(mapped),
+                transparent: source.transparent,
+                background: false,
+            },
+        )?;
+        let Some(rendered) = render_transformed(
+            &image,
+            &object.frame_transform(frame),
+            Quality::RotSprite,
+            u32::from(self.transparent),
+        )?
+        else {
+            return Ok(false);
+        };
+        let position = |value: i32| {
+            i16::try_from(value)
+                .map_err(|_| Error::Invalid("Smart Object cel position is out of range"))
+        };
+        let mut cel = Cel::image(rendered.image);
+        (cel.x, cel.y) = (position(rendered.x)?, position(rendered.y)?);
+        if let Some(old) = &existing {
+            cel.z = old.z;
+            cel.opacity = old.opacity;
+            cel.user_data.clone_from(&old.user_data);
+        }
+        let mut detached = Vec::new();
+        for other in 0..self.frames().len() as u16 {
+            if self
+                .cel(other, layer)
+                .is_some_and(|cel| cel.data == CelData::Link(frame))
+            {
+                let image = self.image(other, layer).expect("valid linked cel").clone();
+                detached.push((other, image));
+            }
+        }
+        for (other, image) in detached {
+            let cel = self.frames[usize::from(other)]
+                .cels
+                .get_mut(&layer)
+                .expect("linked cel exists");
+            cel.data = CelData::Pixels(image);
+        }
+        self.frames[usize::from(frame)].cels.insert(layer, cel);
+        object.pending_frames.remove(&frame);
+        object.had_cels = true;
+        object.source_size = (u32::from(source.width), u32::from(source.height));
+        let stored = self
+            .layers
+            .iter_mut()
+            .find(|entry| entry.id() == layer)
+            .and_then(crate::Layer::smart_object_data_mut)
+            .expect("Smart Object still exists");
+        *stored = object;
+        Ok(true)
+    }
+
     /// Turns or mirrors the transforms of every Smart Object, locked ones
     /// included, with a canvas that was `canvas` pixels before the change;
     /// the cels are left as they are.

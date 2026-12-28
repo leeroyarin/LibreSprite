@@ -10,12 +10,14 @@ mod tools;
 use crate::Result;
 use grants::Grants;
 use pixelee_codecs::Project;
-use pixelee_core::Sprite;
+use pixelee_core::{SmartObject, Sprite};
 use pixelee_editor::commands::smart_object::{SmartTransform, TransformFields, TransformScope};
-use pixelee_editor::smart_object::{NativeFiles, SourceCache, Sources};
+use pixelee_editor::smart_object::{
+    LinkStatus, NativeFiles, SourceCache, SourceFiles, Sources, link_status, resolve_source_path,
+};
 use pixelee_editor::tools::Brush;
 use pixelee_editor::{Document, Edit};
-use pixelee_scripting::{Access, EditHost, RangeEdit, RangeRequest};
+use pixelee_scripting::{Access, EditHost, LoadedSource, RangeEdit, RangeRequest, SourceLink};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
@@ -283,6 +285,50 @@ impl EditHost for StudioEdits {
         result.map_err(|error| error.to_string())?;
         Ok((document.session().revision() > 0).then(|| document.sprite().clone()))
     }
+
+    fn smart_source(&mut self, object: &SmartObject) -> std::result::Result<LoadedSource, String> {
+        let path = resolve_source_path(object, self.folder.as_deref(), &NativeFiles);
+        self.cache
+            .source(&path, &NativeFiles)
+            .map_err(|error| error.to_string())
+    }
+
+    fn reload_smart_source(
+        &mut self,
+        object: &SmartObject,
+    ) -> std::result::Result<LoadedSource, String> {
+        let path = resolve_source_path(object, self.folder.as_deref(), &NativeFiles);
+        self.cache
+            .reload(&path, &NativeFiles)
+            .map_err(|error| error.to_string())
+    }
+
+    fn smart_link(&mut self, object: &SmartObject) -> Option<SourceLink> {
+        Some(
+            match link_status(object, self.folder.as_deref(), &NativeFiles) {
+                LinkStatus::Linked => SourceLink::Linked,
+                LinkStatus::Outdated => SourceLink::Outdated,
+                LinkStatus::Missing => SourceLink::Missing,
+                LinkStatus::Broken => SourceLink::Broken,
+            },
+        )
+    }
+
+    fn same_file(&mut self, first: &str, second: &str) -> bool {
+        grants::canonical(Path::new(first)) == grants::canonical(Path::new(second))
+    }
+
+    fn resolve_link_path(&mut self, path: &str) -> String {
+        let canonical = grants::canonical(Path::new(path));
+        if NativeFiles
+            .info(&canonical)
+            .is_some_and(|info| info.is_file)
+        {
+            canonical.display().to_string()
+        } else {
+            path.to_owned()
+        }
+    }
 }
 
 /// A pencil stroke through `points`, replayed by the document on its range.
@@ -358,6 +404,91 @@ mod tests {
         assert!(document.undo().is_none());
         assert!(document.redo().is_some());
         assert_eq!(document.sprite(), &committed);
+    }
+
+    #[test]
+    fn smart_object_scripts_load_link_and_refresh_sources_from_disk() {
+        use pixelee_core::{Cel, Layer};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_string_lossy().replace('\\', "/");
+        let mut source = Sprite::empty(2, 2, Depth::Rgba).unwrap();
+        let art = source.add_layer(Layer::image("Art"), 0).unwrap();
+        for (frame, color) in [[255, 0, 0, 255], [0, 255, 0, 255]].iter().enumerate() {
+            source.append_frame(100).unwrap();
+            let mut image = Image::blank(2, 2, Depth::Rgba, 0).unwrap();
+            image.fill_pixel(color);
+            source
+                .set_cel(frame as u16, art, Cel::image(image))
+                .unwrap();
+        }
+        let source_path = dir.path().join("src.aseprite");
+        Project::new(source).save(&source_path).unwrap();
+
+        let mut host = Sprite::empty(4, 4, Depth::Rgba).unwrap();
+        for _ in 0..3 {
+            host.append_frame(100).unwrap();
+        }
+        let object = SmartObject::new(source_path.to_string_lossy());
+        let layer = host
+            .add_layer(Layer::smart_object("Obj", object), 0)
+            .unwrap();
+        let mut document = Document::new(Project::new(host.clone()));
+        let host_file = dir.path().join("host.aseprite");
+        let script = dir.path().join("smart.js");
+        fs::write(
+            &script,
+            format!(
+                r#"
+                const obj = sprite.layer(0);
+                const same = (a, e, what) => {{
+                    if (JSON.stringify(a) !== JSON.stringify(e))
+                        throw new Error(what + ": " + JSON.stringify(a));
+                }};
+                same(obj.linkStatus, "Outdated", "never loaded");
+                same(obj.isDiskFileNewer, true, "newer");
+                same(obj.linkedFrameCount, 2, "source frames");
+                same(obj.refreshSmartObject(), true, "first load");
+                same(obj.linkStatus, "Linked", "loaded");
+                same(obj.refreshSmartObject(), [false, "No changes detected on disk"], "unchanged");
+                same(obj.syncTimeline(), 3, "a cel per frame");
+                same(obj.mapTimelineFrame(3), 1, "loops");
+                let refused = "";
+                try {{ obj.sourcePath = "{folder}/host.aseprite"; }} catch (e) {{ refused = e.message; }}
+                same(refused, "Cannot link smart object to its own host document", "self link");
+                obj.sourcePath = "{folder}/sub/../missing.aseprite";
+                same(obj.linkStatus, "Missing", "missing");
+                same(obj.sourcePath, "{folder}/sub/../missing.aseprite", "kept as typed");
+                same(obj.refreshSmartObject(true), [false, "Linked file missing on disk"], "missing refresh");
+                obj.sourcePath = "{folder}/sub/../src.aseprite";
+                same(obj.linkStatus, "Linked", "relinked and loaded");
+                obj.scale = 2;
+                "#
+            ),
+        )
+        .unwrap();
+        let edit = run(
+            &script,
+            Some(&host_file),
+            Some(&mut document),
+            true,
+            BTreeMap::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(edit.revision, 1);
+        let sprite = document.sprite();
+        let object = sprite.layer(layer).unwrap().smart_object_data().unwrap();
+        assert_eq!(
+            object.filepath(),
+            grants::canonical(&source_path).display().to_string()
+        );
+        let red = sprite.image(0, layer).unwrap();
+        assert_eq!((red.width(), red.height()), (4, 4));
+        assert_eq!(red.pixel(0, 0), Some([255, 0, 0, 255].as_slice()));
+        let green = sprite.image(1, layer).unwrap();
+        assert_eq!(green.pixel(3, 3), Some([0, 255, 0, 255].as_slice()));
+        assert!(document.undo().is_some());
+        assert_eq!(document.sprite(), &host);
     }
 
     fn decode_png_data_url(url: &str) -> Vec<u8> {

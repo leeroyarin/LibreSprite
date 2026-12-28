@@ -10,6 +10,7 @@ mod permissions;
 mod platform;
 mod range;
 mod runtime;
+mod smart;
 mod sprite;
 mod steps;
 mod storage;
@@ -46,6 +47,7 @@ pub use platform::{
     ProcessRequest, Reply, Respond, ServeOptions, Server, ServerRequest, ServerResponse,
 };
 pub use range::{EditHost, RangeEdit, RangeRequest, SmartFields};
+pub use smart::{LoadedSource, SourceLink};
 pub use steps::Steps;
 pub use tools::{
     BrushOptions, Gesture, INK_IDS, Pointer, PointerEvent, TOOL_IDS, Text, ToolCall, ToolHost,

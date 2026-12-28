@@ -702,7 +702,9 @@ fn layer_object(context: &mut Context, position: usize) -> JsResult<JsValue> {
         Ok(count.into())
     });
 
-    Ok(ObjectInitializer::new(context)
+    let smart = crate::smart::parts(context, layer_id);
+    let mut builder = ObjectInitializer::new(context);
+    builder
         .accessor(
             js_string!("flags"),
             Some(get_flags),
@@ -796,9 +798,9 @@ fn layer_object(context: &mut Context, position: usize) -> JsResult<JsValue> {
             }),
             js_string!("createCel"),
             1,
-        )
-        .build()
-        .into())
+        );
+    crate::smart::extend(&mut builder, smart);
+    Ok(builder.build().into())
 }
 
 fn cel_object(context: &mut Context, site: Site) -> JsResult<JsValue> {

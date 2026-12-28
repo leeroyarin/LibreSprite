@@ -184,12 +184,12 @@ O10 adds `Watcher` in `pixelee-ui/src/smart_object_watch.rs`, with an injected c
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Script API | Check normal-layer nil link status, zero linked frames and the Smart Object status, disk freshness, isSmartObject and full transform snapshot. | `smart_object_script_read_properties_report_normal_and_smart_layers` | O13 | Ignored (awaiting O13) |
-| Script API | Test keyed and indexed vector forms and scalar arguments with both return accessors. Verify angle, flips, path alias and timestamp read/write. | `smart_object_script_scale_pivot_and_alias_forms_are_supported` | O13 | Ignored (awaiting O13) |
-| Script API | Exercise lowercase and capitalized mapping accessors, nil and invalid strings, valid modes and animation states. Record the normalization decision before fixing expected behavior. | `smart_object_script_mapping_accessors_follow_recorded_policy` | O13 | Ignored (awaiting O13) |
-| Script API | Exercise both positional signatures and supported pivot forms independently, booleans and omitted/nil arguments. Verify reset and translate with undo policy as recorded. | `smart_object_script_transform_forms_keep_unspecified_values` | O13 | Ignored (awaiting O13) |
-| Script API | Check renderCel success and failure, optional linked frame, renderAllCels, syncTimeline mode and count, and one-based mapTimelineFrame. | `smart_object_script_render_and_sync_return_documented_values` | O13 | Ignored (awaiting O13) |
-| Script API | Verify successful, unchanged, missing and non-Smart Object refresh with force on and off. Check scripted changes through the shared editor transaction once undo policy is recorded. | `smart_object_script_refresh_returns_boolean_and_detail` | O13 | Ignored (awaiting O13) |
+| Script API | Check normal-layer nil link status, zero linked frames and the Smart Object status, disk freshness, isSmartObject and full transform snapshot. | `smart_object_script_read_properties_report_normal_and_smart_layers` | O13 | Covered (`crates/pixelee-scripting/tests/smart_object_api.rs`) |
+| Script API | Test keyed and indexed vector forms and scalar arguments with both return accessors. Verify angle, flips, path alias and timestamp read/write. | `smart_object_script_scale_pivot_and_alias_forms_are_supported` | O13 | Covered (`crates/pixelee-scripting/tests/smart_object_api.rs`) |
+| Script API | Exercise lowercase and capitalized mapping accessors, nil and invalid strings, valid modes and animation states. Normalization decided: both kept as the original (question 20). | `smart_object_script_mapping_accessors_follow_recorded_policy` | O13 | Covered (`crates/pixelee-scripting/tests/smart_object_api.rs`) |
+| Script API | Exercise both positional signatures and supported pivot forms independently, booleans and omitted/nil arguments. Verify reset and translate; every change is part of the script's one undo step. | `smart_object_script_transform_forms_keep_unspecified_values` | O13 | Covered (`crates/pixelee-scripting/tests/smart_object_api.rs`) |
+| Script API | Check renderCel success and failure, optional linked frame, renderAllCels, syncTimeline mode and count, and one-based mapTimelineFrame. | `smart_object_script_render_and_sync_return_documented_values` | O13 | Covered (`crates/pixelee-scripting/tests/smart_object_api.rs`) |
+| Script API | Verify successful, unchanged, missing and non-Smart Object refresh with force on and off. Scripted changes join the script's one undo step. | `smart_object_script_refresh_returns_boolean_and_detail` | O13 | Covered (`crates/pixelee-scripting/tests/smart_object_api.rs`) |
 
 ## Multi-cel editing
 

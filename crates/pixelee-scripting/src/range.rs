@@ -3,13 +3,14 @@
 //! `app.range`: the Timeline range a script reads, sets and edits. Edits go
 //! through an [`EditHost`] so they share the frontends' edit path.
 
+use crate::smart::{LoadedSource, NO_SOURCES, SourceLink};
 use boa_engine::{
     Context, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string,
     object::{ObjectInitializer, builtins::JsArray},
     property::Attribute,
 };
 use pixelee_core::rotate::Flip;
-use pixelee_core::{CelRange, Layer, LayerId, RangeKind, Rgba, Sprite};
+use pixelee_core::{CelRange, Layer, LayerId, RangeKind, Rgba, SmartObject, Sprite};
 
 /// Black, LibreSprite's default background color.
 const BACKGROUND: Rgba = [0, 0, 0, 255];
@@ -71,12 +72,41 @@ pub struct RangeRequest<'a> {
     pub edit: &'a RangeEdit,
 }
 
-/// Runs range edits for a script. The studio implements it with the
-/// editor's commands.
+/// Runs range edits for a script and finds Smart Object sources. The
+/// studio implements it with the editor's commands and source cache.
 pub trait EditHost {
     /// The edited sprite, `None` when nothing changed, or why the edit
     /// failed.
     fn edit_range(&mut self, request: RangeRequest<'_>) -> Result<Option<Sprite>, String>;
+
+    /// The source `object` links to, from the cache when unchanged on disk.
+    fn smart_source(&mut self, object: &SmartObject) -> Result<LoadedSource, String> {
+        let _ = object;
+        Err(NO_SOURCES.to_owned())
+    }
+
+    /// The source `object` links to, read again from disk.
+    fn reload_smart_source(&mut self, object: &SmartObject) -> Result<LoadedSource, String> {
+        let _ = object;
+        Err(NO_SOURCES.to_owned())
+    }
+
+    /// How `object`'s linked file looks on disk; `None` when the host
+    /// cannot tell.
+    fn smart_link(&mut self, object: &SmartObject) -> Option<SourceLink> {
+        let _ = object;
+        None
+    }
+
+    /// The path a script typed, made canonical when it names a file.
+    fn resolve_link_path(&mut self, path: &str) -> String {
+        path.to_owned()
+    }
+
+    /// Whether two paths name the same file, whether or not it exists.
+    fn same_file(&mut self, first: &str, second: &str) -> bool {
+        first == second
+    }
 }
 
 pub(crate) fn build_range_object(context: &mut Context) -> JsResult<JsObject> {
