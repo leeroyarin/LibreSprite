@@ -37,16 +37,16 @@ Where aseprite2 names an environment variable `ASEPRITE_*`, the Rust port uses `
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Diff classes | Both pixels transparent gives transparent and counts nothing. | `version_diff_both_transparent_is_unchanged` | V02 | Ignored (awaiting V02) |
-| Diff classes | Identical pixels give gray (r + 2g + b) / 4 with alpha × 90 / 256, and count nothing. Check a fully opaque and a half-transparent pixel. | `version_diff_identical_is_dimmed_gray` | V02 | Ignored (awaiting V02) |
-| Diff classes | Transparent in the version and visible now is added, drawn (16, 245, 150). | `version_diff_added_pixel` | V02 | Ignored (awaiting V02) |
-| Diff classes | Visible in the version and transparent now is removed, drawn (255, 60, 90). | `version_diff_removed_pixel` | V02 | Ignored (awaiting V02) |
-| Diff classes | Visible in both with any channel different is modified, drawn (255, 190, 20). Cover a color change and an alpha-only change. | `version_diff_modified_pixel` | V02 | Ignored (awaiting V02) |
-| Counts | changed = added + removed + modified, and total = width × height of the compared area. | `version_diff_counts_are_consistent` | V02 | Ignored (awaiting V02) |
-| Sizes | Different sprite sizes compare over (max width, max height). Pixels outside a sprite count as transparent, so a grown canvas reports added pixels. | `version_diff_different_sizes_use_union_area` | V02 | Ignored (awaiting V02) |
-| Frames | The frame index is clamped per sprite: frame 5 of a 3-frame version compares its last frame. The result reports the compared frame (0-based) and both frame counts. | `version_diff_clamps_frame_per_sprite` | V02 | Ignored (awaiting V02) |
-| Flattening | Both frames are flattened with layer visibility, opacity and blend modes before comparing, so a hidden-layer change counts as no change. | `version_diff_compares_flattened_visible_result` | V02 | Ignored (awaiting V02) |
-| Color modes | Indexed and grayscale sprites compare by their rendered colors, including an indexed sprite compared with an RGB one. | `version_diff_compares_rendered_colors_across_modes` | V02 | Ignored (awaiting V02) |
+| Diff classes | Both pixels transparent gives transparent and counts nothing. | `version_diff_both_transparent_is_unchanged` | V02 | Covered |
+| Diff classes | Identical pixels give gray (r + 2g + b) / 4 with alpha × 90 / 256, and count nothing. Check a fully opaque and a half-transparent pixel. | `version_diff_identical_is_dimmed_gray` | V02 | Covered |
+| Diff classes | Transparent in the version and visible now is added, drawn (16, 245, 150). | `version_diff_added_pixel` | V02 | Covered |
+| Diff classes | Visible in the version and transparent now is removed, drawn (255, 60, 90). | `version_diff_removed_pixel` | V02 | Covered |
+| Diff classes | Visible in both with any channel different is modified, drawn (255, 190, 20). Cover a color change and an alpha-only change. | `version_diff_modified_pixel` | V02 | Covered |
+| Counts | changed = added + removed + modified, and total = width × height of the compared area. | `version_diff_counts_are_consistent` | V02 | Covered |
+| Sizes | Different sprite sizes compare over (max width, max height). Pixels outside a sprite count as transparent, so a grown canvas reports added pixels. | `version_diff_different_sizes_use_union_area` | V02 | Covered |
+| Frames | The frame index is clamped per sprite: frame 5 of a 3-frame version compares its last frame. The result reports the frame asked for (0-based, as the C++ `comparedFrame`), each sprite's clamped frame, and both frame counts. | `version_diff_clamps_frame_per_sprite` | V02 | Covered |
+| Flattening | Both frames are flattened with layer visibility, opacity and blend modes before comparing, so a hidden-layer change counts as no change. | `version_diff_compares_flattened_visible_result` | V02 | Covered |
+| Color modes | Indexed and grayscale sprites compare by their rendered colors, including an indexed sprite compared with an RGB one. | `version_diff_compares_rendered_colors_across_modes` | V02 | Covered |
 
 ### [V03](../tasks/V03.md) · Version commands and restore
 
