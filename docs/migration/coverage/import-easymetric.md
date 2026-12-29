@@ -213,9 +213,9 @@ Rows marked Decision needed refer to the numbered [open questions](../import-own
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| Bake destinations | Exercise pose vs sequence and New RGB Sprite vs Add to Active Sprite. Check output name, copied project, current frame vs append, invalid size/non-RGB/frame limit and unchanged state on error. | `model_bake_validates_and_places_destination_frames` | M06 | Ignored (awaiting M06) |
-| Bake history and tags | Verify named layers and separate outline, duration, Turntable/clip/Model Motion tags and unique suffixes. The result is one undo and reports the frame count. | `model_bake_produces_tagged_atomic_sequence` | M06 | Ignored (awaiting M06) |
-| Legacy outcome audit | Trace all 19 documented model test outcomes to M01–M06 cases, including density and skins, shadow variants, persistence/config, sample counts, outlines and undo. | `model_regression_suite_tracks_all_19_cases` | M06 | Ignored (awaiting M06) |
+| Bake destinations | Exercise pose vs sequence and New RGB Sprite vs Add to Active Sprite. Check output name, copied project, current frame vs append, invalid size/non-RGB/frame limit and unchanged state on error. | `model_bake_validates_and_places_destination_frames` | M06 | Covered |
+| Bake history and tags | Verify named layers and separate outline, duration, Turntable/clip/Model Motion tags and unique suffixes. The result is one undo and reports the frame count. | `model_bake_produces_tagged_atomic_sequence` | M06 | Covered |
+| Legacy outcome audit | Trace all 19 documented model test outcomes to M01–M06 cases, including density and skins, shadow variants, persistence/config, sample counts, outlines and undo. | `model_regression_suite_tracks_all_19_cases` | M06 | Covered. The test reads the crosswalk below and checks that each named test exists. |
 
 ## Model regression crosswalk
 
