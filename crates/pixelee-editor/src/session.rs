@@ -3,7 +3,7 @@
 use crate::{InkSource, TilePixelMode};
 use pixelee_codecs::{EncodedFile, Error, Project, Result};
 use pixelee_core::{
-    Cel, Depth, History, Image, InkPaint, Layer, LayerId, Rect, Rgba, Sprite, TileEntry,
+    Cel, Depth, History, Image, InkPaint, Layer, LayerId, Rect, Rgba, Selection, Sprite, TileEntry,
 };
 use std::collections::VecDeque;
 use std::io::{Seek, Write};
@@ -1029,6 +1029,17 @@ impl Session {
             layer.expect("pasting assigns a layer ID"),
             edit.expect("pasting changes the document"),
         ))
+    }
+
+    /// Replaces the selection without an undo step and without marking the document changed,
+    /// like the face mask of a studio panel. The next step starts from it, and undoing an
+    /// earlier step drops it. Ignored during a gesture.
+    pub fn set_selection_quietly(&mut self, selection: Selection) -> Option<Edit> {
+        if self.gesture.is_some() || *self.history.sprite.selection() == selection {
+            return None;
+        }
+        self.history.sprite.set_selection(selection);
+        Some(self.advance(Region::Metadata))
     }
 
     /// Commits a prepared document as one edit.

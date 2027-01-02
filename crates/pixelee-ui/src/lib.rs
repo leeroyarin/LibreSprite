@@ -14,6 +14,8 @@ mod desktop;
 #[cfg(feature = "desktop")]
 mod dialogs;
 #[cfg(feature = "desktop")]
+pub mod easymetric;
+#[cfg(feature = "desktop")]
 mod files;
 #[cfg(feature = "desktop")]
 pub mod frame_hook;

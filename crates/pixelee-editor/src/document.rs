@@ -18,7 +18,7 @@ use pixelee_codecs::{Project, Result};
 use pixelee_core::ink::wrap;
 use pixelee_core::{
     Brush, CelRange, CelRef, CelTarget, Depth, Image, Layer, LayerId, Mask, RangeKind, Rect, Rgba,
-    SelectionMode, Sprite, TileEntry, TiledMode,
+    Selection, SelectionMode, Sprite, TileEntry, TiledMode,
 };
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -226,6 +226,15 @@ impl Document {
         };
         self.select(command)
             .expect("setting or hiding a mask cannot fail");
+    }
+
+    /// Replaces the selection without an undo step, as a studio panel does with its face mask.
+    /// Ignored while a gesture is open.
+    pub fn set_selection_quietly(&mut self, selection: Selection) -> Option<Edit> {
+        if self.gesture_open() {
+            return None;
+        }
+        self.session.set_selection_quietly(selection)
     }
 
     /// Runs a selection command as its own undo step.
