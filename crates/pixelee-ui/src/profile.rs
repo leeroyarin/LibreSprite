@@ -5,6 +5,7 @@ use crate::{
     prefs::{NewSpriteProfile, Preferences, Theme},
 };
 use egui::{Key, Modifiers};
+use pixelee_editor::tools::{Dynamics, DynamicsSource, Threshold};
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -21,6 +22,10 @@ pub struct Profile {
     pub(crate) pointer_shortcuts: Vec<PointerShortcut>,
     pub(crate) bindings: crate::prefs::Bindings,
     pub(crate) legacy: legacy::Ini,
+    /// Each freehand brush tool's dynamics, by tool ID.
+    pub(crate) tool_dynamics: Value,
+    /// Whether a dynamics change applies to every freehand brush tool.
+    pub(crate) same_dynamics: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -131,6 +136,10 @@ impl Profile {
         };
         let (shortcuts, pointer_shortcuts) = read_shortcuts(&path.join("user.aseprite-keys"))?;
         Ok(Self {
+            tool_dynamics: settings["tool_dynamics"].clone(),
+            same_dynamics: settings["dynamics_same_in_all_tools"]
+                .as_bool()
+                .unwrap_or(true),
             bindings: bindings_from_settings(&settings)?,
             shortcuts,
             pointer_shortcuts,
@@ -226,6 +235,33 @@ impl Profile {
         )
     }
 
+    /// Gives `tool` its saved dynamics, or the defaults when none were saved.
+    pub(crate) fn apply_dynamics(&self, tool: &mut dyn pixelee_editor::Tool) {
+        let saved = &self.tool_dynamics[tool.id()];
+        if let Some(target) = tool.settings().dynamics {
+            *target = dynamics_from_json(saved);
+        }
+    }
+
+    /// Saves the dynamics of every tool that has them.
+    pub(crate) fn save_dynamics(
+        &self,
+        tools: &mut [Box<dyn pixelee_editor::Tool>],
+        same: bool,
+    ) -> Result<()> {
+        let mut saved = serde_json::Map::new();
+        for tool in tools {
+            let id = tool.id();
+            if let Some(dynamics) = tool.settings().dynamics {
+                saved.insert(id.to_owned(), dynamics_to_json(dynamics));
+            }
+        }
+        let mut settings: Value = serde_json::from_slice(&read(&self.path.join("settings.json"))?)?;
+        settings["tool_dynamics"] = Value::Object(saved);
+        settings["dynamics_same_in_all_tools"] = json!(same);
+        write(&self.path, &settings)
+    }
+
     pub(crate) fn save_preferences(
         &self,
         prefs: Preferences,
@@ -236,6 +272,69 @@ impl Profile {
         settings["command_shortcuts"] = serde_json::to_value(bindings)?;
         write(&self.path, &settings)
     }
+}
+
+fn source_key(source: DynamicsSource) -> &'static str {
+    match source {
+        DynamicsSource::Off => "off",
+        DynamicsSource::Pressure => "pressure",
+        DynamicsSource::Velocity => "velocity",
+    }
+}
+
+fn dynamics_to_json(dynamics: &Dynamics) -> Value {
+    let threshold = |threshold: Threshold| json!([threshold.low(), threshold.high()]);
+    json!({
+        "stabilizer": dynamics.stabilizer(),
+        "stabilizer_distance": dynamics.stabilizer_distance(),
+        "size": source_key(dynamics.size()),
+        "angle": source_key(dynamics.angle()),
+        "gradient": source_key(dynamics.gradient()),
+        "pressure_threshold": threshold(dynamics.pressure_threshold()),
+        "velocity_threshold": threshold(dynamics.velocity_threshold()),
+        "min_size": dynamics.min_size(),
+        "min_angle": dynamics.min_angle(),
+    })
+}
+
+/// Reads saved dynamics; missing or unreadable values keep their defaults.
+fn dynamics_from_json(value: &Value) -> Dynamics {
+    let mut dynamics = Dynamics::default();
+    let source = |key: &str, default: DynamicsSource| match value[key].as_str() {
+        Some("off") => DynamicsSource::Off,
+        Some("pressure") => DynamicsSource::Pressure,
+        Some("velocity") => DynamicsSource::Velocity,
+        _ => default,
+    };
+    let threshold =
+        |key: &str, default: Threshold| match (value[key][0].as_f64(), value[key][1].as_f64()) {
+            (Some(low), Some(high)) => Threshold::new(low as f32, high as f32),
+            _ => default,
+        };
+    if let Some(on) = value["stabilizer"].as_bool() {
+        dynamics.set_stabilizer(on);
+    }
+    if let Some(distance) = value["stabilizer_distance"].as_u64() {
+        dynamics.set_stabilizer_distance(u16::try_from(distance).unwrap_or(u16::MAX));
+    }
+    dynamics.set_size(source("size", dynamics.size()));
+    dynamics.set_angle(source("angle", dynamics.angle()));
+    dynamics.set_gradient(source("gradient", dynamics.gradient()));
+    dynamics.set_pressure_threshold(threshold(
+        "pressure_threshold",
+        dynamics.pressure_threshold(),
+    ));
+    dynamics.set_velocity_threshold(threshold(
+        "velocity_threshold",
+        dynamics.velocity_threshold(),
+    ));
+    if let Some(size) = value["min_size"].as_u64() {
+        dynamics.set_min_size(u16::try_from(size).unwrap_or(u16::MAX));
+    }
+    if let Some(angle) = value["min_angle"].as_i64() {
+        dynamics.set_min_angle(angle.clamp(-360, 360) as i32);
+    }
+    dynamics
 }
 
 /// Exports v1-compatible pointer overrides and preserves existing XML records.
@@ -1233,6 +1332,8 @@ fn preferences_round_trip_without_losing_unrelated_profile_data() {
         pointer_shortcuts: Vec::new(),
         bindings: Default::default(),
         legacy: Default::default(),
+        tool_dynamics: Value::Null,
+        same_dynamics: true,
     };
     write(path.path(), &json!({"future_setting": ["retained"]})).unwrap();
     let prefs = Preferences {
@@ -1921,4 +2022,49 @@ fn action_key_file_replaces_and_disables_recognized_modifiers() {
         actions(&xml, LockAxis),
         [action_modifier_shortcut(LockAxis, "F7").unwrap()]
     );
+}
+
+#[cfg(test)]
+#[test]
+fn dynamics_json_round_trips_and_falls_back_to_defaults() {
+    let mut dynamics = Dynamics::default();
+    dynamics.set_stabilizer(true);
+    dynamics.set_stabilizer_distance(20);
+    dynamics.set_size(DynamicsSource::Pressure);
+    dynamics.set_angle(DynamicsSource::Velocity);
+    dynamics.set_gradient(DynamicsSource::Pressure);
+    dynamics.set_pressure_threshold(Threshold::new(0.25, 0.5));
+    dynamics.set_velocity_threshold(Threshold::new(0.125, 0.75));
+    dynamics.set_min_size(3);
+    dynamics.set_min_angle(-45);
+    let saved = dynamics_to_json(&dynamics);
+    assert_eq!(saved["size"], "pressure");
+    assert_eq!(saved["angle"], "velocity");
+    assert_eq!(saved["stabilizer_distance"], 20);
+    assert_eq!(dynamics_from_json(&saved), dynamics);
+    assert_eq!(dynamics_from_json(&json!({})), Dynamics::default());
+    let off = dynamics_from_json(&json!({"size": "off", "angle": "tilt"}));
+    assert_eq!(
+        (off.size(), off.angle()),
+        (DynamicsSource::Off, DynamicsSource::Off)
+    );
+
+    let odd = dynamics_from_json(&json!({
+        "stabilizer": "yes",
+        "stabilizer_distance": 100000,
+        "min_size": 0,
+        "min_angle": -999,
+        "pressure_threshold": [0.5, "high"],
+        "velocity_threshold": [0.75, 0.25],
+    }));
+    assert!(!odd.stabilizer());
+    assert_eq!(odd.stabilizer_distance(), 64);
+    assert_eq!((odd.min_size(), odd.min_angle()), (1, -180));
+    assert_eq!(odd.pressure_threshold(), Threshold::default());
+    assert_eq!(odd.velocity_threshold(), Threshold::new(0.25, 0.75));
+    let large = dynamics_from_json(&json!({"min_size": 70000, "min_angle": 999}));
+    assert_eq!((large.min_size(), large.min_angle()), (256, 180));
+    // A value past the i32 range is clamped, not wrapped.
+    let huge = dynamics_from_json(&json!({"min_angle": 4_294_967_116_i64}));
+    assert_eq!(huge.min_angle(), 180);
 }

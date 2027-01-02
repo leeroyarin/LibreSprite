@@ -24,6 +24,7 @@ pub struct ToolPreset {
     pub id: &'static str,
     pub brush: Option<Brush>,
     pub freehand: Option<FreehandAlgorithm>,
+    pub dynamics: Option<super::Dynamics>,
     pub ink: Option<PresetInk>,
     pub tolerance: Option<u8>,
 }
@@ -36,6 +37,7 @@ impl ToolPreset {
             id,
             brush: settings.brush.map(|brush| brush.clone()),
             freehand: settings.freehand.map(|freehand| *freehand),
+            dynamics: settings.dynamics.map(|dynamics| *dynamics),
             ink: settings.ink.map(|ink| match ink {
                 ToolInk::Paint(options) => PresetInk::Paint(*options),
                 ToolInk::Effect(opacity) => PresetInk::Effect(*opacity),
@@ -52,6 +54,9 @@ impl ToolPreset {
         }
         if let (Some(target), Some(freehand)) = (settings.freehand, self.freehand) {
             *target = freehand;
+        }
+        if let (Some(target), Some(dynamics)) = (settings.dynamics, self.dynamics) {
+            *target = dynamics;
         }
         match (settings.ink, self.ink) {
             (Some(ToolInk::Paint(target)), Some(PresetInk::Paint(options))) => *target = options,
@@ -130,6 +135,10 @@ mod tests {
         let settings = pencil.settings();
         *settings.brush.unwrap() = Brush::new(BrushType::Square, 5, 0);
         *settings.freehand.unwrap() = FreehandAlgorithm::Dots;
+        let mut dynamics = crate::tools::Dynamics::default();
+        dynamics.set_size(crate::tools::DynamicsSource::Pressure);
+        dynamics.set_stabilizer(true);
+        *settings.dynamics.unwrap() = dynamics;
         let Some(ToolInk::Paint(ink)) = settings.ink else {
             panic!("the pencil has a paint ink");
         };
@@ -154,6 +163,7 @@ mod tests {
         let brush = settings.brush.unwrap();
         assert_eq!((brush.kind(), brush.size()), (BrushType::Square, 5));
         assert_eq!(*settings.freehand.unwrap(), FreehandAlgorithm::Dots);
+        assert_eq!(pencil.dynamics(), dynamics);
         let mut bucket = PaintBucket::default();
         presets.apply(&mut bucket);
         assert_eq!(bucket.tolerance(), 40);
@@ -161,6 +171,7 @@ mod tests {
         let mut eraser = BrushTool::eraser();
         presets.apply(&mut eraser);
         assert_eq!(eraser.settings().brush.unwrap().size(), 1);
+        assert_eq!(eraser.dynamics(), crate::tools::Dynamics::default());
     }
 
     #[test]

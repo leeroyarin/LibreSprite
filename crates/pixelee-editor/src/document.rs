@@ -8,8 +8,8 @@ use crate::commands::select::SelectCommand;
 use crate::commands::transform::{
     Flip, Handle, MovingPixels, RotationAlgorithm, Transformation, Turn,
 };
-use crate::tools::Symmetry;
 use crate::tools::replay::{Pointer, Replay, Step, replays};
+use crate::tools::{Sensor, Symmetry};
 use crate::{
     Button, Command, Edit, Modifiers, Point, Position, ScriptEdit, Session, TilePixelMode,
     TilemapMode, Tool, ToolContext,
@@ -37,6 +37,7 @@ pub struct Document {
     modifiers: Modifiers,
     background: Rgba,
     button: Button,
+    sensor: Sensor,
     shade: Vec<u8>,
     symmetry: Symmetry,
     tiled: TiledMode,
@@ -93,6 +94,7 @@ impl Document {
             modifiers: Modifiers::default(),
             background: [0, 0, 0, 255],
             button: Button::Primary,
+            sensor: Sensor::default(),
             shade: Vec::new(),
             symmetry: Symmetry::default(),
             tiled: TiledMode::default(),
@@ -314,6 +316,15 @@ impl Document {
     /// The pointer button of the following gestures.
     pub fn set_button(&mut self, button: Button) {
         self.button = button;
+    }
+
+    /// The pen pressure and pointer velocity of the next pointer events.
+    pub fn set_sensor(&mut self, sensor: Sensor) {
+        self.sensor = sensor;
+    }
+
+    pub fn sensor(&self) -> Sensor {
+        self.sensor
     }
 
     /// The palette indices that the shading ink steps through.
@@ -541,7 +552,7 @@ impl Document {
     }
 
     fn record(&mut self, pointer: Pointer, at: Position, color: Rgba) {
-        let modifiers = self.modifiers;
+        let (modifiers, sensor) = (self.modifiers, self.sensor);
         if let Some(Gesture::Tool {
             stroke: Some(stroke),
             ..
@@ -552,6 +563,7 @@ impl Document {
                 at,
                 color,
                 modifiers,
+                sensor,
             });
         }
     }
@@ -592,6 +604,7 @@ impl Document {
                     context.layer = Some(target.layer);
                     context.rendered = frames.get(&target.frame);
                     context.modifiers = step.modifiers;
+                    context.sensor = step.sensor;
                     match step.pointer {
                         Pointer::Press { continues } => {
                             context.continues = continues;
@@ -1446,6 +1459,7 @@ impl Document {
             tilemap_mode: self.tilemap_mode,
             fg_tile: self.fg_tile,
             bg_tile: self.bg_tile,
+            sensor: self.sensor,
         }
     }
 

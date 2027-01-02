@@ -41,7 +41,7 @@ Abbreviations in the Docs column:
 | Rounded rectangles; rotating rectangles and ellipses | RN13, RN12 | Missing | Corner radius. Rotation. Filled vs outline. | editor | P27 |
 | Symmetry: mid-pixel axis and reset to view center | D/symmetry, RN11, RN12, RN13 | Partial and wider than Aseprite (`src/app/tools/symmetry.h`). Missing the mid-pixel axis and reset to view center. | Each axis alone and combined. Axis on a pixel edge vs center. Dragging the handles. Reset to sprite vs view center. | editor, ui | E04 |
 | Tiled mode selection moves | D/tiled-mode, RN13 | Partial. Selection moves do not wrap. | Each axis. Strokes across an edge. Moving a selection. | editor | E04 |
-| Pressure and velocity dynamics; stabilizer | D/dynamics, RN12, RN13 | Partial. Pressure scales size only. | Pressure vs velocity per row. Size, angle and gradient rows. Thresholds. Min and max. Stabilizer on and off. Mouse vs pen. | editor, ui | P25 |
+| Pressure and velocity dynamics; stabilizer | D/dynamics, RN12, RN13 | Implemented in P25 from the public docs: Size, Angle and Gradient rows with Pressure or Velocity, thresholds, minimums, the stabilizer and "Same in all tools"; the observe-first points (8) are recorded decisions. | Pressure vs velocity per row. Size, angle and gradient rows. Thresholds. Min and max. Stabilizer on and off. Mouse vs pen. | editor, ui | P25 |
 | Custom brush flip, rotate and grid snapping | D/brushes, RN13 | Partial. Slots and pattern alignment exist. | Each pattern alignment. Saved brush parameters. Lock and unlock a slot. Flip X, Y, D and rotate. | editor, ui | P27 |
 | Paint bucket 8-connected mode | RN12 | Missing | 4- vs 8-connected, crossed with contiguous on and off and stop-at-grid. | editor | P27 |
 

@@ -22,6 +22,7 @@ pub(crate) struct Step {
     pub at: Position,
     pub color: Rgba,
     pub modifiers: Modifiers,
+    pub sensor: super::Sensor,
 }
 
 /// The recorded steps of a range paint gesture and the cel it paints live.
@@ -126,6 +127,7 @@ mod tests {
             at: (x, 0),
             color: [0; 4],
             modifiers: Modifiers::default(),
+            sensor: Default::default(),
         }
     }
 

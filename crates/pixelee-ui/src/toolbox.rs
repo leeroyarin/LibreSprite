@@ -10,7 +10,9 @@ use egui::{
 use pixelee_codecs::png_codec;
 use pixelee_core::floodfill::Connectivity;
 use pixelee_core::{Brush, BrushTransform, BrushType, FreehandAlgorithm, InkType, brush::MAX_SIZE};
-use pixelee_editor::tools::Rotation;
+use pixelee_editor::tools::{
+    Dynamics, DynamicsSource, MIN_ANGLE, Rotation, STABILIZER_DISTANCE, Threshold,
+};
 use pixelee_editor::{Document, Tool, ToolGroup, ToolInk};
 use quick_xml::{Reader, events::Event};
 
@@ -131,7 +133,15 @@ pub(crate) fn select(ui: &mut Ui, tools: &[Box<dyn Tool>], current: usize) -> Op
     (selected != current).then_some(selected)
 }
 
-pub(crate) fn context(ui: &mut Ui, tool: &mut dyn Tool, doc: &mut Document) {
+/// Shows the current tool's settings. Returns the tool's new dynamics when
+/// the Dynamics popup changed them.
+pub(crate) fn context(
+    ui: &mut Ui,
+    tool: &mut dyn Tool,
+    doc: &mut Document,
+    same_dynamics: &mut bool,
+) -> Option<Dynamics> {
+    let mut changed = None;
     ui.add_enabled_ui(!doc.in_tool_gesture(), |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.strong(tool.label());
@@ -158,6 +168,11 @@ pub(crate) fn context(ui: &mut Ui, tool: &mut dyn Tool, doc: &mut Document) {
                         (FreehandAlgorithm::Dots, "Dots"),
                     ],
                 );
+            }
+            if let Some(dynamics) = settings.dynamics
+                && dynamics_controls(ui, dynamics, same_dynamics)
+            {
+                changed = Some(*dynamics);
             }
             let paints = settings.ink.is_some();
             match settings.ink {
@@ -207,6 +222,142 @@ pub(crate) fn context(ui: &mut Ui, tool: &mut dyn Tool, doc: &mut Document) {
             }
         });
     });
+    changed
+}
+
+/// A row's sensor after its `choice` button is pressed: the selected
+/// sensor turns the row off.
+fn toggled(current: DynamicsSource, choice: DynamicsSource) -> DynamicsSource {
+    if current == choice {
+        DynamicsSource::Off
+    } else {
+        choice
+    }
+}
+
+/// A threshold from whole percentages.
+fn percent_threshold(low: u8, high: u8) -> Threshold {
+    Threshold::new(f32::from(low) / 100.0, f32::from(high) / 100.0)
+}
+
+fn percent(value: f32) -> u8 {
+    (value * 100.0).round() as u8
+}
+
+/// The Dynamics popup. Returns whether it changed `dynamics`.
+fn dynamics_controls(ui: &mut Ui, dynamics: &mut Dynamics, same: &mut bool) -> bool {
+    let before = *dynamics;
+    let button = Button::new("Dynamics").selected(dynamics.uses_sensor());
+    let config = egui::containers::menu::MenuConfig::new()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let (response, _) = egui::containers::menu::MenuButton::from_button(button)
+        .config(config)
+        .ui(ui, |ui| {
+            ui.horizontal(|ui| {
+                let mut on = dynamics.stabilizer();
+                if ui.checkbox(&mut on, "Stabilizer").changed() {
+                    dynamics.set_stabilizer(on);
+                }
+                let mut distance = dynamics.stabilizer_distance();
+                let field = DragValue::new(&mut distance)
+                    .range(STABILIZER_DISTANCE)
+                    .suffix(" px");
+                if ui
+                    .add_enabled(on, field)
+                    .on_hover_text("How far the stroke trails the pointer")
+                    .changed()
+                {
+                    dynamics.set_stabilizer_distance(distance);
+                }
+            });
+            ui.separator();
+            type Row = (
+                &'static str,
+                DynamicsSource,
+                fn(&mut Dynamics, DynamicsSource),
+            );
+            let rows: [Row; 3] = [
+                ("Size", dynamics.size(), Dynamics::set_size),
+                ("Angle", dynamics.angle(), Dynamics::set_angle),
+                ("Gradient", dynamics.gradient(), Dynamics::set_gradient),
+            ];
+            egui::Grid::new("dynamics_rows").show(ui, |ui| {
+                for (label, current, set) in rows {
+                    ui.label(label);
+                    for (choice, name) in [
+                        (DynamicsSource::Pressure, "Pressure"),
+                        (DynamicsSource::Velocity, "Velocity"),
+                    ] {
+                        if ui.selectable_label(current == choice, name).clicked() {
+                            set(dynamics, toggled(current, choice));
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.separator();
+            ui.label("Sensor threshold");
+            egui::Grid::new("dynamics_thresholds").show(ui, |ui| {
+                type ThresholdRow = (&'static str, Threshold, fn(&mut Dynamics, Threshold));
+                let thresholds: [ThresholdRow; 2] = [
+                    (
+                        "Pressure",
+                        dynamics.pressure_threshold(),
+                        Dynamics::set_pressure_threshold,
+                    ),
+                    (
+                        "Velocity",
+                        dynamics.velocity_threshold(),
+                        Dynamics::set_velocity_threshold,
+                    ),
+                ];
+                for (label, threshold, set) in thresholds {
+                    ui.label(label);
+                    let (mut low, mut high) = (percent(threshold.low()), percent(threshold.high()));
+                    let low_changed = ui
+                        .add(DragValue::new(&mut low).range(0..=high).suffix("%"))
+                        .on_hover_text("Input at or below this gives the minimum")
+                        .changed();
+                    let high_changed = ui
+                        .add(DragValue::new(&mut high).range(low..=100).suffix("%"))
+                        .on_hover_text("Input at or above this gives the maximum")
+                        .changed();
+                    if low_changed || high_changed {
+                        set(dynamics, percent_threshold(low, high));
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.separator();
+            egui::Grid::new("dynamics_minimums").show(ui, |ui| {
+                ui.label("Minimum size");
+                let mut size = dynamics.min_size();
+                if ui
+                    .add(DragValue::new(&mut size).range(1..=MAX_SIZE).suffix(" px"))
+                    .on_hover_text("The size at the lowest input; the brush size is the maximum")
+                    .changed()
+                {
+                    dynamics.set_min_size(size);
+                }
+                ui.end_row();
+                ui.label("Minimum angle");
+                let mut angle = dynamics.min_angle();
+                if ui
+                    .add(DragValue::new(&mut angle).range(MIN_ANGLE).suffix("°"))
+                    .on_hover_text("The angle at the lowest input; the brush angle is the maximum")
+                    .changed()
+                {
+                    dynamics.set_min_angle(angle);
+                }
+                ui.end_row();
+            });
+            ui.label("The gradient goes from the background to the foreground color.");
+            ui.separator();
+            ui.checkbox(same, "Same in all tools")
+                .on_hover_text("Apply changes to the pencil, eraser, blur and jumble tools");
+        });
+    response.on_hover_text("Pressure and velocity dynamics, and the stabilizer");
+    *dynamics != before
 }
 
 fn brush_controls(ui: &mut Ui, brush: &mut Brush) {
@@ -375,7 +526,7 @@ mod tests {
         for index in 0..tools.len() {
             let mut frame = egui.run_ui(egui::RawInput::default(), |ui| {
                 assert!(select(ui, &tools, index).is_none());
-                context(ui, tools[index].as_mut(), &mut doc);
+                context(ui, tools[index].as_mut(), &mut doc, &mut true);
             });
             frame.textures_delta.clear();
         }
@@ -509,5 +660,110 @@ mod tests {
         let ellipse = &mut tools::ShapeTool::ellipse();
         assert!(ellipse.settings().corner_radius.is_none());
         assert!(ellipse.settings().shape_angle.is_some());
+    }
+
+    #[test]
+    fn dynamics_rows_toggle_and_thresholds_use_percentages() {
+        use pixelee_editor::tools::DynamicsSource::{Off, Pressure, Velocity};
+        assert_eq!(toggled(Off, Pressure), Pressure);
+        assert_eq!(toggled(Off, Velocity), Velocity);
+        assert_eq!(toggled(Pressure, Pressure), Off);
+        assert_eq!(toggled(Pressure, Velocity), Velocity);
+        assert_eq!(toggled(Velocity, Velocity), Off);
+        assert_eq!(toggled(Velocity, Pressure), Pressure);
+        let threshold = percent_threshold(25, 75);
+        assert_eq!((threshold.low(), threshold.high()), (0.25, 0.75));
+        assert_eq!(percent(0.254), 25);
+        assert_eq!(percent(0.256), 26);
+        assert_eq!(percent(1.0), 100);
+    }
+
+    #[test]
+    fn the_context_bar_reports_no_dynamics_change_without_input() {
+        let ctx = egui::Context::default();
+        let mut doc = document(4, 4, |_, _| [0; 4]);
+        let mut same = true;
+        for mut tool in [
+            Box::new(tools::Brush::pencil()) as Box<dyn Tool>,
+            Box::new(tools::PaintBucket::default()),
+        ] {
+            let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert_eq!(context(ui, tool.as_mut(), &mut doc, &mut same), None);
+            });
+            frame.textures_delta.clear();
+        }
+        assert!(same);
+    }
+
+    /// The centre of the first text shape that reads `text`.
+    fn text_center(output: &egui::FullOutput, text: &str) -> Option<Pos2> {
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(shape) if shape.galley.text() == text => {
+                    Some(shape.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+    }
+
+    #[test]
+    fn the_dynamics_popup_changes_the_tool_and_reports_it() {
+        let ctx = egui::Context::default();
+        let mut doc = document(4, 4, |_, _| [0; 4]);
+        let mut pencil = tools::Brush::pencil();
+        let mut same = true;
+        let mut frame = |events: Vec<egui::Event>, changed: &mut Option<Dynamics>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(dynamics) = context(ui, &mut pencil, &mut doc, &mut same) {
+                        *changed = Some(dynamics);
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let click = |at: Pos2| {
+            [
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    },
+                ],
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                }],
+            ]
+        };
+        let mut changed = None;
+        let output = frame(Vec::new(), &mut changed);
+        let button = text_center(&output, "Dynamics").expect("the Dynamics button");
+        for events in click(button) {
+            frame(events, &mut changed);
+        }
+        let output = frame(Vec::new(), &mut changed);
+        assert_eq!(changed, None);
+        // The first Pressure choice is the Size row.
+        let pressure = text_center(&output, "Pressure").expect("the open popup");
+        for events in click(pressure) {
+            frame(events, &mut changed);
+        }
+        let mut expected = Dynamics::default();
+        expected.set_size(DynamicsSource::Pressure);
+        assert_eq!(changed, Some(expected));
+        assert_eq!(pencil.dynamics(), expected);
     }
 }

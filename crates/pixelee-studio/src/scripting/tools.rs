@@ -8,7 +8,7 @@
 use pixelee_codecs::Project;
 use pixelee_core::{Brush, BrushType, FreehandAlgorithm, Ink, InkPaint, InkType, Rgba};
 use pixelee_editor::commands::text::{TextOptions, render_text};
-use pixelee_editor::tools::{PaintBucket, ToolPresets};
+use pixelee_editor::tools::{PaintBucket, Sensor, ToolPresets};
 use pixelee_editor::{Command, Document, InkSource, Point, Position, Tool, ToolContext, ToolInk};
 use pixelee_scripting::{
     BrushOptions, Gesture, Pointer, Text, ToolCall, ToolHost, ToolOutcome, ToolRequest,
@@ -86,6 +86,11 @@ impl StudioTools {
         let error = |error: pixelee_codecs::Error| format!("{method}: {error}");
         for event in &gesture.events {
             let at = point(event.x, event.y);
+            // Scripted points carry a pressure but no velocity.
+            document.set_sensor(Sensor {
+                pressure: Some(event.pressure),
+                velocity: None,
+            });
             match event.pointer {
                 Pointer::Down => {
                     document.press(tool.as_mut(), at, color).map_err(error)?;

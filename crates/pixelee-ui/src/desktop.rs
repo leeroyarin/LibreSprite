@@ -35,7 +35,8 @@ use pixelee_editor::commands::clipboard::{MemoryClipboard, PasteTarget};
 use pixelee_editor::commands::frame::{CelAddress, FrameCommand, TimelineImport};
 use pixelee_editor::commands::layer::LayerCommand;
 use pixelee_editor::commands::palette::{PaletteCommand, palette_remap, remap_is_for_8bit};
-use pixelee_editor::{Button as ToolButton, Feedback, Point, Tool, tools::Symmetry};
+use pixelee_editor::tools::{Sensor, Symmetry, VelocityMeter};
+use pixelee_editor::{Button as ToolButton, Feedback, Point, Tool};
 use sdl3::VideoSubsystem;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::{Keycode, Mod, Scancode};
@@ -177,6 +178,7 @@ pub fn run_with_hook(
             event_pump.pump_events();
         } else if let Some(first) = event_pump.wait_event_timeout(wait_timeout) {
             pending_redraw = true;
+            track_pen(&first, &mut editor.pen_pressure);
             handle_sdl_event(
                 first,
                 &window,
@@ -190,6 +192,7 @@ pub fn run_with_hook(
 
         for event in event_pump.poll_iter() {
             pending_redraw = true;
+            track_pen(&event, &mut editor.pen_pressure);
             handle_sdl_event(
                 event,
                 &window,
@@ -362,6 +365,38 @@ fn create_gl_window(video: &VideoSubsystem) -> Result<(Window, sdl3::video::GLCo
         .gl_make_current(&ctx)
         .map_err(|error| error.to_string())?;
     Ok((window, ctx))
+}
+
+/// Gives every tool with dynamics settings the same `dynamics`.
+fn share_dynamics(tools: &mut [Box<dyn Tool>], dynamics: pixelee_editor::tools::Dynamics) {
+    for tool in tools {
+        if let Some(target) = tool.settings().dynamics {
+            *target = dynamics;
+        }
+    }
+}
+
+/// Keeps the pen pressure of the pointer: SDL reports it with pen axis
+/// events and also sends mouse events for the pen, which carry the pen
+/// mouse ID. Other mouse events, or the pen leaving, mean no pressure.
+fn track_pen(event: &Event, pressure: &mut Option<f32>) {
+    let pen_mouse = sdl3::sys::pen::SDL_PEN_MOUSEID.0;
+    match *event {
+        Event::PenAxis {
+            axis: sdl3::pen::PenAxis::Pressure,
+            value,
+            ..
+        } => *pressure = Some(value.clamp(0.0, 1.0)),
+        Event::PenProximityOut { .. } => *pressure = None,
+        Event::MouseMotion { which, .. }
+        | Event::MouseButtonDown { which, .. }
+        | Event::MouseButtonUp { which, .. }
+            if which != pen_mouse =>
+        {
+            *pressure = None;
+        }
+        _ => {}
+    }
 }
 
 fn handle_sdl_event(
@@ -1213,6 +1248,13 @@ struct Editor {
     close_documents: Option<CloseDocuments>,
     close_requested: bool,
     should_close: bool,
+    /// The pen pressure while a pen is in use.
+    pen_pressure: Option<f32>,
+    velocity: VelocityMeter,
+    /// The sensor of the next canvas pointer event.
+    sensor: Sensor,
+    /// Whether a dynamics change applies to every freehand brush tool.
+    same_dynamics: bool,
     clipboard: Option<Image>,
     slice_clipboard: Vec<pixelee_core::Slice>,
     video: Option<VideoSubsystem>,
@@ -1363,6 +1405,10 @@ impl Editor {
             close_documents: None,
             close_requested: false,
             should_close: false,
+            pen_pressure: None,
+            velocity: VelocityMeter::default(),
+            sensor: Sensor::default(),
+            same_dynamics: true,
             clipboard: None,
             slice_clipboard: Vec::new(),
             video,
@@ -1394,7 +1440,9 @@ impl Editor {
         if let Some(profile) = &app.profile {
             for tool in &mut app.tools {
                 profile.legacy.apply_tool(tool.as_mut());
+                profile.apply_dynamics(tool.as_mut());
             }
+            app.same_dynamics = profile.same_dynamics;
             match RecentFiles::load(&profile.path) {
                 Ok(recent) => app.recent = recent,
                 Err(error) => app.append_status(&format!("Could not load recent files. {error}")),
@@ -4421,6 +4469,7 @@ impl Editor {
             && !handle_drag
             && let Some(pixel) = pixel
         {
+            let drawing = self.canvas_button.is_some();
             if self.canvas_button.is_none() {
                 self.canvas_button = buttons.iter().find_map(|&(pointer, tool)| {
                     (viewport_resp.clicked_by(pointer)
@@ -4454,6 +4503,8 @@ impl Editor {
                 }
             }
             if self.canvas_button.is_some() {
+                let (pointer, time) = ui.input(|input| (input.pointer.latest_pos(), input.time));
+                self.measure_sensor(pointer, time, !drawing);
                 self.draw_to(pixel);
             }
         }
@@ -4628,6 +4679,23 @@ impl Editor {
         }
     }
 
+    /// The pen pressure and pointer velocity for the next canvas event.
+    /// `pointer` is in screen points and `time` in seconds.
+    fn measure_sensor(&mut self, pointer: Option<Pos2>, time: f64, starting: bool) {
+        let velocity = pointer.map(|pointer| {
+            let at = (pointer.x, pointer.y);
+            if starting {
+                self.velocity.press(at, time)
+            } else {
+                self.velocity.movement(at, time)
+            }
+        });
+        self.sensor = Sensor {
+            pressure: self.pen_pressure,
+            velocity,
+        };
+    }
+
     fn draw_to(&mut self, pixel: Point) {
         self.playback = None;
         let button = self.canvas_button.unwrap_or_default();
@@ -4639,6 +4707,7 @@ impl Editor {
         let editor = &mut self.documents[doc_idx].doc.editor;
         editor.set_background_color(background);
         editor.set_button(button);
+        editor.set_sensor(self.sensor);
         let rendered = self.views[self.active_view]
             .canvas_cache
             .rendered(editor.frame(), editor.session().revision());
@@ -5166,11 +5235,15 @@ impl Editor {
         if self.layout_mode.shows_context() && !self.home_open && !self.fullscreen_preview.active {
             egui::Panel::top("tool_context").show(ui, |ui| {
                 let doc = self.doc_index(self.views[self.active_view].doc_id);
-                toolbox::context(
+                let changed = toolbox::context(
                     ui,
                     self.tools[self.tool].as_mut(),
                     &mut self.documents[doc].doc.editor,
+                    &mut self.same_dynamics,
                 );
+                if let Some(dynamics) = changed.filter(|_| self.same_dynamics) {
+                    share_dynamics(&mut self.tools, dynamics);
+                }
             });
         }
         if chrome && !self.home_open && self.layout.enabled(Command::ToggleTouchbar) == Some(true) {
@@ -5332,6 +5405,11 @@ impl Drop for Editor {
             )
         {
             eprintln!("pixelee-studio: could not save the editor view: {error}");
+        }
+        if let Some(profile) = &self.profile
+            && let Err(error) = profile.save_dynamics(&mut self.tools, self.same_dynamics)
+        {
+            eprintln!("pixelee-studio: could not save the brush dynamics: {error}");
         }
     }
 }
@@ -7824,5 +7902,205 @@ mod tests {
         let profile = crate::profile::Profile::load_at(profile_path, &legacy_path).unwrap();
         let clean = Editor::with_profile(Vec::new(), None, None, Some(profile), String::new());
         assert!(clean.recoverable_sessions.is_empty());
+    }
+
+    #[test]
+    fn pen_pressure_follows_sdl_pen_events() {
+        use sdl3::mouse::MouseState;
+        let pen_mouse = sdl3::sys::pen::SDL_PEN_MOUSEID.0;
+        let axis = |axis, value| Event::PenAxis {
+            timestamp: 0,
+            which: 1,
+            window: 1,
+            x: 0.0,
+            y: 0.0,
+            axis,
+            value,
+        };
+        let motion = |which| Event::MouseMotion {
+            timestamp: 0,
+            window_id: 1,
+            which,
+            mousestate: MouseState::from_sdl_state(0),
+            x: 0.0,
+            y: 0.0,
+            xrel: 0.0,
+            yrel: 0.0,
+        };
+        let down = |which| Event::MouseButtonDown {
+            timestamp: 0,
+            window_id: 1,
+            which,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x: 0.0,
+            y: 0.0,
+        };
+        let up = |which| Event::MouseButtonUp {
+            timestamp: 0,
+            window_id: 1,
+            which,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x: 0.0,
+            y: 0.0,
+        };
+        let mut pressure = None;
+        track_pen(&axis(sdl3::pen::PenAxis::Pressure, 0.4), &mut pressure);
+        assert_eq!(pressure, Some(0.4));
+        track_pen(&axis(sdl3::pen::PenAxis::Pressure, 1.5), &mut pressure);
+        assert_eq!(pressure, Some(1.0));
+        track_pen(&axis(sdl3::pen::PenAxis::XTilt, 0.2), &mut pressure);
+        assert_eq!(pressure, Some(1.0));
+        // Mouse events that SDL sends for the pen keep the pressure.
+        for event in [motion(pen_mouse), down(pen_mouse), up(pen_mouse)] {
+            track_pen(&event, &mut pressure);
+            assert_eq!(pressure, Some(1.0));
+        }
+        // A real mouse, or the pen leaving, has no pressure.
+        for event in [
+            motion(0),
+            down(0),
+            up(0),
+            Event::PenProximityOut {
+                timestamp: 0,
+                which: 1,
+                window: 1,
+            },
+        ] {
+            pressure = Some(0.5);
+            track_pen(&event, &mut pressure);
+            assert_eq!(pressure, None);
+        }
+    }
+
+    #[test]
+    fn canvas_strokes_pass_pen_pressure_and_velocity_to_the_document() {
+        use pixelee_editor::tools::{Dynamics, DynamicsSource};
+        let mut editor = test_editor(Vec::new());
+        editor.push_document(Document::new(
+            Project::new(Sprite::blank(8, 8, Depth::Rgba).unwrap()),
+            None,
+        ));
+        editor.tool = editor
+            .tools
+            .iter()
+            .position(|tool| tool.id() == "pencil")
+            .unwrap();
+        let pencil = editor.tools[editor.tool].settings();
+        *pencil.brush.unwrap() = pixelee_core::Brush::new(pixelee_core::BrushType::Square, 3, 0);
+        let mut dynamics = Dynamics::default();
+        dynamics.set_size(DynamicsSource::Pressure);
+        *pencil.dynamics.unwrap() = dynamics;
+
+        editor.pen_pressure = Some(0.0);
+        editor.measure_sensor(Some(Pos2::new(0.0, 0.0)), 1.0, true);
+        assert_eq!(
+            editor.sensor,
+            Sensor {
+                pressure: Some(0.0),
+                velocity: Some(0.0),
+            }
+        );
+        editor.draw_to((4, 4));
+        assert_eq!(editor.doc().editor.sensor(), editor.sensor);
+        editor.finish_gesture();
+        let painted = |editor: &Editor| {
+            let sprite = editor.doc().editor.sprite();
+            let image = sprite
+                .image(0, editor.doc().editor.layer().unwrap())
+                .unwrap();
+            let (width, height) = (image.width(), image.height());
+            (0..height)
+                .flat_map(|y| (0..width).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let pixel: pixelee_core::Rgba = image.pixel(x, y).unwrap().try_into().unwrap();
+                    pixel[3] != 0
+                })
+                .count()
+        };
+        assert_eq!(painted(&editor), 1);
+
+        // Velocity is measured in screen points per second, and a new
+        // stroke starts again at no velocity.
+        editor.pen_pressure = Some(1.0);
+        editor.measure_sensor(Some(Pos2::new(1000.0, 0.0)), 1.5, false);
+        assert_eq!(editor.sensor.velocity, Some(0.5));
+        editor.measure_sensor(Some(Pos2::new(0.0, 0.0)), 2.0, true);
+        assert_eq!(editor.sensor.velocity, Some(0.0));
+        editor.measure_sensor(Some(Pos2::new(300.0, 400.0)), 3.0, false);
+        assert_eq!(
+            editor.sensor,
+            Sensor {
+                pressure: Some(1.0),
+                velocity: Some(0.25),
+            }
+        );
+        editor.draw_to((1, 1));
+        editor.finish_gesture();
+        assert_eq!(painted(&editor), 10);
+        // Without a pointer position there is no velocity reading.
+        editor.pen_pressure = None;
+        editor.measure_sensor(None, 4.0, false);
+        assert_eq!(editor.sensor, Sensor::default());
+    }
+
+    #[test]
+    fn dynamics_can_apply_to_every_freehand_brush_tool() {
+        use pixelee_editor::tools::{Dynamics, DynamicsSource};
+        let mut editor = test_editor(Vec::new());
+        let mut dynamics = Dynamics::default();
+        dynamics.set_gradient(DynamicsSource::Velocity);
+        share_dynamics(&mut editor.tools, dynamics);
+        let mut shared = Vec::new();
+        for tool in &mut editor.tools {
+            let id = tool.id();
+            if let Some(target) = tool.settings().dynamics {
+                assert_eq!(*target, dynamics, "{id}");
+                shared.push(id);
+            }
+        }
+        assert_eq!(shared, ["pencil", "eraser", "blur", "jumble"]);
+        assert!(editor.same_dynamics);
+    }
+
+    #[test]
+    fn brush_dynamics_are_kept_between_sessions() {
+        use pixelee_editor::tools::{Dynamics, DynamicsSource};
+        let folder = tempfile::tempdir().unwrap();
+        let profile_path = folder.path().join("profile");
+        let legacy = folder.path().join("missing");
+        let open = || {
+            let profile = crate::profile::Profile::load_at(profile_path.clone(), &legacy).unwrap();
+            Editor::with_profile(Vec::new(), None, None, Some(profile), String::new())
+        };
+        let mut dynamics = Dynamics::default();
+        dynamics.set_stabilizer(true);
+        dynamics.set_stabilizer_distance(12);
+        dynamics.set_angle(DynamicsSource::Pressure);
+        {
+            let mut editor = open();
+            assert!(editor.same_dynamics);
+            let eraser = editor
+                .tools
+                .iter_mut()
+                .find(|tool| tool.id() == "eraser")
+                .unwrap();
+            *eraser.settings().dynamics.unwrap() = dynamics;
+            editor.same_dynamics = false;
+        }
+        let mut editor = open();
+        assert!(!editor.same_dynamics);
+        for tool in &mut editor.tools {
+            let id = tool.id();
+            if let Some(target) = tool.settings().dynamics {
+                let expected = if id == "eraser" {
+                    dynamics
+                } else {
+                    Dynamics::default()
+                };
+                assert_eq!(*target, expected, "{id}");
+            }
+        }
     }
 }

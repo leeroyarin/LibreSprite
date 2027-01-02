@@ -4,6 +4,7 @@
 
 mod brush;
 mod depth;
+mod dynamics;
 mod fill;
 mod gradient;
 mod ink;
@@ -20,6 +21,10 @@ pub mod tilemap;
 pub use brush::Brush;
 pub use depth::{
     STUDIO_EXIT_TOOL, STUDIO_GROUP, StudioTool, is_studio_tool, studio, tool_after_studio,
+};
+pub use dynamics::{
+    Dynamics, DynamicsSource, MIN_ANGLE, STABILIZER_DISTANCE, Sensor, Stabilizer, Threshold,
+    VelocityMeter,
 };
 pub use fill::{FillReference, PaintBucket};
 pub use gradient::{Gradient, GradientDither, GradientOptions, GradientShape, GradientSpace};

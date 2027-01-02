@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+use super::dynamics::{Dynamics, Stabilizer};
 use super::ink::{InkOptions, Replace, eraser};
 use super::symmetry::Symmetry;
 use super::tilemap;
@@ -36,6 +37,11 @@ pub struct Brush {
     image: Option<Shape>,
     /// Whether the next image brush stamp is the first of the stroke.
     first_stamp: bool,
+    dynamics: Dynamics,
+    /// The stabilizer of the current stroke, when it is on.
+    stabilizer: Option<Stabilizer>,
+    /// The last shape sized and turned by dynamics.
+    dynamic: Option<Shape>,
 }
 
 impl Brush {
@@ -72,6 +78,9 @@ impl Brush {
             seed: 0,
             image: None,
             first_stamp: true,
+            dynamics: Dynamics::default(),
+            stabilizer: None,
+            dynamic: None,
         }
     }
 
@@ -123,6 +132,54 @@ impl Brush {
     /// other tools only use its shape.
     pub fn set_image_brush(&mut self, brush: Option<Shape>) {
         self.image = brush;
+    }
+
+    pub fn dynamics(&self) -> Dynamics {
+        self.dynamics
+    }
+
+    /// Takes effect at the next pointer event; the stabilizer at the next
+    /// press.
+    pub fn set_dynamics(&mut self, dynamics: Dynamics) {
+        self.dynamics = dynamics;
+    }
+
+    /// The brush shape for this pointer event: the tool's shape with the
+    /// size and angle dynamics applied.
+    fn dynamic_shape(&mut self, context: &ToolContext) -> &Shape {
+        let size = self.dynamics.brush_size(self.shape.size(), context.sensor);
+        let angle = self
+            .dynamics
+            .brush_angle(self.shape.angle(), context.sensor);
+        if (size, angle) == (self.shape.size(), self.shape.angle()) {
+            return &self.shape;
+        }
+        let kind = self.shape.kind();
+        let cached = self.dynamic.as_ref().is_some_and(|shape| {
+            (shape.kind(), shape.size(), shape.angle()) == (kind, size, angle)
+        });
+        if !cached {
+            self.dynamic = Some(Shape::new(kind, size, angle));
+        }
+        self.dynamic.as_ref().unwrap_or(&self.shape)
+    }
+}
+
+/// The gradient dynamics color of the pressed button: from the other color
+/// at the minimum to the button's color at the maximum.
+fn gradient_context<'a>(dynamics: &Dynamics, context: &ToolContext<'a>) -> ToolContext<'a> {
+    let (color, background) = (context.color, context.background);
+    let (color, background) = match context.button {
+        crate::Button::Primary => (
+            dynamics.color(background, color, context.sensor),
+            background,
+        ),
+        crate::Button::Secondary => (color, dynamics.color(color, background, context.sensor)),
+    };
+    ToolContext {
+        color,
+        background,
+        ..*context
     }
 }
 
@@ -300,7 +357,10 @@ impl Brush {
         at: (i32, i32),
     ) -> Vec<Command> {
         let (ink, source) = match self.kind {
-            Kind::Pencil => (self.ink.paint(context), InkSource::Start),
+            Kind::Pencil => (
+                self.ink.paint(&gradient_context(&self.dynamics, context)),
+                InkSource::Start,
+            ),
             Kind::Eraser => (
                 eraser(context, self.ink.opacity, self.replace),
                 InkSource::Start,
@@ -322,7 +382,8 @@ impl Brush {
         if self.image.is_some() {
             return self.paint_image(context, centers, ink, source);
         }
-        let points = stamp(context, &self.shape, centers);
+        let shape = self.dynamic_shape(context);
+        let points = stamp(context, shape, centers);
         match self.kind {
             Kind::Pencil | Kind::Eraser => {
                 tilemap::paint_for(context, points, ink, source, self.kind == Kind::Eraser)
@@ -439,6 +500,7 @@ impl Tool for Brush {
         ToolSettings {
             brush: Some(&mut self.shape),
             freehand: Some(&mut self.algorithm),
+            dynamics: Some(&mut self.dynamics),
             ink: Some(ink),
             ..ToolSettings::default()
         }
@@ -478,11 +540,21 @@ impl Tool for Brush {
         self.stroke = Freehand::new(self.algorithm, self.shape.size());
         self.last = at;
         self.first_stamp = true;
+        // A Shift straight line ignores the stabilizer.
+        self.stabilizer = (self.dynamics.stabilizer() && !context.modifiers.straight_line)
+            .then(|| Stabilizer::new(self.dynamics.stabilizer_distance(), at));
         let centers = self.stroke.press(at.0, at.1);
         self.paint(context, &centers, at)
     }
 
     fn drag(&mut self, context: &ToolContext, at: Position) -> Vec<Command> {
+        let at = match &mut self.stabilizer {
+            Some(stabilizer) => match stabilizer.follow(at) {
+                Some(at) => at,
+                None => return Vec::new(),
+            },
+            None => at,
+        };
         let centers = self.stroke.movement(at.0, at.1);
         self.paint(context, &centers, at)
     }

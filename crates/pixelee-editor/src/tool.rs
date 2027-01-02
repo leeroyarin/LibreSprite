@@ -54,6 +54,8 @@ pub enum ToolInk<'a> {
 pub struct ToolSettings<'a> {
     pub brush: Option<&'a mut Brush>,
     pub freehand: Option<&'a mut FreehandAlgorithm>,
+    /// Pressure and velocity dynamics and the stabilizer.
+    pub dynamics: Option<&'a mut crate::tools::Dynamics>,
     pub ink: Option<ToolInk<'a>>,
     pub tolerance: Option<&'a mut u8>,
     /// Whether a fill covers only the area connected to the pressed pixel.
@@ -100,6 +102,8 @@ pub struct ToolContext<'a> {
     pub fg_tile: TileEntry,
     /// The tile entry written by secondary Draw Tiles strokes.
     pub bg_tile: TileEntry,
+    /// The pen pressure and pointer velocity of this pointer event.
+    pub sensor: crate::tools::Sensor,
 }
 
 /// The pointer button of a gesture. The secondary button swaps the

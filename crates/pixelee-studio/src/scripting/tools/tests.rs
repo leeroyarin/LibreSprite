@@ -468,3 +468,36 @@ fn opacity_and_tolerance_reach_the_tool() {
     assert_eq!(pixel(&fill(0), 0, 1), [205, 0, 0, 255]);
     assert_eq!(pixel(&fill(20), 0, 1), BLUE);
 }
+
+#[test]
+fn scripted_pressure_drives_the_dynamics_of_the_presets() {
+    let start = sprite();
+    let mut tools = pixelee_editor::tools::all();
+    let pencil = tools.iter_mut().find(|tool| tool.id() == "pencil").unwrap();
+    let settings = pencil.settings();
+    *settings.brush.unwrap() = Brush::new(BrushType::Square, 3, 0);
+    let mut dynamics = pixelee_editor::tools::Dynamics::default();
+    dynamics.set_size(pixelee_editor::tools::DynamicsSource::Pressure);
+    dynamics.set_angle(pixelee_editor::tools::DynamicsSource::Velocity);
+    *settings.dynamics.unwrap() = dynamics;
+    let presets = ToolPresets::capture(&mut tools, 0, RED, BLUE);
+    let dab = |pressure: f32| {
+        let down = PointerEvent {
+            pressure,
+            ..event(Pointer::Down, (4, 4))
+        };
+        let outcome = drawn(
+            presets.clone(),
+            &start,
+            gesture("pencil", vec![down, event(Pointer::Up, (4, 4))]),
+        );
+        (0..8)
+            .flat_map(|y| (0..8).map(move |x| (x, y)))
+            .filter(|&(x, y)| pixel(&outcome.sprite, x, y)[3] != 0)
+            .count()
+    };
+    // A light press paints one pixel, a full press the 3×3 square; with no
+    // velocity in a script the angle row keeps the brush angle.
+    assert_eq!(dab(0.0), 1);
+    assert_eq!(dab(1.0), 9);
+}
