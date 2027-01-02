@@ -1651,6 +1651,7 @@ dependencies = [
 name = "pixelee-core"
 version = "0.1.0"
 dependencies = [
+ "moxcms",
  "thiserror 2.0.21",
 ]
 

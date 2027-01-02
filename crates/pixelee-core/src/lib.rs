@@ -26,7 +26,7 @@ pub mod tileset;
 pub mod user_data;
 
 pub use brush::{Brush, BrushTransform, BrushType, Freehand, FreehandAlgorithm};
-pub use color_profile::{ColorProfile, ColorProfileKind};
+pub use color_profile::{ColorProfile, ColorProfileKind, RenderingIntent};
 pub use external_files::{ExternalFile, ExternalFiles, ExternalKind};
 pub use image::{Depth, Image, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION, Rect, Rgba};
 pub use ink::{Ink, InkPaint, InkType, TiledMode};

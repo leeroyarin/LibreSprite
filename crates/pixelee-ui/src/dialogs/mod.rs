@@ -182,8 +182,8 @@ mod tests {
 }
 
 use pixelee_core::{
-    ColorProfile, ColorProfileKind, PixelRatio, Rgba, SpriteGrid, quantize::Dithering,
-    resize::ResizeMethod,
+    ColorProfile, ColorProfileKind, PixelRatio, RenderingIntent, Rgba, SpriteGrid,
+    quantize::Dithering, resize::ResizeMethod,
 };
 
 /// Standard Aseprite Sprite Properties pixel ratio presets (`width:height`);
@@ -241,6 +241,7 @@ pub(crate) struct ProfileDraft {
     target: ProfileTarget,
     gamma: f64,
     convert: bool,
+    intent: RenderingIntent,
 }
 
 impl ProfileDraft {
@@ -256,6 +257,7 @@ impl ProfileDraft {
             target: ProfileTarget::Keep,
             gamma,
             convert: false,
+            intent: RenderingIntent::default(),
         }
     }
 
@@ -323,9 +325,20 @@ impl ProfileDraft {
                 .on_hover_text("Set the power used to decode stored RGB channels to linear light");
             });
         }
+        if self.convert {
+            egui::ComboBox::from_id_salt("sprite_color_profile_intent")
+                .selected_text(self.intent.label())
+                .show_ui(ui, |ui| {
+                    for intent in RenderingIntent::ALL {
+                        ui.selectable_value(&mut self.intent, intent, intent.label());
+                    }
+                })
+                .response
+                .on_hover_text("How colours outside the destination gamut are mapped when an ICC profile is involved");
+        }
         let can_apply = self.can_apply();
         if !can_apply && self.convert {
-            ui.label("Conversion requires an sRGB source and destination profile.");
+            ui.label("Conversion needs an sRGB or RGB ICC profile on both sides.");
         }
         can_apply
     }
@@ -335,7 +348,10 @@ impl ProfileDraft {
             .target_profile()
             .expect("the destination profile is valid");
         SpriteEdit::Geometry(if self.convert {
-            SpriteCommand::ConvertColorProfile(target.expect("conversion requires a destination"))
+            SpriteCommand::ConvertColorProfile(
+                target.expect("conversion requires a destination"),
+                self.intent,
+            )
         } else {
             SpriteCommand::AssignColorProfile(target)
         })
@@ -653,6 +669,14 @@ fn sprite_dialog_keeps_embedded_profiles_until_another_profile_is_selected() {
     assert!(!srgb.can_apply());
     srgb.target = ProfileTarget::LinearSrgb;
     assert!(srgb.can_apply());
+    srgb.intent = RenderingIntent::Saturation;
+    assert!(matches!(
+        srgb.edit(),
+        SpriteEdit::Geometry(SpriteCommand::ConvertColorProfile(
+            ref target,
+            RenderingIntent::Saturation
+        )) if *target == ColorProfile::linear_srgb()
+    ));
     let gamma = ColorProfile::srgb().with_fixed_gamma(1.8).unwrap();
     assert!((ProfileDraft::new(Some(gamma)).gamma - 1.8).abs() < 1e-4);
     assert_eq!(ProfileDraft::new(None).gamma, 2.2);

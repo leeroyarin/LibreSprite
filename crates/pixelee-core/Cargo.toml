@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+moxcms.workspace = true
 thiserror.workspace = true
 
 [[bench]]

@@ -21,6 +21,7 @@ pixelee-recorder = { path = "crates/pixelee-recorder" }
 egui = { version = "0.38", default-features = false }
 egui_glow = { version = "0.38", default-features = false }
 glow = "0.17"
+moxcms = "0.8.1"
 sdl3 = { version = "0.23", features = ["build-from-source-static", "raw-window-handle"] }
 thiserror = "2"
 

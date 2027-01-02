@@ -17,7 +17,7 @@ use pixelee_core::rotate::{Bitmap, Flip, Turn, flip_bitmap, flip_image, turn_bit
 use pixelee_core::smart_object::CanvasChange;
 use pixelee_core::{
     Cel, CelData, ColorProfile, Depth, Image, Layer, LayerFlag, LayerId, Mask, PixelRatio, Rect,
-    Rgba, Selection, Sprite, SpriteGrid,
+    RenderingIntent, Rgba, Selection, Sprite, SpriteGrid,
 };
 
 use crate::{Document, Edit, Region, Session};
@@ -61,8 +61,8 @@ pub enum SpriteCommand {
     TransparentColor(u8),
     /// Updates color metadata without touching stored pixel values.
     AssignColorProfile(Option<ColorProfile>),
-    /// Re-encodes channels for a different sRGB transfer curve.
-    ConvertColorProfile(ColorProfile),
+    /// Re-encodes colours for another profile, mapping out-of-gamut colours with the intent.
+    ConvertColorProfile(ColorProfile, RenderingIntent),
     /// Updates sprite properties (pixel aspect ratio, grid bounds, and
     /// optional transparent index for indexed sprites) as one undo step.
     Properties {
@@ -80,7 +80,7 @@ impl Session {
             SpriteCommand::AssignColorProfile(_) => {
                 (Some("Assign Color Profile"), Region::Metadata)
             }
-            SpriteCommand::ConvertColorProfile(_) => {
+            SpriteCommand::ConvertColorProfile(..) => {
                 (Some("Convert Color Profile"), Region::Document)
             }
             _ => (None, Region::Document),
@@ -170,8 +170,8 @@ fn run(sprite: &mut Sprite, command: &SpriteCommand) -> Result<()> {
             sprite.set_color_profile(profile.clone());
             Ok(())
         }
-        SpriteCommand::ConvertColorProfile(ref profile) => {
-            sprite.convert_color_profile(profile.clone())?;
+        SpriteCommand::ConvertColorProfile(ref profile, intent) => {
+            sprite.convert_color_profile_with(profile.clone(), intent)?;
             Ok(())
         }
         SpriteCommand::TransparentColor(index) => {
