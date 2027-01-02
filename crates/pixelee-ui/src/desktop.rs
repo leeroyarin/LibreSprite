@@ -3208,22 +3208,26 @@ impl Editor {
                     .editor
                     .set_tilemap_mode(pixelee_editor::TilemapMode::Tiles);
             }
-            Action::Copy => {
+            Action::Copy(ids) => {
                 let doc = &self.doc().editor;
-                match doc.copy_tile(doc.foreground_tile().id()) {
-                    Ok(tile) => {
-                        self.tileset.clipboard = Some(tile);
-                        self.status = "Copied tile".into();
+                match doc.copy_tiles(&ids) {
+                    Ok(tiles) => {
+                        self.tileset.clipboard = Some(tiles);
+                        self.status = format!("Copied {} tile(s)", ids.len());
                     }
                     Err(error) => self.status = error.to_string(),
                 }
             }
             Action::Paste => {
-                if let Some(tile) = self.tileset.clipboard.clone() {
-                    match self.doc_mut().editor.paste_tile(&tile) {
-                        Ok(edit) => {
+                let doc_id = self.view().doc_id;
+                let index = self.doc_index(doc_id);
+                if let Some(clipboard) = &self.tileset.clipboard {
+                    let doc = &mut self.documents[index].doc.editor;
+                    match doc.paste_tiles(clipboard) {
+                        Ok((edit, ids)) => {
+                            self.status = format!("Pasted {} tile(s)", ids.len());
+                            self.tileset.select_pasted(doc_id, doc, ids);
                             self.record_active_doc_edit(edit);
-                            self.status = "Pasted tile".into();
                         }
                         Err(error) => self.status = error.to_string(),
                     }
@@ -5938,7 +5942,7 @@ mod tests {
         assert!(!editor.doc().editor.session().dirty());
 
         editor.apply_tileset_action(Action::Pick(entry, false), None);
-        editor.apply_tileset_action(Action::Copy, None);
+        editor.apply_tileset_action(Action::Copy(vec![1]), None);
         let current = editor.active_view;
         let other = if current == 0 { 1 } else { 0 };
         editor.activate(other);
@@ -5970,6 +5974,96 @@ mod tests {
                 .tiles()
                 .len(),
             2
+        );
+    }
+
+    #[test]
+    fn tileset_panel_multi_tile_copy_paste_undoes_as_one_step() {
+        use crate::tileset::Action;
+        use pixelee_core::{Layer, Tileset, UserData};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.ase");
+        let dest = dir.path().join("destination.ase");
+        let mut src_sprite = Sprite::empty(8, 8, Depth::Rgba).unwrap();
+        src_sprite.append_frame(100).unwrap();
+        let mut src_tileset = Tileset::new(0, "Tiles", 2, 2, Depth::Rgba).unwrap();
+        for (label, color) in [
+            ("First", [240, 20, 40, 255]),
+            ("Middle", [7, 200, 28, 255]),
+            ("Third", [155, 40, 99, 255]),
+        ] {
+            let mut image = Image::blank(2, 2, Depth::Rgba, 0).unwrap();
+            image.set_pixel(0, 0, &color);
+            let id = src_tileset.push_tile(image).unwrap();
+            src_tileset
+                .set_tile_user_data(id as usize, UserData::with_text(label))
+                .unwrap();
+        }
+        let src_index = src_sprite.add_tileset(src_tileset).unwrap();
+        src_sprite
+            .add_layer(Layer::tilemap("Layer", src_index as u32), 0)
+            .unwrap();
+        Project::new(src_sprite).save(&source).unwrap();
+
+        let mut dst_sprite = Sprite::empty(8, 8, Depth::Rgba).unwrap();
+        dst_sprite.append_frame(100).unwrap();
+        let mut dst_tileset = Tileset::new(0, "Dest", 2, 2, Depth::Rgba).unwrap();
+        let mut existing = Image::blank(2, 2, Depth::Rgba, 0).unwrap();
+        existing.set_pixel(1, 1, &[10, 20, 30, 255]);
+        dst_tileset.push_tile(existing).unwrap();
+        let dst_index = dst_sprite.add_tileset(dst_tileset).unwrap();
+        dst_sprite
+            .add_layer(Layer::tilemap("Layer", dst_index as u32), 0)
+            .unwrap();
+        Project::new(dst_sprite).save(&dest).unwrap();
+
+        let mut editor = test_editor(vec![source, dest]);
+        editor.activate(0);
+        editor.apply_tileset_action(Action::Copy(vec![1, 3]), None);
+        assert_eq!(editor.status, "Copied 2 tile(s)");
+
+        editor.activate(1);
+        editor.apply_tileset_action(Action::Paste, None);
+        assert_eq!(editor.status, "Pasted 2 tile(s)");
+        assert_eq!(editor.doc().editor.foreground_tile().id(), 2);
+        assert_eq!(
+            editor.tileset.selected_ids(),
+            Some(&std::collections::BTreeSet::from([2, 3]))
+        );
+        let (_, dst) = editor.doc().editor.active_tileset().unwrap();
+        assert_eq!(dst.tiles().len(), 4);
+        assert_eq!(dst.tiles()[2].user_data().text.as_deref(), Some("First"));
+        assert_eq!(dst.tiles()[3].user_data().text.as_deref(), Some("Third"));
+
+        editor.dispatch(Command::Undo, None);
+        assert_eq!(
+            editor
+                .doc()
+                .editor
+                .active_tileset()
+                .unwrap()
+                .1
+                .tiles()
+                .len(),
+            2
+        );
+        editor.dispatch(Command::Redo, None);
+        let (_, dst) = editor.doc().editor.active_tileset().unwrap();
+        assert_eq!(dst.tiles().len(), 4);
+        assert_eq!(dst.tiles()[2].user_data().text.as_deref(), Some("First"));
+        assert_eq!(dst.tiles()[3].user_data().text.as_deref(), Some("Third"));
+        editor.activate(0);
+        assert_eq!(
+            editor
+                .doc()
+                .editor
+                .active_tileset()
+                .unwrap()
+                .1
+                .tiles()
+                .len(),
+            4
         );
     }
 
