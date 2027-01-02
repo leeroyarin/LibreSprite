@@ -15,6 +15,9 @@ pub enum Command {
     SaveCopy,
     SaveVersion,
     VersionHistory,
+    ToggleSessionRecorder,
+    MarkProblem,
+    OpenRecordingsFolder,
     OpenWithApp,
     OpenInFolder,
     RepeatLastExport,
@@ -97,15 +100,17 @@ pub enum Group {
     View,
     Animation,
     Sprite,
+    Help,
 }
 
 impl Group {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::File,
         Self::Edit,
         Self::Sprite,
         Self::View,
         Self::Animation,
+        Self::Help,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -115,6 +120,7 @@ impl Group {
             Self::View => "View",
             Self::Animation => "Animation",
             Self::Sprite => "Sprite",
+            Self::Help => "Help",
         }
     }
 }
@@ -310,6 +316,33 @@ pub const COMMANDS: &[CommandSpec] = &[
         legacy_id: "VersionHistory",
         label: "Version History…",
         group: Group::File,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::ToggleSessionRecorder,
+        legacy_id: "ToggleSessionRecorder",
+        label: "Record Session",
+        group: Group::Help,
+        toolbar: false,
+        shortcuts: &[],
+    },
+    CommandSpec {
+        command: Command::MarkProblem,
+        legacy_id: "MarkProblem",
+        label: "Mark a Problem…",
+        group: Group::Help,
+        toolbar: false,
+        shortcuts: &[Shortcut {
+            modifiers: Modifiers::PrimaryAlt,
+            key: "M",
+        }],
+    },
+    CommandSpec {
+        command: Command::OpenRecordingsFolder,
+        legacy_id: "OpenRecordingsFolder",
+        label: "Open Session Recordings Folder",
+        group: Group::Help,
         toolbar: false,
         shortcuts: &[],
     },

@@ -26,6 +26,8 @@ pub struct Profile {
     pub(crate) tool_dynamics: Value,
     /// Whether a dynamics change applies to every freehand brush tool.
     pub(crate) same_dynamics: bool,
+    /// The session recorder's preferences, settings.json's `session_recorder`.
+    pub(crate) session_recorder: Value,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,6 +139,7 @@ impl Profile {
         let (shortcuts, pointer_shortcuts) = read_shortcuts(&path.join("user.aseprite-keys"))?;
         Ok(Self {
             tool_dynamics: settings["tool_dynamics"].clone(),
+            session_recorder: settings["session_recorder"].clone(),
             same_dynamics: settings["dynamics_same_in_all_tools"]
                 .as_bool()
                 .unwrap_or(true),
@@ -259,6 +262,12 @@ impl Profile {
         let mut settings: Value = serde_json::from_slice(&read(&self.path.join("settings.json"))?)?;
         settings["tool_dynamics"] = Value::Object(saved);
         settings["dynamics_same_in_all_tools"] = json!(same);
+        write(&self.path, &settings)
+    }
+
+    pub(crate) fn save_recorder(&self, prefs: pixelee_recorder::RecorderPrefs) -> Result<()> {
+        let mut settings: Value = serde_json::from_slice(&read(&self.path.join("settings.json"))?)?;
+        settings["session_recorder"] = crate::recorder::prefs_to_json(prefs);
         write(&self.path, &settings)
     }
 
@@ -1334,6 +1343,7 @@ fn preferences_round_trip_without_losing_unrelated_profile_data() {
         legacy: Default::default(),
         tool_dynamics: Value::Null,
         same_dynamics: true,
+        session_recorder: Value::Null,
     };
     write(path.path(), &json!({"future_setting": ["retained"]})).unwrap();
     let prefs = Preferences {

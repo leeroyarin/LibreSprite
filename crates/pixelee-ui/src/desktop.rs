@@ -129,7 +129,12 @@ pub fn run_with_hook(
 
     let mut editor = Editor::new(paths, Some(video.clone()), script_runner);
     editor.sheet_runner = sheet_runner;
-    editor.set_frame_hook(frame_hook);
+    let (screen_w, screen_h) = window.size_in_pixels();
+    editor.attach(
+        frame_hook,
+        pixelee_recorder::summary::default_root(),
+        Some((screen_w, screen_h, f64::from(window.display_scale()))),
+    );
     apply_theme(&egui_ctx, editor.preferences.theme, editor.profile.as_ref());
     let imported_font = editor
         .profile
@@ -252,9 +257,13 @@ pub fn run_with_hook(
 
         editor.window_fullscreen = window.fullscreen_state() != sdl3::video::FullscreenType::Off;
         editor.translate_mouse_shortcuts(&egui_ctx, &mut raw_input);
-        let full_output = egui_ctx.run_ui(raw_input.take(), |ui| {
+        editor.record_input(&egui_ctx, &raw_input.events, pixels_per_point);
+        let mut full_output = egui_ctx.run_ui(raw_input.take(), |ui| {
             editor.ui(ui, Some(&window));
         });
+        if let Some(recorder) = &mut editor.recorder {
+            recorder.set_tree(full_output.platform_output.accesskit_update.take());
+        }
 
         let now = Instant::now();
         for output in full_output.viewport_output.values() {
@@ -287,6 +296,15 @@ pub fn run_with_hook(
             &clipped_primitives,
             &mut textures_delta,
         );
+        if let Some(recorder) = &mut editor.recorder {
+            if let Some(reason) = recorder.shot_due() {
+                let shot = painter.read_screen_rgba([w_px, h_px]);
+                crate::recorder::submit_screen(recorder, reason, &shot);
+            }
+            if let Some(delay) = recorder.wake_in() {
+                schedule_repaint(&next_repaint, delay, Instant::now());
+            }
+        }
         window.gl_swap_window();
 
         if let Some(fullscreen) = editor.pending_fullscreen.take() {
@@ -301,6 +319,7 @@ pub fn run_with_hook(
         }
     }
 
+    editor.stop_recorder();
     painter.destroy();
     Ok(())
 }
@@ -1239,6 +1258,10 @@ struct Editor {
     slice_dialog: Option<(usize, crate::dialogs::slice::Dialog)>,
     save_version_dialog: Option<crate::dialogs::versions::SaveVersionDialog>,
     version_history: Option<crate::dialogs::versions::VersionHistory<pixelee_versions::FsStorage>>,
+    recorder: Option<crate::recorder::StudioRecorder>,
+    problem_dialog: Option<crate::recorder::ProblemDialog>,
+    /// Opens a folder in the file manager; tests replace it.
+    open_folder: fn(&Path) -> Result<()>,
     output_dialog: OutputDialog,
     sheet_runner: Option<SheetRunner>,
     grid_dialog: Option<GridSettings>,
@@ -1398,6 +1421,9 @@ impl Editor {
             slice_dialog: None,
             save_version_dialog: None,
             version_history: None,
+            recorder: None,
+            problem_dialog: None,
+            open_folder: |folder| crate::files::open_associated(folder, false),
             output_dialog: OutputDialog::default(),
             sheet_runner: None,
             grid_dialog: None,
@@ -2515,6 +2541,12 @@ impl Editor {
         if command == Command::AdvancedMode {
             return true;
         }
+        if matches!(
+            command,
+            Command::ToggleSessionRecorder | Command::MarkProblem | Command::OpenRecordingsFolder
+        ) {
+            return self.recorder.is_some();
+        }
         if self.home_open {
             return matches!(
                 command,
@@ -2555,6 +2587,12 @@ impl Editor {
     }
 
     fn command_checked(&self, command: Command) -> bool {
+        if command == Command::ToggleSessionRecorder {
+            return self
+                .recorder
+                .as_ref()
+                .is_some_and(|recorder| recorder.prefs().enabled);
+        }
         if let Some(checked) = self.layout.enabled(command) {
             return checked;
         }
@@ -2593,6 +2631,17 @@ impl Editor {
         if self.dragging() && !Self::runs_during_drag(command) {
             return;
         }
+        let spec = COMMANDS.iter().find(|spec| spec.command == command);
+        if let (Some(recorder), Some(spec)) = (&mut self.recorder, spec) {
+            recorder.command(spec.legacy_id, spec.label);
+        }
+        self.run_command(command, window);
+        if let Some(recorder) = &mut self.recorder {
+            recorder.command_finished();
+        }
+    }
+
+    fn run_command(&mut self, command: Command, window: Option<&Window>) {
         match command {
             Command::New => self.new_sprite = Some(self.new_sprite_defaults()),
             Command::Preferences => {
@@ -2652,6 +2701,9 @@ impl Editor {
             Command::SaveCopy => self.save_copy(window),
             Command::SaveVersion => self.save_version(window),
             Command::VersionHistory => self.open_version_history(),
+            Command::ToggleSessionRecorder => self.toggle_recorder(),
+            Command::MarkProblem => self.mark_problem(),
+            Command::OpenRecordingsFolder => self.open_recordings_folder(),
             Command::OpenWithApp => self.show_associated(false),
             Command::OpenInFolder => self.show_associated(true),
             Command::RepeatLastExport => self.repeat_last_export(window),
@@ -4998,6 +5050,175 @@ impl Editor {
         }
     }
 
+    /// Installs the UI test server's frame hook, then starts the session recorder in `root`,
+    /// the usage folder, unless there is none.
+    fn attach(
+        &mut self,
+        frame_hook: Option<Box<dyn crate::FrameHook>>,
+        root: Option<PathBuf>,
+        screen: Option<(u32, u32, f64)>,
+    ) {
+        self.set_frame_hook(frame_hook);
+        let Some(root) = root else {
+            return;
+        };
+        let prefs = self
+            .profile
+            .as_ref()
+            .map(|profile| crate::recorder::prefs_from_json(&profile.session_recorder))
+            .unwrap_or_default();
+        self.recorder = Some(crate::recorder::StudioRecorder::new(
+            &root,
+            prefs,
+            pixelee_recorder::blocked_by_env(),
+            screen,
+            std::rc::Rc::new(crate::recorder::SystemClock::new()),
+        ));
+    }
+
+    /// Stops the recorder at a normal close, before the frame hook is dropped.
+    fn stop_recorder(&mut self) {
+        if let Some(recorder) = &mut self.recorder {
+            recorder.shutdown();
+        }
+    }
+
+    /// Where the active canvas was last drawn, for the editor point of recorded input.
+    fn recorder_canvas(&self) -> Option<crate::recorder::CanvasMap> {
+        let (viewport, _) = self.canvas_input_area?;
+        if self.home_open {
+            return None;
+        }
+        let sprite = self.doc().editor.sprite();
+        let view = &self.view().view;
+        let scale = view.pixel_scale(sprite.pixel_ratio().as_array());
+        let size = Vec2::new(
+            f32::from(sprite.width) * scale[0],
+            f32::from(sprite.height) * scale[1],
+        );
+        Some(crate::recorder::CanvasMap {
+            viewport,
+            origin: viewport.center() + Vec2::from(view.scroll) - size / 2.0,
+            scale,
+            zoom: f64::from(view.zoom),
+        })
+    }
+
+    /// Records a frame's input, and builds the AccessKit tree only while recording.
+    fn record_input(&mut self, ctx: &egui::Context, events: &[egui::Event], pixels_per_point: f32) {
+        let canvas = self.recorder_canvas();
+        match &mut self.recorder {
+            Some(recorder) if recorder.active() => {
+                ctx.enable_accesskit();
+                recorder.input(events, pixels_per_point, canvas);
+            }
+            _ => ctx.disable_accesskit(),
+        }
+    }
+
+    fn recorder_site(&self) -> pixelee_editor::observer::Site {
+        let tool = self.tools.get(self.tool).map(|tool| tool.id());
+        if self.home_open {
+            return pixelee_editor::observer::Site::of(None, None, tool);
+        }
+        let doc = self.doc();
+        pixelee_editor::observer::Site::of(Some(&doc.editor), doc.path.as_deref(), tool)
+    }
+
+    /// Reports the active document's edits, the site, the tool and the active view.
+    fn observe_for_recorder(&mut self) {
+        if !self
+            .recorder
+            .as_ref()
+            .is_some_and(|recorder| recorder.active())
+        {
+            return;
+        }
+        let site = self.recorder_site();
+        let view = (!self.home_open).then(|| {
+            let tab = self.view();
+            (
+                tab.id as u64,
+                f64::from(tab.view.zoom),
+                tab.view.scroll.map(|value| value.round() as i32),
+            )
+        });
+        let doc_id = self.view().doc_id;
+        let Some(mut recorder) = self.recorder.take() else {
+            return;
+        };
+        let active = (!self.home_open).then(|| (doc_id as u64, self.doc().editor.session()));
+        recorder.observe(active, site);
+        if let Some((id, zoom, scroll)) = view {
+            recorder.poll_view(id, zoom, scroll);
+        }
+        self.recorder = Some(recorder);
+    }
+
+    /// Record Session: flips and saves the preference, also while recording is blocked.
+    fn toggle_recorder(&mut self) {
+        let Some(recorder) = &mut self.recorder else {
+            return;
+        };
+        let tip = recorder.toggle();
+        let prefs = recorder.prefs();
+        self.status = tip.to_owned();
+        if let Some(profile) = &self.profile
+            && let Err(error) = profile.save_recorder(prefs)
+        {
+            self.append_status(&format!("Could not save the recorder preference. {error}"));
+        }
+    }
+
+    /// Mark a Problem: asks for the note unless recording is off.
+    fn mark_problem(&mut self) {
+        let Some(recorder) = &self.recorder else {
+            return;
+        };
+        if recorder.prefs().enabled {
+            self.finish_gesture();
+            self.problem_dialog = Some(crate::recorder::ProblemDialog::default());
+        } else {
+            self.status = crate::recorder::RECORDING_IS_OFF.to_owned();
+        }
+    }
+
+    fn show_problem_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.problem_dialog.take() else {
+            return;
+        };
+        match dialog.show(ctx) {
+            None => self.problem_dialog = Some(dialog),
+            Some(crate::recorder::ProblemAnswer::Save(text)) => self.save_problem(&text),
+            Some(crate::recorder::ProblemAnswer::Cancel) => {}
+        }
+    }
+
+    fn save_problem(&mut self, text: &str) {
+        let site = self.recorder_site();
+        if let Some(recorder) = &mut self.recorder {
+            self.status = recorder.note(text, &site).to_owned();
+        }
+    }
+
+    /// Creates the recordings folder if needed and opens it in the file manager.
+    fn open_recordings_folder(&mut self) {
+        let Some(root) = self
+            .recorder
+            .as_ref()
+            .map(|recorder| recorder.root().to_owned())
+        else {
+            return;
+        };
+        let result = match fs::create_dir_all(&root) {
+            Ok(()) => (self.open_folder)(&root).map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        if let Err(error) = result {
+            self.status = format!("Could not open {}. {error}", root.display());
+        }
+    }
+
     /// Save Version: an untitled document is saved first, then the note is asked for.
     fn save_version(&mut self, window: Option<&Window>) {
         self.finish_gesture();
@@ -5320,6 +5541,7 @@ impl Editor {
 
     fn ui(&mut self, ui: &mut egui::Ui, window: Option<&Window>) {
         let ctx = ui.ctx().clone();
+        self.observe_for_recorder();
         self.canvas_input_area = None;
         self.run_frame_hook(&ctx);
         let mut files = Vec::new();
@@ -5344,6 +5566,7 @@ impl Editor {
                 || self.slice_dialog.is_some()
                 || self.save_version_dialog.is_some()
                 || self.version_history.is_some()
+                || self.problem_dialog.is_some()
                 || self.output_dialog.kind.is_some()
                 || self.layers.properties_open()
                 || self.colors.editor_open()
@@ -5458,6 +5681,7 @@ impl Editor {
             self.show_slice_properties(&ctx);
             self.show_save_version(&ctx);
             self.show_version_history(&ctx);
+            self.show_problem_dialog(&ctx);
             let index = self.doc_index(self.views[self.active_view].doc_id);
             let doc = &self.documents[index].doc;
             if let Some(action) = self
@@ -5984,6 +6208,509 @@ mod tests {
     ) -> crate::dialogs::versions::VersionHistory<pixelee_versions::FsStorage> {
         editor.dispatch(Command::VersionHistory, None);
         editor.version_history.take().unwrap()
+    }
+
+    /// An editor on a saved sprite, recording into `<dir>/usage` with a manual clock.
+    fn recording_editor(
+        dir: &Path,
+        prefs: pixelee_recorder::RecorderPrefs,
+        blocked: bool,
+    ) -> (Editor, pixelee_recorder::ManualClock) {
+        let path = dir.join("sprite.ase");
+        write_sprite_file(&path);
+        let mut editor = test_editor(vec![path]);
+        let (recorder, clock) =
+            crate::recorder::tests::recorder(&dir.join("usage"), prefs, blocked);
+        editor.recorder = Some(recorder);
+        editor.open_folder = |_| Ok(());
+        (editor, clock)
+    }
+
+    fn recorded_lines(editor: &Editor) -> Vec<serde_json::Value> {
+        crate::recorder::tests::lines(editor.recorder.as_ref().unwrap())
+    }
+
+    /// One frame as the desktop loop runs it, with a white screen read back for screenshots.
+    fn recorded_frame(
+        editor: &mut Editor,
+        ctx: &egui::Context,
+        clock: &pixelee_recorder::ManualClock,
+        events: Vec<egui::Event>,
+    ) {
+        use pixelee_recorder::Clock as _;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 624.0))),
+            time: Some(clock.now_ms() as f64 / 1000.0),
+            events,
+            ..Default::default()
+        };
+        editor.record_input(ctx, &raw.events, 1.0);
+        let mut out = ctx.run_ui(raw, |ui| editor.ui(ui, None));
+        out.textures_delta.clear();
+        if let Some(recorder) = &mut editor.recorder {
+            recorder.set_tree(out.platform_output.accesskit_update.take());
+            if let Some(reason) = recorder.shot_due() {
+                let screen = egui::ColorImage::new([4, 3], vec![egui::Color32::WHITE; 12]);
+                crate::recorder::submit_screen(recorder, reason, &screen);
+            }
+        }
+    }
+
+    #[test]
+    fn toggle_session_recorder_command() {
+        let spec = |command| {
+            COMMANDS
+                .iter()
+                .find(|spec| spec.command == command)
+                .unwrap()
+        };
+        let help: Vec<_> = COMMANDS
+            .iter()
+            .filter(|spec| spec.group == Group::Help)
+            .map(|spec| (spec.label, spec.legacy_id, spec.toolbar))
+            .collect();
+        assert_eq!(
+            help,
+            [
+                ("Record Session", "ToggleSessionRecorder", false),
+                ("Mark a Problem…", "MarkProblem", false),
+                (
+                    "Open Session Recordings Folder",
+                    "OpenRecordingsFolder",
+                    false
+                ),
+            ]
+        );
+        assert_eq!(Group::ALL.last(), Some(&Group::Help));
+        assert_eq!(Group::Help.label(), "Help");
+        let primary = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        assert_eq!(
+            crate::prefs::shortcut_labels(
+                spec(Command::MarkProblem),
+                &crate::prefs::Bindings::default(),
+                false
+            ),
+            [format!("{primary}+Alt+M")]
+        );
+        let plain = test_editor(Vec::new());
+        for command in [
+            Command::ToggleSessionRecorder,
+            Command::MarkProblem,
+            Command::OpenRecordingsFolder,
+        ] {
+            assert!(!plain.command_available(command));
+        }
+        assert!(!plain.command_checked(Command::ToggleSessionRecorder));
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut editor, clock) = recording_editor(dir.path(), Default::default(), false);
+        let profile = crate::profile::Profile::load_at(
+            dir.path().join("profile"),
+            &dir.path().join("legacy"),
+        )
+        .unwrap();
+        editor.profile = Some(profile);
+        assert!(editor.command_available(Command::ToggleSessionRecorder));
+        editor.home_open = true;
+        assert!(editor.command_available(Command::MarkProblem));
+        editor.home_open = false;
+        assert!(editor.command_checked(Command::ToggleSessionRecorder));
+        let saved = |dir: &Path| {
+            let text = fs::read_to_string(dir.join("profile").join("settings.json")).unwrap();
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()["session_recorder"].clone()
+        };
+        editor.dispatch(Command::ToggleSessionRecorder, None);
+        assert_eq!(editor.status, crate::recorder::RECORDING_OFF);
+        assert!(!editor.command_checked(Command::ToggleSessionRecorder));
+        assert_eq!(saved(dir.path())["enabled"], false);
+        let lines = recorded_lines(&editor);
+        let types = crate::recorder::tests::types(&lines);
+        assert_eq!(types, ["session_start", "command", "recorder_off"]);
+        assert_eq!(lines[1]["id"], "ToggleSessionRecorder");
+        assert_eq!(lines[1]["name"], "Record Session");
+        editor.dispatch(Command::ToggleSessionRecorder, None);
+        assert_eq!(editor.status, crate::recorder::RECORDING_ON);
+        assert_eq!(saved(dir.path())["enabled"], true);
+        assert_eq!(
+            crate::recorder::tests::types(&recorded_lines(&editor))
+                .last()
+                .unwrap(),
+            "recorder_on"
+        );
+        // Every command asks for a screenshot when it finishes.
+        clock.advance(1_000);
+        editor.recorder.as_mut().unwrap().shot_due();
+        editor.dispatch(Command::AddFrame, None);
+        clock.advance(1_000);
+        assert_eq!(
+            editor.recorder.as_mut().unwrap().shot_due(),
+            Some(pixelee_recorder::ShotReason::Command)
+        );
+        // A profile that cannot be written still toggles.
+        fs::remove_dir_all(dir.path().join("profile")).unwrap();
+        editor.dispatch(Command::ToggleSessionRecorder, None);
+        assert!(editor.status.starts_with(crate::recorder::RECORDING_OFF));
+        assert!(
+            editor
+                .status
+                .contains("Could not save the recorder preference.")
+        );
+        assert!(!editor.command_checked(Command::ToggleSessionRecorder));
+    }
+
+    #[test]
+    fn mark_problem_writes_note_and_screenshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut editor, clock) = recording_editor(dir.path(), Default::default(), false);
+        let ctx = egui::Context::default();
+        editor.dispatch(Command::MarkProblem, None);
+        let dialog = editor.problem_dialog.as_mut().unwrap();
+        assert_eq!(dialog.text(), "");
+        dialog.set_text(&"x".repeat(600));
+        assert_eq!(dialog.text().chars().count(), crate::recorder::NOTE_LIMIT);
+        dialog.set_text("the fill leaked");
+        ctx.run_ui(egui::RawInput::default(), |_| {
+            editor.show_problem_dialog(&ctx)
+        })
+        .textures_delta
+        .clear();
+        assert!(editor.problem_dialog.is_some());
+        ctx.run_ui(key_input(Key::Enter, egui::Modifiers::NONE), |_| {
+            editor.show_problem_dialog(&ctx)
+        })
+        .textures_delta
+        .clear();
+        assert!(editor.problem_dialog.is_none());
+        assert_eq!(editor.status, crate::recorder::PROBLEM_MARKED);
+        let lines = recorded_lines(&editor);
+        let note = lines.iter().find(|line| line["type"] == "note").unwrap();
+        assert_eq!(note["text"], "the fill leaked");
+        assert_eq!(note["context"]["frame"], 1);
+        assert_eq!(note["context"]["size"], serde_json::json!([4, 4]));
+        assert!(
+            note["context"]["file"]
+                .as_str()
+                .unwrap()
+                .ends_with("sprite.ase")
+        );
+        assert_eq!(
+            note["context"]["tool"].as_str(),
+            Some(editor.tools[editor.tool].id())
+        );
+        clock.advance(150);
+        assert_eq!(
+            editor.recorder.as_mut().unwrap().shot_due(),
+            Some(pixelee_recorder::ShotReason::Note)
+        );
+
+        // Cancel writes nothing.
+        editor.dispatch(Command::MarkProblem, None);
+        ctx.run_ui(key_input(Key::Escape, egui::Modifiers::NONE), |_| {
+            editor.show_problem_dialog(&ctx)
+        })
+        .textures_delta
+        .clear();
+        assert!(editor.problem_dialog.is_none());
+        let notes = recorded_lines(&editor)
+            .iter()
+            .filter(|line| line["type"] == "note")
+            .count();
+        assert_eq!(notes, 1);
+    }
+
+    #[test]
+    fn mark_problem_off_and_blocked_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let off = pixelee_recorder::RecorderPrefs {
+            enabled: false,
+            ..Default::default()
+        };
+        let (mut editor, _) = recording_editor(dir.path(), off, false);
+        editor.dispatch(Command::MarkProblem, None);
+        assert!(editor.problem_dialog.is_none());
+        assert_eq!(editor.status, crate::recorder::RECORDING_IS_OFF);
+
+        let blocked_dir = tempfile::tempdir().unwrap();
+        let (mut blocked, _) = recording_editor(blocked_dir.path(), Default::default(), true);
+        blocked.dispatch(Command::MarkProblem, None);
+        assert!(blocked.problem_dialog.is_some());
+        blocked.problem_dialog = None;
+        blocked.save_problem("note");
+        assert_eq!(blocked.status, crate::recorder::NOTE_FAILED);
+        assert!(!blocked_dir.path().join("usage").exists());
+
+        let mut none = test_editor(Vec::new());
+        none.status.clear();
+        none.dispatch(Command::MarkProblem, None);
+        none.save_problem("note");
+        none.dispatch(Command::ToggleSessionRecorder, None);
+        none.dispatch(Command::OpenRecordingsFolder, None);
+        assert!(none.problem_dialog.is_none());
+        assert!(none.status.is_empty());
+    }
+
+    static OPENED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+    #[test]
+    fn open_recordings_folder_creates_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut editor, _) = recording_editor(dir.path(), Default::default(), false);
+        editor.open_folder = |folder| {
+            OPENED.lock().unwrap().push(folder.to_owned());
+            Ok(())
+        };
+        let root = dir.path().join("usage");
+        assert!(!root.exists());
+        editor.status.clear();
+        editor.dispatch(Command::OpenRecordingsFolder, None);
+        assert!(root.is_dir());
+        assert!(OPENED.lock().unwrap().contains(&root));
+        assert!(editor.status.is_empty());
+        editor.open_folder = |_| Err("no file manager".into());
+        editor.dispatch(Command::OpenRecordingsFolder, None);
+        assert_eq!(
+            editor.status,
+            format!("Could not open {}. no file manager", root.display())
+        );
+        fs::remove_dir_all(&root).unwrap();
+        fs::write(&root, b"a file").unwrap();
+        editor.open_folder = |_| Ok(());
+        editor.status.clear();
+        editor.dispatch(Command::OpenRecordingsFolder, None);
+        assert!(editor.status.starts_with("Could not open "));
+    }
+
+    struct WatchingHook(std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>);
+
+    impl crate::FrameHook for WatchingHook {
+        fn frame(&mut self, _: &mut dyn crate::UiHost) -> Option<std::time::Duration> {
+            None
+        }
+    }
+
+    impl Drop for WatchingHook {
+        fn drop(&mut self) {
+            let dir = self.0.lock().unwrap().clone().unwrap();
+            let text = fs::read_to_string(dir.join(pixelee_recorder::EVENTS_FILE)).unwrap();
+            assert!(text.trim_end().ends_with(r#""type":"session_end"}"#));
+            *self.0.lock().unwrap() = None;
+        }
+    }
+
+    #[test]
+    fn recorder_and_test_server_start_stop_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sprite.ase");
+        write_sprite_file(&path);
+        let mut editor = test_editor(vec![path]);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        editor.attach(
+            Some(Box::new(WatchingHook(seen.clone()))),
+            Some(dir.path().join("usage")),
+            Some((10, 20, 1.5)),
+        );
+        assert!(editor.frame_hook.is_some());
+        let recorder = editor.recorder.as_mut().unwrap();
+        assert_eq!(recorder.root(), dir.path().join("usage"));
+        assert_eq!(
+            recorder.active(),
+            !pixelee_recorder::blocked_by_env(),
+            "the gate follows the environment"
+        );
+        if !recorder.active() {
+            return;
+        }
+        recorder.toggle();
+        recorder.toggle();
+        *seen.lock().unwrap() = recorder.session_dir().map(Path::to_owned);
+        let start = &crate::recorder::tests::lines(recorder)[0];
+        assert_eq!(start["screen"], serde_json::json!([10, 20, 1.5]));
+        editor.stop_recorder();
+        drop(editor);
+        assert!(
+            seen.lock().unwrap().is_none(),
+            "the hook was dropped after the recorder stopped"
+        );
+
+        let mut none = test_editor(Vec::new());
+        none.attach(None, None, None);
+        assert!(none.recorder.is_none() && none.frame_hook.is_none());
+        none.stop_recorder();
+    }
+
+    #[test]
+    fn recorder_end_to_end_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut editor, clock) = recording_editor(dir.path(), Default::default(), false);
+        editor.tool = editor
+            .tools
+            .iter()
+            .position(|tool| tool.id() == "pencil")
+            .unwrap();
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            recorded_frame(&mut editor, &ctx, &clock, Vec::new());
+        }
+        let center = editor.canvas_input_area.unwrap().0.center();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        recorded_frame(
+            &mut editor,
+            &ctx,
+            &clock,
+            vec![egui::Event::PointerMoved(center), button(center, true)],
+        );
+        let moved = center + Vec2::new(8.0, 0.0);
+        clock.advance(70);
+        recorded_frame(
+            &mut editor,
+            &ctx,
+            &clock,
+            vec![egui::Event::PointerMoved(moved)],
+        );
+        clock.advance(70);
+        recorded_frame(&mut editor, &ctx, &clock, vec![button(moved, false)]);
+        clock.advance(600);
+        recorded_frame(&mut editor, &ctx, &clock, Vec::new());
+        recorded_frame(
+            &mut editor,
+            &ctx,
+            &clock,
+            vec![egui::Event::Key {
+                key: Key::F12,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        clock.advance(600);
+        recorded_frame(&mut editor, &ctx, &clock, Vec::new());
+        recorded_frame(
+            &mut editor,
+            &ctx,
+            &clock,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, 1.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+            }],
+        );
+        clock.advance(600);
+        recorded_frame(&mut editor, &ctx, &clock, Vec::new());
+        editor.dispatch(Command::AddFrame, None);
+        clock.advance(600);
+        recorded_frame(&mut editor, &ctx, &clock, Vec::new());
+        editor.dispatch(Command::MarkProblem, None);
+        editor
+            .problem_dialog
+            .as_mut()
+            .unwrap()
+            .set_text("the stroke looks shifted");
+        recorded_frame(
+            &mut editor,
+            &ctx,
+            &clock,
+            vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(editor.problem_dialog.is_none());
+        clock.advance(600);
+        recorded_frame(&mut editor, &ctx, &clock, Vec::new());
+        editor.dispatch(Command::ToggleSessionRecorder, None);
+        recorded_frame(
+            &mut editor,
+            &ctx,
+            &clock,
+            vec![button(center, true), button(center, false)],
+        );
+        editor.dispatch(Command::AddFrame, None);
+        clock.advance(600);
+        recorded_frame(&mut editor, &ctx, &clock, Vec::new());
+        editor.stop_recorder();
+
+        let lines = recorded_lines(&editor);
+        let types = crate::recorder::tests::types(&lines);
+        let mut expected = [
+            "session_start",
+            "tool",
+            "site",
+            "mouse_down",
+            "drag",
+            "mouse_up",
+            "edit",
+            "shot",
+            "key",
+            "shot",
+            "wheel",
+            "shot",
+            "command",
+            "edit",
+            "view",
+            "command",
+            "key",
+            "note",
+            "shot",
+            "command",
+            "recorder_off",
+            "session_end",
+        ]
+        .into_iter()
+        .peekable();
+        for kind in &types {
+            if expected.peek() == Some(&kind.as_str()) {
+                expected.next();
+            }
+        }
+        assert_eq!(expected.next(), None, "events out of order: {types:?}");
+        let off = types
+            .iter()
+            .position(|kind| kind == "recorder_off")
+            .unwrap();
+        assert_eq!(&types[off + 1..], ["session_end"]);
+        let down = &lines[types.iter().position(|kind| kind == "mouse_down").unwrap()];
+        assert_eq!(down["editor"]["sprite"], serde_json::json!([2, 2]));
+        assert!(
+            down["widget"]
+                .as_str()
+                .is_some_and(|path| path.starts_with("Window"))
+        );
+        assert_eq!(down["editor"]["active"], true);
+        let command = lines.iter().find(|line| line["type"] == "command").unwrap();
+        assert_eq!(command["id"], "NewFrame");
+        let edits: Vec<_> = lines
+            .iter()
+            .filter(|line| line["type"] == "edit")
+            .map(|line| line["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(edits.last(), Some(&"New Frame"));
+        let session = editor
+            .recorder
+            .as_ref()
+            .unwrap()
+            .session_dir()
+            .unwrap()
+            .to_owned();
+        for shot in lines.iter().filter(|line| line["type"] == "shot") {
+            let png = fs::read(session.join(shot["file"].as_str().unwrap())).unwrap();
+            assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+            assert_eq!(shot["size"], serde_json::json!([4, 3]));
+        }
     }
 
     #[test]

@@ -1732,6 +1732,7 @@ dependencies = [
  "pixelee-editor",
  "pixelee-model3d",
  "pixelee-platform",
+ "pixelee-recorder",
  "pixelee-scripting",
  "pixelee-versions",
  "quick-xml 0.42.0",

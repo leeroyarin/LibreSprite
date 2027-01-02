@@ -26,6 +26,8 @@ mod prefs;
 #[cfg(feature = "desktop")]
 mod profile;
 #[cfg(feature = "desktop")]
+mod recorder;
+#[cfg(feature = "desktop")]
 pub mod smart_object_watch;
 #[cfg(feature = "desktop")]
 mod tileset;
