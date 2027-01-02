@@ -164,6 +164,7 @@ pub fn run_with_hook(
     let mut pending_redraw = true;
 
     loop {
+        let ignore_native = editor.ignores_native_input();
         let now = Instant::now();
         let due = next_repaint.lock().ok().and_then(|guard| *guard);
         if due.is_some_and(|target| target <= now) {
@@ -181,7 +182,10 @@ pub fn run_with_hook(
 
         if wait_timeout.is_zero() {
             event_pump.pump_events();
-        } else if let Some(first) = event_pump.wait_event_timeout(wait_timeout) {
+        } else if let Some(first) = event_pump
+            .wait_event_timeout(wait_timeout)
+            .filter(|event| !(ignore_native && is_native_input(event)))
+        {
             pending_redraw = true;
             track_pen(&first, &mut editor.pen_pressure);
             handle_sdl_event(
@@ -196,6 +200,9 @@ pub fn run_with_hook(
         }
 
         for event in event_pump.poll_iter() {
+            if ignore_native && is_native_input(&event) {
+                continue;
+            }
             pending_redraw = true;
             track_pen(&event, &mut editor.pen_pressure);
             handle_sdl_event(
@@ -256,14 +263,13 @@ pub fn run_with_hook(
         raw_input.time = Some(start.elapsed().as_secs_f64());
 
         editor.window_fullscreen = window.fullscreen_state() != sdl3::video::FullscreenType::Off;
+        raw_input.events.append(&mut editor.injected);
         editor.translate_mouse_shortcuts(&egui_ctx, &mut raw_input);
         editor.record_input(&egui_ctx, &raw_input.events, pixels_per_point);
         let mut full_output = egui_ctx.run_ui(raw_input.take(), |ui| {
             editor.ui(ui, Some(&window));
         });
-        if let Some(recorder) = &mut editor.recorder {
-            recorder.set_tree(full_output.platform_output.accesskit_update.take());
-        }
+        editor.keep_frame_output(&mut full_output.platform_output);
 
         let now = Instant::now();
         for output in full_output.viewport_output.values() {
@@ -296,14 +302,19 @@ pub fn run_with_hook(
             &clipped_primitives,
             &mut textures_delta,
         );
-        if let Some(recorder) = &mut editor.recorder {
-            if let Some(reason) = recorder.shot_due() {
-                let shot = painter.read_screen_rgba([w_px, h_px]);
-                crate::recorder::submit_screen(recorder, reason, &shot);
-            }
-            if let Some(delay) = recorder.wake_in() {
-                schedule_repaint(&next_repaint, delay, Instant::now());
-            }
+        let reason = editor
+            .recorder
+            .as_mut()
+            .and_then(|recorder| recorder.shot_due());
+        if reason.is_some() || editor.screenshot_wanted {
+            editor.keep_screen(reason, &painter.read_screen_rgba([w_px, h_px]));
+        }
+        if let Some(delay) = editor
+            .recorder
+            .as_ref()
+            .and_then(|recorder| recorder.wake_in())
+        {
+            schedule_repaint(&next_repaint, delay, Instant::now());
         }
         window.gl_swap_window();
 
@@ -416,6 +427,40 @@ fn track_pen(event: &Event, pressure: &mut Option<f32>) {
         }
         _ => {}
     }
+}
+
+/// Whether `event` is the system's pointer, wheel, key, text, touch or pen input.
+fn is_native_input(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::MouseMotion { .. }
+            | Event::MouseButtonDown { .. }
+            | Event::MouseButtonUp { .. }
+            | Event::MouseWheel { .. }
+            | Event::KeyDown { .. }
+            | Event::KeyUp { .. }
+            | Event::TextInput { .. }
+            | Event::TextEditing { .. }
+            | Event::FingerDown { .. }
+            | Event::FingerUp { .. }
+            | Event::FingerMotion { .. }
+            | Event::FingerCanceled { .. }
+            | Event::PinchBegin { .. }
+            | Event::PinchUpdate { .. }
+            | Event::PinchEnd { .. }
+            | Event::PenProximityIn { .. }
+            | Event::PenProximityOut { .. }
+            | Event::PenDown { .. }
+            | Event::PenUp { .. }
+            | Event::PenMotion { .. }
+            | Event::PenButtonDown { .. }
+            | Event::PenButtonUp { .. }
+            | Event::PenAxis { .. }
+            | Event::Window {
+                win_event: WindowEvent::MouseEnter | WindowEvent::MouseLeave,
+                ..
+            }
+    )
 }
 
 fn handle_sdl_event(
@@ -1305,6 +1350,15 @@ struct Editor {
     recovery: Option<pixelee_editor::recovery::SessionRecovery>,
     recoverable_sessions: Vec<pixelee_editor::recovery::RecoverableSession>,
     frame_hook: Option<Box<dyn crate::FrameHook>>,
+    /// Input the frame hook injected for the next frame, and the modifiers it holds.
+    injected: Vec<egui::Event>,
+    injected_mods: Modifiers,
+    /// The AccessKit tree of the last frame, built while recording or testing.
+    widget_tree: std::rc::Rc<crate::widget_tree::WidgetTree>,
+    cursor_icon: egui::CursorIcon,
+    /// The frame hook asked for the next drawn frame, and the frame read back.
+    screenshot_wanted: bool,
+    screenshot: Option<crate::frame_hook::Screenshot>,
 }
 
 impl Editor {
@@ -1460,6 +1514,12 @@ impl Editor {
             recovery,
             recoverable_sessions,
             frame_hook: None,
+            injected: Vec::new(),
+            injected_mods: Modifiers::NONE,
+            widget_tree: Default::default(),
+            cursor_icon: egui::CursorIcon::Default,
+            screenshot_wanted: false,
+            screenshot: None,
         };
         if let Some(error) = recovery_error {
             app.append_status(&error);
@@ -5104,15 +5164,63 @@ impl Editor {
         })
     }
 
-    /// Records a frame's input, and builds the AccessKit tree only while recording.
+    /// Records a frame's input, and builds the AccessKit tree only while recording or testing.
     fn record_input(&mut self, ctx: &egui::Context, events: &[egui::Event], pixels_per_point: f32) {
         let canvas = self.recorder_canvas();
-        match &mut self.recorder {
+        let recording = match &mut self.recorder {
             Some(recorder) if recorder.active() => {
-                ctx.enable_accesskit();
                 recorder.input(events, pixels_per_point, canvas);
+                true
             }
-            _ => ctx.disable_accesskit(),
+            _ => false,
+        };
+        if recording || self.frame_hook.is_some() {
+            ctx.enable_accesskit();
+        } else {
+            ctx.disable_accesskit();
+        }
+    }
+
+    fn ignores_native_input(&self) -> bool {
+        self.frame_hook
+            .as_ref()
+            .is_some_and(|hook| hook.ignores_native_input())
+    }
+
+    /// Keeps the cursor and the AccessKit tree of a finished frame for the recorder and the
+    /// frame hook.
+    fn keep_frame_output(&mut self, output: &mut egui::PlatformOutput) {
+        self.cursor_icon = output.cursor_icon;
+        let tree = std::rc::Rc::new(
+            output
+                .accesskit_update
+                .take()
+                .map(crate::widget_tree::WidgetTree::new)
+                .unwrap_or_default(),
+        );
+        if let Some(recorder) = &mut self.recorder {
+            recorder.set_tree(tree.clone());
+        }
+        self.widget_tree = tree;
+    }
+
+    /// Hands a frame read back to the recorder for `reason` and to the frame hook when it
+    /// asked for one.
+    fn keep_screen(
+        &mut self,
+        reason: Option<pixelee_recorder::ShotReason>,
+        screen: &egui::ColorImage,
+    ) {
+        if let (Some(recorder), Some(reason)) = (&mut self.recorder, reason) {
+            crate::recorder::submit_screen(recorder, reason, screen);
+        }
+        if std::mem::take(&mut self.screenshot_wanted) {
+            let [width, height] = screen.resolution();
+            self.screenshot = Some(crate::frame_hook::Screenshot {
+                width: width as u32,
+                height: height as u32,
+                rgba: screen.as_raw().to_vec(),
+            });
         }
     }
 
@@ -6247,12 +6355,14 @@ mod tests {
         editor.record_input(ctx, &raw.events, 1.0);
         let mut out = ctx.run_ui(raw, |ui| editor.ui(ui, None));
         out.textures_delta.clear();
-        if let Some(recorder) = &mut editor.recorder {
-            recorder.set_tree(out.platform_output.accesskit_update.take());
-            if let Some(reason) = recorder.shot_due() {
-                let screen = egui::ColorImage::new([4, 3], vec![egui::Color32::WHITE; 12]);
-                crate::recorder::submit_screen(recorder, reason, &screen);
-            }
+        editor.keep_frame_output(&mut out.platform_output);
+        let reason = editor
+            .recorder
+            .as_mut()
+            .and_then(|recorder| recorder.shot_due());
+        if reason.is_some() || editor.screenshot_wanted {
+            let screen = egui::ColorImage::new([4, 3], vec![egui::Color32::WHITE; 12]);
+            editor.keep_screen(reason, &screen);
         }
     }
 

@@ -20,11 +20,14 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod ops;
 #[cfg(test)]
 mod tests;
 
 /// The environment variable that enables the server.
 pub const ENV_DIR: &str = "PIXELEE_UITEST_DIR";
+/// Set to `1` to keep the system's pointer and key input while testing.
+pub const ENV_REAL_INPUT: &str = "PIXELEE_UITEST_REAL_INPUT";
 /// How long to wait after a command before replying, unless it says.
 const SETTLE: Duration = Duration::from_millis(60);
 /// How often an idle server looks for commands.
@@ -46,6 +49,11 @@ pub fn start(dir: Option<OsString>, gui: bool) -> Result<Option<UiTest>> {
     UiTest::start(PathBuf::from(dir)).map(Some)
 }
 
+/// Whether `PIXELEE_UITEST_REAL_INPUT` asks to keep the system's input.
+fn keeps_real_input(value: Option<OsString>) -> bool {
+    value.is_some_and(|value| value == "1")
+}
+
 /// A command waiting for the UI thread, with where its reply goes.
 struct Job {
     id: Value,
@@ -61,6 +69,8 @@ struct Running {
     last_frame: Instant,
     longest_gap: Duration,
     settle: Duration,
+    /// The steps of an op that injects input or waits for the window.
+    plan: Option<ops::Plan>,
     /// The result, once the op has finished, and when to send it.
     done: Option<(Instant, bool, Map<String, Value>)>,
 }
@@ -68,6 +78,7 @@ struct Running {
 enum Step {
     Pending,
     Done(bool, Map<String, Value>),
+    Plan(ops::Plan),
     Kill,
 }
 
@@ -78,6 +89,8 @@ pub struct UiTest {
     address: std::net::SocketAddr,
     running: Option<Running>,
     exit: Box<dyn Fn()>,
+    /// Keeps the system's input, from `PIXELEE_UITEST_REAL_INPUT=1`.
+    real_input: bool,
 }
 
 impl UiTest {
@@ -111,6 +124,7 @@ impl UiTest {
             address,
             running: None,
             exit: Box::new(|| std::process::exit(0)),
+            real_input: keeps_real_input(std::env::var_os(ENV_REAL_INPUT)),
         })
     }
 
@@ -137,6 +151,7 @@ impl UiTest {
             last_frame: now,
             longest_gap: Duration::ZERO,
             settle,
+            plan: None,
             done: None,
         });
         true
@@ -180,12 +195,13 @@ impl FrameHook for UiTest {
             .longest_gap
             .max(now.saturating_duration_since(running.last_frame));
         running.last_frame = now;
-        if running.done.is_none() {
+        if running.done.is_none() && running.plan.is_none() {
             match step(&running.job, running.started, now, host) {
                 Step::Pending => return Some(BUSY),
                 Step::Done(ok, fields) => {
                     running.done = Some((now + running.settle, ok, fields));
                 }
+                Step::Plan(plan) => running.plan = Some(plan),
                 Step::Kill => {
                     self.log.line(&format!("kill id={}", running.job.id));
                     (self.exit)();
@@ -194,10 +210,21 @@ impl FrameHook for UiTest {
                 }
             }
         }
+        if let Some(plan) = running.plan.as_mut() {
+            let Some((ok, fields)) = plan.run(now, host) else {
+                return Some(BUSY);
+            };
+            running.plan = None;
+            running.done = Some((now + running.settle, ok, fields));
+        }
         if running.done.as_ref().is_some_and(|(at, ..)| now >= *at) {
             self.finish(host);
         }
         Some(BUSY)
+    }
+
+    fn ignores_native_input(&self) -> bool {
+        !self.real_input
     }
 }
 
@@ -240,7 +267,11 @@ fn step(job: &Job, started: Instant, now: Instant, host: &mut dyn UiHost) -> Ste
             Some(code) => script(code, host),
             None => fail("js needs code".into()),
         },
-        op => fail(format!("unknown op: {op}")),
+        op => match ops::run(op, &job.request, now, host) {
+            Some(ops::Outcome::Done(ok, fields)) => Step::Done(ok, fields),
+            Some(ops::Outcome::Plan(plan)) => Step::Plan(plan),
+            None => fail(format!("unknown op: {op}")),
+        },
     }
 }
 

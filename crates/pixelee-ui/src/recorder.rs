@@ -4,12 +4,11 @@
 //! views and screenshots go to a [`pixelee_recorder::Recorder`], and Help > Mark a Problem
 //! adds notes.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use egui::accesskit::{Node, NodeId, Role, TreeUpdate};
+use egui::accesskit::{NodeId, Role};
 use egui::{Context, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect};
 use pixelee_core::Image;
 use pixelee_editor::Session;
@@ -19,6 +18,8 @@ use pixelee_recorder::{
     SessionInfo, ShotReason, SiteContext, WidgetLevel, widget_path,
 };
 use serde_json::{Value, json};
+
+use crate::widget_tree::{WidgetTree, is_entry};
 
 /// The longest note Mark a Problem takes, in characters.
 pub(crate) const NOTE_LIMIT: usize = 512;
@@ -140,54 +141,7 @@ impl CanvasMap {
     }
 }
 
-/// The AccessKit tree of the last frame, for widget paths.
-#[derive(Debug, Default)]
-pub(crate) struct WidgetTree {
-    nodes: HashMap<NodeId, Node>,
-    parents: HashMap<NodeId, NodeId>,
-    focus: Option<NodeId>,
-}
-
 impl WidgetTree {
-    pub(crate) fn new(update: TreeUpdate) -> Self {
-        let mut parents = HashMap::new();
-        for (id, node) in &update.nodes {
-            for child in node.children() {
-                parents.insert(*child, *id);
-            }
-        }
-        Self {
-            focus: Some(update.focus),
-            nodes: update.nodes.into_iter().collect(),
-            parents,
-        }
-    }
-
-    fn depth(&self, mut id: NodeId) -> usize {
-        let mut depth = 0;
-        while let Some(parent) = self.parents.get(&id) {
-            id = *parent;
-            depth += 1;
-        }
-        depth
-    }
-
-    /// The deepest node whose bounds hold `pos`, the smallest when two are as deep.
-    fn at(&self, pos: Pos2) -> Option<NodeId> {
-        self.nodes
-            .iter()
-            .filter_map(|(id, node)| {
-                let bounds = node.bounds()?;
-                let (x, y) = (f64::from(pos.x), f64::from(pos.y));
-                (bounds.x0 <= x && x < bounds.x1 && bounds.y0 <= y && y < bounds.y1).then(|| {
-                    let area = (bounds.x1 - bounds.x0) * (bounds.y1 - bounds.y0);
-                    (self.depth(*id), -area, *id)
-                })
-            })
-            .max_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
-            .map(|(_, _, id)| id)
-    }
-
     /// The path of `id` and its named ancestors, up to four levels.
     fn path(&self, id: NodeId) -> Option<String> {
         let mut names = Vec::new();
@@ -227,20 +181,6 @@ impl WidgetTree {
             .filter(|id| self.parents.contains_key(id))
             .and_then(|id| self.path(id))
     }
-}
-
-fn is_entry(node: &Node) -> bool {
-    matches!(
-        node.role(),
-        Role::TextInput
-            | Role::MultilineTextInput
-            | Role::SearchInput
-            | Role::PasswordInput
-            | Role::EmailInput
-            | Role::NumberInput
-            | Role::PhoneNumberInput
-            | Role::UrlInput
-    )
 }
 
 fn mods(modifiers: Modifiers) -> Mods {
@@ -289,7 +229,7 @@ pub(crate) struct StudioRecorder {
     root: PathBuf,
     clock: Rc<dyn Clock>,
     observer: Observer,
-    tree: WidgetTree,
+    tree: Rc<WidgetTree>,
     pointer: Option<Pos2>,
     modifiers: Modifiers,
     last_input: Option<u64>,
@@ -315,7 +255,7 @@ impl StudioRecorder {
             root: root.to_owned(),
             clock,
             observer: Observer::new(),
-            tree: WidgetTree::default(),
+            tree: Rc::default(),
             pointer: None,
             modifiers: Modifiers::NONE,
             last_input: None,
@@ -359,8 +299,8 @@ impl StudioRecorder {
     }
 
     /// Keeps the frame's AccessKit tree for the next frame's widget paths.
-    pub(crate) fn set_tree(&mut self, update: Option<TreeUpdate>) {
-        self.tree = update.map(WidgetTree::new).unwrap_or_default();
+    pub(crate) fn set_tree(&mut self, tree: Rc<WidgetTree>) {
+        self.tree = tree;
     }
 
     /// Records a frame's input, given in points, before the frame runs.
@@ -675,7 +615,7 @@ pub(crate) fn submit_screen(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use egui::accesskit::{Rect as NodeRect, TreeId, TreeInfo};
+    use egui::accesskit::{Node, Rect as NodeRect, TreeId, TreeInfo, TreeUpdate};
     use pixelee_recorder::ManualClock;
 
     pub(crate) fn clock() -> ManualClock {
@@ -891,7 +831,7 @@ pub(crate) mod tests {
         assert_eq!(typed_char(&[]), None);
     }
 
-    fn node(role: Role, label: &str, bounds: [f64; 4], children: &[u64]) -> Node {
+    pub(crate) fn node(role: Role, label: &str, bounds: [f64; 4], children: &[u64]) -> Node {
         let mut node = Node::new(role);
         if !label.is_empty() {
             node.set_label(label);
@@ -1043,7 +983,7 @@ pub(crate) mod tests {
         // Input uses the tree of the last frame.
         let dir = tempfile::tempdir().unwrap();
         let (mut recorder, _) = recorder(dir.path(), RecorderPrefs::default(), false);
-        recorder.set_tree(Some(self::tree(5)));
+        recorder.set_tree(Rc::new(WidgetTree::new(self::tree(5))));
         recorder.input(
             &[
                 press(Pos2::new(20.0, 20.0), true),
@@ -1058,7 +998,7 @@ pub(crate) mod tests {
             "Window > Group:Options > Button:Confirm the long-winded ..."
         );
         assert_eq!(lines[2]["focus"], "Window > Group:Options > TextInput");
-        recorder.set_tree(None);
+        recorder.set_tree(Rc::default());
         recorder.input(&[press(Pos2::new(20.0, 20.0), false)], 1.0, None);
         assert_eq!(self::lines(&recorder)[3].get("widget"), None);
     }

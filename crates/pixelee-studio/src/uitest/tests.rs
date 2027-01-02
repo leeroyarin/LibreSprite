@@ -8,6 +8,7 @@ use super::*;
 use pixelee_codecs::Project;
 use pixelee_core::{Depth, Layer, Sprite};
 use pixelee_editor::{Document, Edit};
+use pixelee_ui::{InputEvent, Key, Mods, PointerButton, Screenshot, Widget};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use tempfile::TempDir;
@@ -21,6 +22,13 @@ struct Fake {
     modal: bool,
     closed: bool,
     pointer: Option<[f32; 2]>,
+    injected: Vec<(Instant, InputEvent)>,
+    widgets: Vec<Widget>,
+    shape: &'static str,
+    scale: f32,
+    shot_requests: usize,
+    screenshot: Option<Screenshot>,
+    cel: Option<[f32; 4]>,
 }
 
 impl Fake {
@@ -63,6 +71,41 @@ impl UiHost for Fake {
 
     fn pointer(&self) -> Option<[f32; 2]> {
         self.pointer
+    }
+
+    fn inject(&mut self, event: InputEvent) {
+        self.injected.push((Instant::now(), event));
+    }
+
+    fn widgets(&self) -> Vec<Widget> {
+        self.widgets.clone()
+    }
+
+    fn cursor_shape(&self) -> &'static str {
+        self.shape
+    }
+
+    fn screen_rect(&self) -> [f32; 4] {
+        [0.0, 0.0, 800.4, 600.6]
+    }
+
+    fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    fn request_screenshot(&mut self) {
+        self.shot_requests += 1;
+    }
+
+    fn take_screenshot(&mut self) -> Option<Screenshot> {
+        if self.shot_requests == 0 {
+            return None;
+        }
+        self.screenshot.take()
+    }
+
+    fn active_cel_screen(&self) -> Option<[f32; 4]> {
+        self.cel
     }
 }
 
@@ -536,4 +579,712 @@ fn test_server_script_op_and_modal_dialog() {
         replies[0]["error"],
         "js requires a build with --features scripting"
     );
+}
+
+// The H03 rows: the fake host records injected input with its time, and
+// serves a widget tree, a cursor shape, a screenshot and a cel rectangle.
+
+fn widget(id: u64, role: &str, text: &str, rect: [f32; 4], children: Vec<Widget>) -> Widget {
+    Widget {
+        id,
+        role: role.into(),
+        text: text.into(),
+        rect,
+        visible: true,
+        enabled: true,
+        children,
+        ..Widget::default()
+    }
+}
+
+/// A window with a button row, a hidden panel whose child is visible, and
+/// a focused text entry.
+fn widget_host() -> Fake {
+    let mut hidden = widget(
+        5,
+        "Group",
+        "Hidden",
+        [0.0, 100.0, 50.0, 50.0],
+        vec![widget(6, "Button", "OK", [10.0, 110.0, 20.0, 10.0], vec![])],
+    );
+    hidden.visible = false;
+    let mut cancel = widget(3, "Button", "Cancel", [60.0, 10.0, 40.0, 20.0], vec![]);
+    cancel.enabled = false;
+    let mut grid = widget(4, "CheckBox", "Grid", [110.2, 10.6, 30.0, 20.0], vec![]);
+    grid.selected = true;
+    let mut entry = widget(12, "TextInput", "Name", [0.0, 200.0, 100.0, 20.0], vec![]);
+    entry.value = Some("abc".into());
+    entry.focus = true;
+    let row = widget(
+        8,
+        "GenericContainer",
+        "",
+        [0.0, 0.0, 200.0, 40.0],
+        vec![
+            widget(2, "Button", "OK", [10.0, 10.0, 40.0, 20.0], vec![]),
+            cancel,
+            grid,
+        ],
+    );
+    Fake {
+        widgets: vec![widget(
+            1,
+            "Window",
+            "",
+            [0.0, 0.0, 800.0, 600.0],
+            vec![row, hidden, entry],
+        )],
+        shape: "arrow",
+        scale: 1.5,
+        ..Fake::default()
+    }
+}
+
+fn run_op(server: &mut UiTest, host: &mut Fake, dir: &TempDir, op: &str, fields: Value) -> Value {
+    let line = request(&token_of(dir), 1, op, fields);
+    one(server, host, vec![line], 1).remove(0)
+}
+
+/// The injected events with the time since the first, in whole
+/// milliseconds rounded down.
+fn timeline(host: &mut Fake) -> Vec<(u128, InputEvent)> {
+    let events = std::mem::take(&mut host.injected);
+    let start = events.first().map(|(at, _)| *at);
+    events
+        .into_iter()
+        .map(|(at, event)| (at.duration_since(start.unwrap()).as_millis(), event))
+        .collect()
+}
+
+/// Checks the events and that each came at least `gap` ms after the one
+/// before it (1 ms is allowed for the clock read before each frame).
+fn assert_steps(got: &[(u128, InputEvent)], want: &[(u128, InputEvent)]) {
+    let events: Vec<&InputEvent> = got.iter().map(|(_, event)| event).collect();
+    let wanted: Vec<&InputEvent> = want.iter().map(|(_, event)| event).collect();
+    assert_eq!(events, wanted);
+    for pair in got.windows(2).zip(want.windows(2)) {
+        let ([(a, _), (b, _)], [_, (gap, _)]) = pair else {
+            unreachable!()
+        };
+        assert!(b - a + 1 >= *gap, "{b} - {a} < {gap}");
+    }
+}
+
+const NONE: Mods = Mods {
+    shift: false,
+    ctrl: false,
+    alt: false,
+};
+
+fn moved(pos: [f32; 2], mods: Mods) -> InputEvent {
+    InputEvent::PointerMove { pos, mods }
+}
+
+fn button(pos: [f32; 2], button: PointerButton, pressed: bool, mods: Mods) -> InputEvent {
+    InputEvent::PointerButton {
+        pos,
+        button,
+        pressed,
+        mods,
+    }
+}
+
+#[test]
+fn test_server_ignores_native_input_by_default() {
+    let (_dir, mut server, _) = server();
+    assert!(server.ignores_native_input());
+    server.real_input = true;
+    assert!(!server.ignores_native_input());
+    assert!(!keeps_real_input(None));
+    assert!(!keeps_real_input(Some("0".into())));
+    assert!(!keeps_real_input(Some("".into())));
+    assert!(keeps_real_input(Some("1".into())));
+}
+
+#[test]
+fn test_server_ui_tree() {
+    let (dir, mut server, _) = server();
+    let mut host = widget_host();
+    let reply = run_op(&mut server, &mut host, &dir, "ui", json!({}));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["shape"], "arrow");
+    assert_eq!(reply["screen"], json!([0, 0, 800, 601]));
+    let window = &reply["windows"][0];
+    assert_eq!(reply["windows"].as_array().unwrap().len(), 1);
+    assert_eq!(window["cls"], "Window");
+    assert_eq!(window["id"], "1");
+    assert_eq!(window.get("text"), None);
+    assert_eq!(window["rect"], json!([0, 0, 800, 600]));
+    assert_eq!(window["screen"], json!([0, 0, 1200, 900]));
+    // The hidden panel is left out.
+    let children = window["children"].as_array().unwrap();
+    assert_eq!(children.len(), 2);
+    let row = &children[0]["children"];
+    assert_eq!(
+        row[0],
+        json!({
+            "cls": "Button", "id": "2", "text": "OK", "rect": [10, 10, 40, 20],
+            "screen": [15, 15, 60, 30], "visible": true, "enabled": true,
+        })
+    );
+    assert_eq!(row[1]["enabled"], false);
+    assert_eq!(row[2]["selected"], true);
+    assert_eq!(row[2]["rect"], json!([110, 11, 30, 20]));
+    assert_eq!(row[0].get("selected"), None);
+    let entry = &children[1];
+    assert_eq!(entry["value"], "abc");
+    assert_eq!(entry["focus"], true);
+    assert_eq!(row[0].get("focus"), None);
+
+    // maxDepth stops the children; all includes hidden widgets.
+    let reply = run_op(&mut server, &mut host, &dir, "ui", json!({ "maxDepth": 1 }));
+    let children = reply["windows"][0]["children"].as_array().unwrap();
+    assert!(children.iter().all(|child| child.get("children").is_none()));
+    let reply = run_op(&mut server, &mut host, &dir, "ui", json!({ "maxDepth": 0 }));
+    assert_eq!(reply["windows"][0].get("children"), None);
+    let reply = run_op(&mut server, &mut host, &dir, "ui", json!({ "all": true }));
+    let hidden = &reply["windows"][0]["children"][1];
+    assert_eq!(hidden["text"], "Hidden");
+    assert_eq!(hidden["visible"], false);
+    assert_eq!(hidden["children"][0]["text"], "OK");
+    host.widgets[0].visible = false;
+    let reply = run_op(&mut server, &mut host, &dir, "ui", json!({}));
+    assert_eq!(reply["windows"], json!([]));
+    let reply = run_op(&mut server, &mut host, &dir, "ui", json!({ "all": true }));
+    assert_eq!(reply["windows"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn test_server_find_selectors() {
+    let (dir, mut server, _) = server();
+    let mut host = widget_host();
+    let mut find = |fields: Value| {
+        let reply = run_op(&mut server, &mut host, &dir, "find", fields);
+        (
+            reply["ok"].clone(),
+            reply["matches"].clone(),
+            reply["error"].clone(),
+        )
+    };
+    // Exact text; the OK in the hidden panel is visible itself, so it
+    // matches, in tree order.
+    let (ok, matches, _) = find(json!({ "text": "OK" }));
+    assert_eq!(ok, true);
+    assert_eq!(matches.as_array().unwrap().len(), 2);
+    assert_eq!(
+        matches[0],
+        json!({ "cls": "Button", "text": "OK", "id": "2", "selected": false,
+                "enabled": true, "rect": [10, 10, 40, 20] })
+    );
+    assert_eq!(matches[1]["id"], "6");
+    assert_eq!(find(json!({ "text": "O" })).1, json!([]));
+    // The hidden panel never matches.
+    assert_eq!(find(json!({ "text": "Hidden" })).1, json!([]));
+    // Exact widget id, and role substring.
+    let (_, matches, _) = find(json!({ "wid": "4" }));
+    assert_eq!(matches[0]["text"], "Grid");
+    assert_eq!(matches[0]["selected"], true);
+    assert_eq!(find(json!({ "wid": "40" })).1, json!([]));
+    // The id matches whole: 1 is the window, not the entry with id 12.
+    let (_, matches, _) = find(json!({ "wid": "1" }));
+    assert_eq!(matches.as_array().unwrap().len(), 1);
+    assert_eq!(matches[0]["cls"], "Window");
+    let (_, matches, _) = find(json!({ "cls": "Butt" }));
+    let texts: Vec<&str> = matches
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["OK", "Cancel", "OK"]);
+    assert_eq!(matches[1]["enabled"], false);
+    // Every given selector must match.
+    let (_, matches, _) = find(json!({ "cls": "Button", "text": "Cancel" }));
+    assert_eq!(matches[0]["id"], "3");
+    assert_eq!(
+        find(json!({ "cls": "CheckBox", "text": "OK" })).1,
+        json!([])
+    );
+    // At least one selector.
+    let (ok, _, error) = find(json!({ "nth": 1 }));
+    assert_eq!(ok, false);
+    assert_eq!(error, "find needs text, wid or cls");
+    assert_eq!(find(json!({ "text": "" })).2, "find needs text, wid or cls");
+}
+
+#[test]
+fn test_server_pointer_ops() {
+    let (dir, mut server, _) = server();
+    let mut host = widget_host();
+    let ok = [30.0, 20.0];
+    let step = 20;
+    let left = PointerButton::Left;
+
+    // click_widget by selector, with the widget in the reply.
+    let reply = run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "click_widget",
+        json!({ "text": "OK", "stepMs": step }),
+    );
+    assert_eq!(reply["ok"], true);
+    assert_eq!(
+        reply["widget"],
+        json!({ "cls": "Button", "text": "OK", "rect": [10, 10, 40, 20] })
+    );
+    assert_steps(
+        &timeline(&mut host),
+        &[
+            (0, moved(ok, NONE)),
+            (20, moved(ok, NONE)),
+            (40, button(ok, left, true, NONE)),
+            (40, button(ok, left, false, NONE)),
+        ],
+    );
+    // nth picks the second match.
+    let reply = run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "click",
+        json!({ "cls": "Button", "nth": 1, "stepMs": 0, "button": "right" }),
+    );
+    assert_eq!(reply["widget"]["text"], "Cancel");
+    let events = timeline(&mut host);
+    assert_eq!(
+        events[2].1,
+        button([80.0, 20.0], PointerButton::Right, true, NONE)
+    );
+
+    // A position, with modifiers released at the end.
+    let shift_ctrl = Mods {
+        shift: true,
+        ctrl: true,
+        alt: false,
+    };
+    let at = [5.0, 7.5];
+    let reply = run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "double_click",
+        json!({ "x": 5, "y": 7.5, "mods": "ctrl+shift", "button": "middle", "stepMs": step }),
+    );
+    assert_eq!(reply.get("widget"), None);
+    let middle = PointerButton::Middle;
+    assert_steps(
+        &timeline(&mut host),
+        &[
+            (0, moved(at, shift_ctrl)),
+            (20, moved(at, shift_ctrl)),
+            (40, button(at, middle, true, shift_ctrl)),
+            (40, button(at, middle, false, shift_ctrl)),
+            (20, button(at, middle, true, shift_ctrl)),
+            (20, button(at, middle, false, shift_ctrl)),
+            (0, InputEvent::Modifiers(NONE)),
+        ],
+    );
+
+    let mut ops = |op: &str, extra: Value| {
+        let mut fields = json!({ "x": 5, "y": 7.5, "stepMs": step });
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let reply = run_op(&mut server, &mut host, &dir, op, fields);
+        (reply, timeline(&mut host))
+    };
+    let (_, events) = ops("mouse_move", json!({}));
+    assert_steps(&events, &[(0, moved(at, NONE)), (20, moved(at, NONE))]);
+    let (_, events) = ops("mouse_down", json!({}));
+    assert_steps(
+        &events,
+        &[
+            (0, moved(at, NONE)),
+            (20, moved(at, NONE)),
+            (20, button(at, left, true, NONE)),
+        ],
+    );
+    let (_, events) = ops("mouse_up", json!({ "mods": ["alt"] }));
+    let alt = Mods { alt: true, ..NONE };
+    assert_steps(
+        &events,
+        &[
+            (0, moved(at, alt)),
+            (20, moved(at, alt)),
+            (20, button(at, left, false, alt)),
+            (0, InputEvent::Modifiers(NONE)),
+        ],
+    );
+    let (_, events) = ops("wheel", json!({ "dx": 1, "dy": -3 }));
+    assert_steps(
+        &events,
+        &[
+            (0, moved(at, NONE)),
+            (20, moved(at, NONE)),
+            (
+                40,
+                InputEvent::Wheel {
+                    pos: at,
+                    delta: [1.0, -3.0],
+                    mods: NONE,
+                },
+            ),
+        ],
+    );
+    // Errors send no input.
+    let (reply, events) = ops("click", json!({ "button": "x1" }));
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["error"], "unknown button 'x1'");
+    assert!(events.is_empty());
+    let reply = run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "click",
+        json!({ "text": "Nope" }),
+    );
+    assert_eq!(reply["error"], "widget not found (matches: 0)");
+    let reply = run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "click",
+        json!({ "text": "OK", "nth": 2 }),
+    );
+    assert_eq!(reply["error"], "widget not found (matches: 2)");
+    let reply = run_op(&mut server, &mut host, &dir, "click", json!({ "x": 3 }));
+    assert_eq!(reply["error"], "widget not found (matches: 0)");
+    assert!(host.injected.is_empty());
+}
+
+#[test]
+fn test_server_drag_via_points() {
+    let (dir, mut server, _) = server();
+    let mut host = Fake::default();
+    let reply = run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "drag",
+        json!({ "x1": 0, "y1": 0, "via": [[8, 0]], "x2": 8, "y2": 4,
+                "steps": 2, "stepMs": 10, "mods": "shift" }),
+    );
+    assert_eq!(reply["ok"], true);
+    let shift = Mods {
+        shift: true,
+        ..NONE
+    };
+    let left = PointerButton::Left;
+    assert_steps(
+        &timeline(&mut host),
+        &[
+            (0, moved([0.0, 0.0], shift)),
+            (10, moved([0.0, 0.0], shift)),
+            (30, button([0.0, 0.0], left, true, shift)),
+            (10, moved([4.0, 0.0], shift)),
+            (10, moved([8.0, 0.0], shift)),
+            (10, moved([8.0, 2.0], shift)),
+            (10, moved([8.0, 4.0], shift)),
+            (30, button([8.0, 4.0], left, false, shift)),
+            (0, InputEvent::Modifiers(NONE)),
+        ],
+    );
+    // Eight steps by default, and at least one.
+    run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "drag",
+        json!({ "x1": 0, "y1": 0, "x2": 16, "y2": 0, "stepMs": 0, "button": "right" }),
+    );
+    let events = timeline(&mut host);
+    assert_eq!(events.len(), 2 + 1 + 8 + 1);
+    assert_eq!(events[3].1, moved([2.0, 0.0], NONE));
+    assert_eq!(
+        events[11].1,
+        button([16.0, 0.0], PointerButton::Right, false, NONE)
+    );
+    run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "drag",
+        json!({ "x1": 0, "y1": 0, "x2": 16, "y2": 0, "stepMs": 0, "steps": 0 }),
+    );
+    assert_eq!(timeline(&mut host).len(), 2 + 1 + 1 + 1);
+    let reply = run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "drag",
+        json!({ "button": "left2" }),
+    );
+    assert_eq!(reply["error"], "unknown button 'left2'");
+}
+
+#[test]
+fn test_server_key_and_type() {
+    let (dir, mut server, _) = server();
+    let mut host = Fake::default();
+    let key = |key, pressed, text: Option<char>, mods| InputEvent::Key {
+        key,
+        pressed,
+        text,
+        mods,
+    };
+    let shift = Mods {
+        shift: true,
+        ..NONE
+    };
+    let ctrl = Mods { ctrl: true, ..NONE };
+    let reply = run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "key",
+        json!({ "key": "z", "mods": "ctrl", "stepMs": 20 }),
+    );
+    assert_eq!(reply["ok"], true);
+    assert_steps(
+        &timeline(&mut host),
+        &[
+            (0, key(Key::Letter('z'), true, Some('z'), ctrl)),
+            (40, key(Key::Letter('z'), false, Some('z'), ctrl)),
+            (0, InputEvent::Modifiers(NONE)),
+        ],
+    );
+    // A single uppercase letter adds Shift.
+    run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "key",
+        json!({ "key": "B", "stepMs": 0 }),
+    );
+    let events = timeline(&mut host);
+    assert_eq!(events[0].1, key(Key::Letter('b'), true, Some('B'), shift));
+    assert_eq!(events[2].1, InputEvent::Modifiers(NONE));
+    run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "key",
+        json!({ "key": "F12", "stepMs": 0 }),
+    );
+    let events = timeline(&mut host);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].1, key(Key::F(12), true, None, NONE));
+
+    let names = [
+        ("a", Key::Letter('a'), Some('a')),
+        ("7", Key::Digit(7), Some('7')),
+        (" ", Key::Space, Some(' ')),
+        ("space", Key::Space, Some(' ')),
+        ("-", Key::Minus, Some('-')),
+        ("minus", Key::Minus, Some('-')),
+        ("=", Key::Equals, Some('=')),
+        ("equals", Key::Equals, Some('=')),
+        (";", Key::Semicolon, Some(';')),
+        (".", Key::Period, Some('.')),
+        ("f1", Key::F(1), None),
+        ("enter", Key::Enter, None),
+        ("Return", Key::Enter, None),
+        ("esc", Key::Escape, None),
+        ("escape", Key::Escape, None),
+        ("tab", Key::Tab, None),
+        ("backspace", Key::Backspace, None),
+        ("delete", Key::Delete, None),
+        ("del", Key::Delete, None),
+        ("home", Key::Home, None),
+        ("end", Key::End, None),
+        ("pageup", Key::PageUp, None),
+        ("pagedown", Key::PageDown, None),
+        ("left", Key::Left, None),
+        ("right", Key::Right, None),
+        ("up", Key::Up, None),
+        ("down", Key::Down, None),
+    ];
+    for (name, want, text) in names {
+        assert_eq!(ops::key_from_name(name), Some((want, text)), "{name}");
+    }
+    for bad in ["", "f0", "f13", "fx", "aa", "é", "pgup"] {
+        assert_eq!(ops::key_from_name(bad), None, "{bad}");
+    }
+    let reply = run_op(&mut server, &mut host, &dir, "key", json!({ "key": "f13" }));
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["error"], "unknown key 'f13'");
+    assert!(host.injected.is_empty());
+
+    // Type: keys with their characters, Shift for capitals, Enter and Tab,
+    // and other characters as text.
+    let reply = run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "type",
+        json!({ "text": "aB\n\té", "stepMs": 10 }),
+    );
+    assert_eq!(reply["ok"], true);
+    assert_steps(
+        &timeline(&mut host),
+        &[
+            (0, key(Key::Letter('a'), true, Some('a'), NONE)),
+            (10, key(Key::Letter('a'), false, Some('a'), NONE)),
+            (10, key(Key::Letter('b'), true, Some('B'), shift)),
+            (10, key(Key::Letter('b'), false, Some('B'), shift)),
+            (10, key(Key::Enter, true, None, NONE)),
+            (10, key(Key::Enter, false, None, NONE)),
+            (10, key(Key::Tab, true, None, NONE)),
+            (10, key(Key::Tab, false, None, NONE)),
+            (10, InputEvent::Text("é".into())),
+            (0, InputEvent::Modifiers(NONE)),
+        ],
+    );
+    run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "type",
+        json!({ "text": "x", "stepMs": 0 }),
+    );
+    assert_eq!(timeline(&mut host).len(), 2);
+    let reply = run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "type",
+        json!({ "text": "ok\u{7}" }),
+    );
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["error"], "cannot type U+0007");
+    assert!(host.injected.is_empty());
+}
+
+#[test]
+fn test_server_cursor_names() {
+    let (dir, mut server, _) = server();
+    let mut host = Fake {
+        shape: "sizeNE",
+        ..Fake::default()
+    };
+    let reply = run_op(&mut server, &mut host, &dir, "cursor", json!({}));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["shape"], "sizeNE");
+    host.shape = "outside";
+    let reply = run_op(&mut server, &mut host, &dir, "cursor", json!({}));
+    assert_eq!(reply["shape"], "outside");
+}
+
+#[test]
+fn test_server_screenshot_op() {
+    let (dir, mut server, _) = server();
+    let mut pixels = vec![0u8; 3 * 2 * 4];
+    pixels[..4].copy_from_slice(&[255, 0, 0, 0]);
+    let mut host = Fake {
+        scale: 2.0,
+        screenshot: Some(Screenshot {
+            width: 3,
+            height: 2,
+            rgba: pixels.clone(),
+        }),
+        ..Fake::default()
+    };
+    let reply = run_op(&mut server, &mut host, &dir, "screenshot", json!({}));
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["error"], "screenshot needs 'path'");
+    assert_eq!(host.shot_requests, 0);
+
+    let path = dir.path().join("shot.png");
+    let started = Instant::now();
+    let reply = run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "screenshot",
+        json!({ "path": path }),
+    );
+    assert!(started.elapsed() >= Duration::from_millis(80));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(
+        reply["screenshot"],
+        json!({ "path": path.display().to_string(), "width": 3, "height": 2,
+                "scale": 2.0, "saveResult": 0 })
+    );
+    assert_eq!(host.shot_requests, 1);
+    let sprite = Project::open(&path).unwrap().sprite;
+    assert_eq!((sprite.width, sprite.height), (3, 2));
+    let layer = sprite.layers()[0].id();
+    let image = sprite.image(0, layer).unwrap();
+    // The picture is saved opaque.
+    assert_eq!(&image.to_bytes()[..8], &[255, 0, 0, 255, 0, 0, 0, 255]);
+
+    // The format follows the extension.
+    host.screenshot = Some(Screenshot {
+        width: 3,
+        height: 2,
+        rgba: pixels.clone(),
+    });
+    let bmp = dir.path().join("shot.bmp");
+    let reply = run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "screenshot",
+        json!({ "path": bmp }),
+    );
+    assert_eq!(reply["ok"], true);
+    assert_eq!(&fs::read(&bmp).unwrap()[..2], b"BM");
+
+    // A failed save and a window that gives no picture fail the op.
+    host.screenshot = Some(Screenshot {
+        width: 3,
+        height: 2,
+        rgba: pixels,
+    });
+    let bad = dir.path().join("missing/shot.png");
+    let reply = run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "screenshot",
+        json!({ "path": bad }),
+    );
+    assert_eq!(reply["ok"], false);
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("could not save the screenshot"),
+        "{reply}"
+    );
+    let reply = run_op(
+        &mut server,
+        &mut host,
+        &dir,
+        "screenshot",
+        json!({ "path": path }),
+    );
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["error"], "no screenshot");
+}
+
+#[test]
+fn test_server_active_cel_screen() {
+    let (dir, mut server, _) = server();
+    let mut host = Fake {
+        cel: Some([10.4, 20.6, 32.0, 16.0]),
+        scale: 1.25,
+        ..Fake::default()
+    };
+    let reply = run_op(&mut server, &mut host, &dir, "active_cel_screen", json!({}));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["bounds"], json!([10, 21, 32, 16]));
+    assert_eq!(reply["scale"], 1.25);
+    host.cel = None;
+    let reply = run_op(&mut server, &mut host, &dir, "active_cel_screen", json!({}));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply.get("bounds"), None);
+    assert_eq!(reply.get("scale"), None);
 }

@@ -37,6 +37,8 @@ mod timeline;
 mod toolbox;
 pub mod user_dir;
 pub mod view;
+#[cfg(feature = "desktop")]
+mod widget_tree;
 
 #[cfg(feature = "desktop")]
 pub use desktop::{
@@ -46,7 +48,7 @@ pub use desktop::{
 #[cfg(feature = "desktop")]
 pub use dialogs::output::{SheetLayout, SheetSettings};
 #[cfg(feature = "desktop")]
-pub use frame_hook::{FrameHook, UiHost};
+pub use frame_hook::{FrameHook, InputEvent, Key, Mods, PointerButton, Screenshot, UiHost, Widget};
 
 pub const NAME: &str = "Pixelee Studio";
 pub const APP_ID: &str = "io.github.leeroyarin.pixeleestudio";
