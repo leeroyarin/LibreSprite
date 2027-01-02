@@ -1550,7 +1550,8 @@ impl Editor {
 
     fn new_sprite_defaults(&self) -> crate::dialogs::NewSprite {
         let (width, height) = self.preferences.dimensions;
-        let draft = crate::dialogs::NewSprite::new(width, height);
+        let draft = crate::dialogs::NewSprite::new(width, height)
+            .with_color_profile(self.preferences.new_sprite_profile);
         self.profile.as_ref().map_or(draft, |profile| {
             draft.with_depth(profile.legacy.new_sprite_depth())
         })
@@ -5460,6 +5461,17 @@ mod tests {
 
     fn test_editor(paths: Vec<PathBuf>) -> Editor {
         Editor::with_profile(paths, None, None, None, String::new())
+    }
+
+    #[test]
+    fn new_sprites_get_the_preferred_color_profile() {
+        let mut editor = test_editor(Vec::new());
+        editor.preferences.new_sprite_profile = crate::prefs::NewSpriteProfile::LinearSrgb;
+        let sprite = editor.new_sprite_defaults().sprite().unwrap();
+        assert_eq!(
+            sprite.color_profile(),
+            Some(&pixelee_core::ColorProfile::linear_srgb())
+        );
     }
 
     #[test]

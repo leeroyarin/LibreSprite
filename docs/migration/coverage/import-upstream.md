@@ -99,9 +99,9 @@ ASE fixtures are generated with our own writer from the specification (P01). Do 
 | --- | --- | --- | --- | --- |
 | Profile chunk | None, sRGB and embedded ICC round-trip, including the fixed-gamma flag and value. | `color_profile_chunk_round_trips` | P13 | Covered |
 | Images | An ICC profile embedded in PNG and JPEG is read and written back. | `png_jpeg_embedded_icc_round_trips` | P13 | Covered |
-| Assign | Assigning a profile keeps pixel values. | `assign_profile_keeps_pixel_values` | P14 | Ignored (awaiting P14) |
-| Convert | Converting keeps the appearance: a known color in one profile maps to its expected value in the other within a tolerance. | `convert_profile_keeps_appearance` | P14 | Ignored (awaiting P14) |
-| Edge cases | Rendering intent, missing or unknown profiles, and the screen profile. | `color_profile_edge_cases` | P14 | Observe first (11) |
+| Assign | Assigning a profile keeps pixel values. | `assign_profile_keeps_pixel_values` | P14 | Covered (`sprite_dialog_assigns_and_converts_profiles_in_separate_undo_steps`, `sprite_dialog_keeps_embedded_profiles_until_another_profile_is_selected`) |
+| Convert | Converting keeps the appearance: a known color in one profile maps to its expected value in the other within a tolerance. | `convert_profile_keeps_appearance` | P14 | Partial. sRGB, linear and fixed-gamma sRGB conversion of palettes, RGBA and grayscale cels and tiles is covered (`profile_conversion_follows_the_curves_and_refuses_what_it_cannot_convert`, `sprite_dialog_converts_grayscale_to_custom_gamma`). ICC conversion is open. |
+| Edge cases | Rendering intent, missing or unknown profiles, and the screen profile. | `color_profile_edge_cases` | P14 | Partial. Missing source profiles, ICC profiles, Smart Objects, external tilesets and unknown new-sprite settings are covered. Rendering intent and the screen profile are open (observe first, 11). |
 
 ### [P15](../tasks/P15.md), [P16](../tasks/P16.md) and [P17](../tasks/P17.md) · Slices
 

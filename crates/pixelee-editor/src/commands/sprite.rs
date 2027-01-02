@@ -16,8 +16,8 @@ use pixelee_core::resize::{
 use pixelee_core::rotate::{Bitmap, Flip, Turn, flip_bitmap, flip_image, turn_bitmap, turn_image};
 use pixelee_core::smart_object::CanvasChange;
 use pixelee_core::{
-    Cel, CelData, Depth, Image, Layer, LayerFlag, LayerId, Mask, PixelRatio, Rect, Rgba, Selection,
-    Sprite, SpriteGrid,
+    Cel, CelData, ColorProfile, Depth, Image, Layer, LayerFlag, LayerId, Mask, PixelRatio, Rect,
+    Rgba, Selection, Sprite, SpriteGrid,
 };
 
 use crate::{Document, Edit, Region, Session};
@@ -59,6 +59,10 @@ pub enum SpriteCommand {
     /// Sets the transparent index of an indexed sprite. Other sprites have
     /// none, so nothing changes.
     TransparentColor(u8),
+    /// Updates color metadata without touching stored pixel values.
+    AssignColorProfile(Option<ColorProfile>),
+    /// Re-encodes channels for a different sRGB transfer curve.
+    ConvertColorProfile(ColorProfile),
     /// Updates sprite properties (pixel aspect ratio, grid bounds, and
     /// optional transparent index for indexed sprites) as one undo step.
     Properties {
@@ -72,15 +76,30 @@ impl Session {
     /// Runs a sprite command. Commands that change nothing, such as trimming
     /// a sprite without content, return `None`.
     pub fn edit_sprite(&mut self, command: SpriteCommand) -> Result<Option<Edit>> {
-        self.apply(|sprite| {
-            let mut next = sprite.clone();
-            run(&mut next, &command)?;
-            if next == *sprite {
-                return Ok(None);
+        let (label, region) = match command {
+            SpriteCommand::AssignColorProfile(_) => {
+                (Some("Assign Color Profile"), Region::Metadata)
             }
-            *sprite = next;
-            Ok(Some(Region::Document))
-        })
+            SpriteCommand::ConvertColorProfile(_) => {
+                (Some("Convert Color Profile"), Region::Document)
+            }
+            _ => (None, Region::Document),
+        };
+        let apply = |session: &mut Session| {
+            session.apply(|sprite| {
+                let mut next = sprite.clone();
+                run(&mut next, &command)?;
+                if next == *sprite {
+                    return Ok(None);
+                }
+                *sprite = next;
+                Ok(Some(region))
+            })
+        };
+        match label {
+            Some(label) => self.with_label(label, apply),
+            None => apply(self),
+        }
     }
 }
 
@@ -147,6 +166,14 @@ fn run(sprite: &mut Sprite, command: &SpriteCommand) -> Result<()> {
             Some(area) => crop_sprite(sprite, area, background),
             None => Ok(()),
         },
+        SpriteCommand::AssignColorProfile(ref profile) => {
+            sprite.set_color_profile(profile.clone());
+            Ok(())
+        }
+        SpriteCommand::ConvertColorProfile(ref profile) => {
+            sprite.convert_color_profile(profile.clone())?;
+            Ok(())
+        }
         SpriteCommand::TransparentColor(index) => {
             if sprite.depth == Depth::Indexed {
                 sprite.transparent = index;

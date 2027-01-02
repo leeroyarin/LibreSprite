@@ -2,7 +2,7 @@
 
 use crate::{
     Result,
-    prefs::{Preferences, Theme},
+    prefs::{NewSpriteProfile, Preferences, Theme},
 };
 use egui::{Key, Modifiers};
 use serde_json::{Value, json};
@@ -139,6 +139,9 @@ impl Profile {
             preferences: Preferences {
                 theme: Theme::from_name(settings["theme"].as_str()),
                 dimensions: (read_dimension("width"), read_dimension("height")),
+                new_sprite_profile: NewSpriteProfile::from_key(
+                    settings["new_sprite_color_profile"].as_str(),
+                ),
                 zoom: settings["zoom"]
                     .as_f64()
                     .filter(|value| {
@@ -892,12 +895,31 @@ fn bindings_from_settings(settings: &Value) -> Result<crate::prefs::Bindings> {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn missing_and_unknown_new_sprite_profiles_keep_sprites_untagged() {
+    let root = tempfile::tempdir().unwrap();
+    let legacy = root.path().join("legacy");
+    for settings in [
+        json!({}),
+        json!({"new_sprite_color_profile": "future-space"}),
+    ] {
+        write(root.path(), &settings).unwrap();
+        let profile = Profile::load_at(root.path().to_owned(), &legacy).unwrap();
+        assert_eq!(
+            profile.preferences.new_sprite_profile,
+            NewSpriteProfile::Unspecified
+        );
+    }
+}
+
 fn merge_preferences(settings: &mut Value, prefs: Preferences) {
     if !settings.is_object() {
         *settings = json!({});
     }
     settings["width"] = json!(prefs.dimensions.0);
     settings["height"] = json!(prefs.dimensions.1);
+    settings["new_sprite_color_profile"] = json!(prefs.new_sprite_profile.key());
     settings["zoom"] = json!(prefs.zoom);
     settings["onion"] = json!(prefs.onion);
     settings["range_transforms"] = json!(prefs.range_transforms);
@@ -1215,6 +1237,7 @@ fn preferences_round_trip_without_losing_unrelated_profile_data() {
     write(path.path(), &json!({"future_setting": ["retained"]})).unwrap();
     let prefs = Preferences {
         dimensions: (96, 72),
+        new_sprite_profile: NewSpriteProfile::LinearSrgb,
         zoom: 4.0,
         onion: true,
         range_transforms: false,
@@ -1246,6 +1269,10 @@ fn preferences_round_trip_without_losing_unrelated_profile_data() {
     profile.save_preferences(prefs, &bindings).unwrap();
     let legacy = tempfile::tempdir().unwrap();
     let loaded = Profile::load_at(path.path().to_owned(), legacy.path()).unwrap();
+    assert_eq!(
+        loaded.preferences.new_sprite_profile,
+        NewSpriteProfile::LinearSrgb
+    );
     assert!(loaded.preferences.timeline == prefs.timeline);
     assert!(loaded.preferences.playback == prefs.playback);
     assert_eq!(loaded.preferences.recovery, prefs.recovery);
@@ -1253,6 +1280,7 @@ fn preferences_round_trip_without_losing_unrelated_profile_data() {
         serde_json::from_slice(&read(&path.path().join("settings.json")).unwrap()).unwrap();
     assert_eq!(settings["width"], 96);
     assert_eq!(settings["height"], 72);
+    assert_eq!(settings["new_sprite_color_profile"], "linear-srgb");
     assert_eq!(settings["zoom"], 4.0);
     assert_eq!(settings["onion"], true);
     assert_eq!(Theme::from_name(settings["theme"].as_str()), Theme::Light);

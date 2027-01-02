@@ -29,6 +29,51 @@ impl Theme {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum NewSpriteProfile {
+    #[default]
+    Unspecified,
+    Srgb,
+    LinearSrgb,
+}
+
+impl NewSpriteProfile {
+    const OPTIONS: [Self; 3] = [Self::Unspecified, Self::Srgb, Self::LinearSrgb];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Unspecified => "Unspecified",
+            Self::Srgb => "sRGB",
+            Self::LinearSrgb => "Linear sRGB",
+        }
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Unspecified => "unspecified",
+            Self::Srgb => "srgb",
+            Self::LinearSrgb => "linear-srgb",
+        }
+    }
+
+    pub(crate) fn from_key(key: Option<&str>) -> Self {
+        Self::OPTIONS
+            .into_iter()
+            .find(|option| Some(option.key()) == key)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn color_profile(self) -> Option<pixelee_core::ColorProfile> {
+        use pixelee_core::ColorProfile;
+
+        match self {
+            Self::Unspecified => None,
+            Self::Srgb => Some(ColorProfile::srgb()),
+            Self::LinearSrgb => Some(ColorProfile::linear_srgb()),
+        }
+    }
+}
+
 use crate::command::COMMANDS;
 use std::collections::BTreeMap;
 
@@ -72,6 +117,7 @@ impl Draft {
 #[derive(Clone, Copy)]
 pub(crate) struct Preferences {
     pub(crate) dimensions: (u16, u16),
+    pub(crate) new_sprite_profile: NewSpriteProfile,
     pub(crate) zoom: f32,
     pub(crate) onion: bool,
     pub(crate) range_transforms: bool,
@@ -85,6 +131,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             dimensions: (32, 32),
+            new_sprite_profile: NewSpriteProfile::default(),
             zoom: 8.0,
             onion: false,
             range_transforms: true,
@@ -173,6 +220,20 @@ fn general(ui: &mut egui::Ui, draft: &mut Preferences, imported_skin: bool) {
                 .range(1..=2048)
                 .suffix(" px"),
         );
+    });
+    ui.horizontal(|ui| {
+        ui.label("New sprite color profile");
+        egui::ComboBox::from_id_salt("new_sprite_color_profile")
+            .selected_text(draft.new_sprite_profile.label())
+            .show_ui(ui, |ui| {
+                for profile in NewSpriteProfile::OPTIONS {
+                    ui.selectable_value(&mut draft.new_sprite_profile, profile, profile.label());
+                }
+            })
+            .response
+            .on_hover_text(
+                "Assign this profile to new sprites. Existing sprites keep their profiles.",
+            );
     });
     ui.horizontal(|ui| {
         ui.label("Zoom");
