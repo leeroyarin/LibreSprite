@@ -1237,6 +1237,8 @@ struct Editor {
     new_sprite: Option<crate::dialogs::NewSprite>,
     sprite_dialog: Option<crate::dialogs::SpriteDraft>,
     slice_dialog: Option<(usize, crate::dialogs::slice::Dialog)>,
+    save_version_dialog: Option<crate::dialogs::versions::SaveVersionDialog>,
+    version_history: Option<crate::dialogs::versions::VersionHistory<pixelee_versions::FsStorage>>,
     output_dialog: OutputDialog,
     sheet_runner: Option<SheetRunner>,
     grid_dialog: Option<GridSettings>,
@@ -1394,6 +1396,8 @@ impl Editor {
             new_sprite: None,
             sprite_dialog: None,
             slice_dialog: None,
+            save_version_dialog: None,
+            version_history: None,
             output_dialog: OutputDialog::default(),
             sheet_runner: None,
             grid_dialog: None,
@@ -2646,6 +2650,8 @@ impl Editor {
                 }
             }
             Command::SaveCopy => self.save_copy(window),
+            Command::SaveVersion => self.save_version(window),
+            Command::VersionHistory => self.open_version_history(),
             Command::OpenWithApp => self.show_associated(false),
             Command::OpenInFolder => self.show_associated(true),
             Command::RepeatLastExport => self.repeat_last_export(window),
@@ -4992,6 +4998,163 @@ impl Editor {
         }
     }
 
+    /// Save Version: an untitled document is saved first, then the note is asked for.
+    fn save_version(&mut self, window: Option<&Window>) {
+        self.finish_gesture();
+        self.playback = None;
+        self.preview_playback = None;
+        let doc_id = self.view().doc_id;
+        if self.doc().path.is_none() && !self.save_document(doc_id, true, window) {
+            return;
+        }
+        self.save_version_dialog = Some(crate::dialogs::versions::SaveVersionDialog::new(
+            doc_id,
+            pixelee_editor::commands::versions::SaveVersionParams::default(),
+        ));
+    }
+
+    fn finish_save_version(
+        &mut self,
+        doc_id: usize,
+        params: &pixelee_editor::commands::versions::SaveVersionParams,
+    ) {
+        use pixelee_editor::commands::versions;
+        let Some(index) = self.documents.iter().position(|entry| entry.id == doc_id) else {
+            return;
+        };
+        let doc = &self.documents[index].doc;
+        let saved = versions::document_versions(doc.path.as_deref()).and_then(|mut store| {
+            versions::save_version(
+                &mut store,
+                &doc.editor,
+                params,
+                crate::dialogs::versions::now_stamp(),
+            )
+            .ok()
+        });
+        self.status = saved.map_or_else(
+            || versions::SAVE_FAILED.to_owned(),
+            |entry| versions::saved_message(entry.id),
+        );
+    }
+
+    fn show_save_version(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.save_version_dialog.take() else {
+            return;
+        };
+        match dialog.show(ctx) {
+            None => self.save_version_dialog = Some(dialog),
+            Some(crate::dialogs::versions::SaveAnswer::Save(params)) => {
+                self.finish_save_version(dialog.doc_id, &params);
+            }
+            Some(crate::dialogs::versions::SaveAnswer::Cancel) => {}
+        }
+    }
+
+    fn open_version_history(&mut self) {
+        use pixelee_editor::commands::versions;
+        self.finish_gesture();
+        self.playback = None;
+        self.preview_playback = None;
+        let doc_id = self.view().doc_id;
+        let doc = self.doc();
+        let (Some(path), Some(store)) = (
+            doc.path.clone(),
+            versions::document_versions(doc.path.as_deref()),
+        ) else {
+            self.status = versions::SAVE_FIRST.to_owned();
+            return;
+        };
+        match crate::dialogs::versions::VersionHistory::open(doc_id, store, path, &doc.editor) {
+            Ok(history) => self.version_history = Some(history),
+            Err(error) => self.status = format!("Could not read the version history. {error}"),
+        }
+    }
+
+    fn show_version_history(&mut self, ctx: &egui::Context) {
+        let Some(mut history) = self.version_history.take() else {
+            return;
+        };
+        let Some(index) = self
+            .documents
+            .iter()
+            .position(|entry| entry.id == history.doc_id)
+        else {
+            return;
+        };
+        let action = history.show(ctx, &self.documents[index].doc.editor);
+        let close = action.is_some_and(|action| self.apply_history_action(&mut history, action));
+        if !close {
+            self.version_history = Some(history);
+        }
+    }
+
+    /// Runs a History window action. Restore and Open Copy close the window on success.
+    fn apply_history_action(
+        &mut self,
+        history: &mut crate::dialogs::versions::VersionHistory<pixelee_versions::FsStorage>,
+        action: crate::dialogs::versions::HistoryAction,
+    ) -> bool {
+        use crate::dialogs::versions::HistoryAction;
+        use pixelee_editor::commands::versions;
+        let Some(index) = self
+            .documents
+            .iter()
+            .position(|entry| entry.id == history.doc_id)
+        else {
+            return true;
+        };
+        match action {
+            HistoryAction::Close => true,
+            HistoryAction::Restore(id) => {
+                let doc = &mut self.documents[index].doc.editor;
+                match versions::restore_version(
+                    history.store_mut(),
+                    doc,
+                    id,
+                    crate::dialogs::versions::now_stamp(),
+                ) {
+                    Ok(Some(restored)) => {
+                        if let Some(edit) = restored.edit {
+                            self.record_doc_edit(history.doc_id, edit);
+                        }
+                        self.status = restored.message();
+                        true
+                    }
+                    Ok(None) => false,
+                    Err(_) => {
+                        self.status = versions::RESTORE_FAILED.to_owned();
+                        false
+                    }
+                }
+            }
+            HistoryAction::OpenCopy(id) => {
+                match versions::open_version_copy(history.store(), history.path(), id) {
+                    Ok(Some(copy)) => {
+                        self.push_document(Document::from_editor(copy.document, Some(copy.path)));
+                        true
+                    }
+                    Ok(None) => false,
+                    Err(_) => {
+                        self.status = versions::OPEN_COPY_FAILED.to_owned();
+                        false
+                    }
+                }
+            }
+            HistoryAction::Delete(id) => {
+                let doc = &self.documents[index].doc.editor;
+                let result = versions::delete_version(history.store_mut(), id)
+                    .and_then(|_| history.reload(doc));
+                history.set_error(
+                    result
+                        .err()
+                        .map(|error| format!("Could not delete version #{id:04}. {error}")),
+                );
+                false
+            }
+        }
+    }
+
     fn apply_sprite_edit(&mut self, sprite_edit: crate::dialogs::SpriteEdit) {
         let properties_grid = match &sprite_edit {
             crate::dialogs::SpriteEdit::Geometry(
@@ -5179,6 +5342,8 @@ impl Editor {
                 || self.new_sprite.is_some()
                 || self.sprite_dialog.is_some()
                 || self.slice_dialog.is_some()
+                || self.save_version_dialog.is_some()
+                || self.version_history.is_some()
                 || self.output_dialog.kind.is_some()
                 || self.layers.properties_open()
                 || self.colors.editor_open()
@@ -5291,6 +5456,8 @@ impl Editor {
         }
         if self.pending_close_document().is_none() && !self.should_close {
             self.show_slice_properties(&ctx);
+            self.show_save_version(&ctx);
+            self.show_version_history(&ctx);
             let index = self.doc_index(self.views[self.active_view].doc_id);
             let doc = &self.documents[index].doc;
             if let Some(action) = self
@@ -5773,6 +5940,296 @@ mod tests {
             Depth::Grayscale
         );
         assert!(!editor.doc().dirty());
+    }
+
+    fn key_input(key: Key, modifiers: egui::Modifiers) -> egui::RawInput {
+        egui::RawInput {
+            events: vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn version_list(path: &Path) -> Vec<pixelee_versions::VersionEntry> {
+        pixelee_editor::commands::versions::document_versions(Some(path))
+            .unwrap()
+            .list()
+            .unwrap()
+    }
+
+    /// An editor on a saved sprite with one version per note.
+    fn versioned_editor(dir: &Path, notes: &[&str]) -> (PathBuf, Editor) {
+        let path = dir.join("sprite.ase");
+        write_sprite_file(&path);
+        let mut editor = test_editor(vec![path.clone()]);
+        let doc_id = editor.view().doc_id;
+        for note in notes {
+            let params =
+                pixelee_editor::commands::versions::SaveVersionParams::new(Some(note), None, None);
+            editor.finish_save_version(doc_id, &params);
+        }
+        (path, editor)
+    }
+
+    fn open_history(
+        editor: &mut Editor,
+    ) -> crate::dialogs::versions::VersionHistory<pixelee_versions::FsStorage> {
+        editor.dispatch(Command::VersionHistory, None);
+        editor.version_history.take().unwrap()
+    }
+
+    #[test]
+    fn version_menu_items_and_shortcut() {
+        let spec = |command| {
+            COMMANDS
+                .iter()
+                .find(|spec| spec.command == command)
+                .unwrap()
+        };
+        let save = spec(Command::SaveVersion);
+        let history = spec(Command::VersionHistory);
+        assert_eq!(
+            (save.label, save.legacy_id, save.group, save.toolbar),
+            ("Save Version…", "SaveVersion", Group::File, false)
+        );
+        assert_eq!(
+            (
+                history.label,
+                history.legacy_id,
+                history.group,
+                history.toolbar
+            ),
+            ("Version History…", "VersionHistory", Group::File, false)
+        );
+        let primary = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        let empty = crate::prefs::Bindings::default();
+        assert_eq!(
+            crate::prefs::shortcut_labels(save, &empty, false),
+            [format!("{primary}+Alt+S")]
+        );
+        assert!(crate::prefs::shortcut_labels(history, &empty, false).is_empty());
+
+        let mut untitled = test_editor(Vec::new());
+        untitled.dispatch(Command::New, None);
+        if let Some(draft) = untitled.new_sprite.take() {
+            untitled.create_sprite(draft);
+        }
+        assert!(untitled.command_available(Command::VersionHistory));
+        untitled.dispatch(Command::VersionHistory, None);
+        assert!(untitled.version_history.is_none());
+        assert_eq!(
+            untitled.status,
+            pixelee_editor::commands::versions::SAVE_FIRST
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_, mut editor) = versioned_editor(dir.path(), &[]);
+        let ctx = egui::Context::default();
+        let mac = cfg!(target_os = "macos");
+        let mods = egui::Modifiers {
+            alt: true,
+            ctrl: !mac,
+            shift: false,
+            mac_cmd: mac,
+            command: true,
+        };
+        ctx.run_ui(key_input(Key::S, mods), |_| editor.shortcuts(&ctx, None))
+            .textures_delta
+            .clear();
+        let dialog = editor.save_version_dialog.as_ref().unwrap();
+        assert_eq!(dialog.doc_id, editor.view().doc_id);
+        assert_eq!(dialog.text(), "");
+        assert!(!editor.doc().dirty());
+    }
+
+    #[test]
+    fn save_version_dialog_saves_on_enter_and_cancels_on_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, mut editor) = versioned_editor(dir.path(), &[]);
+        let ctx = egui::Context::default();
+        editor.dispatch(Command::SaveVersion, None);
+        editor
+            .save_version_dialog
+            .as_mut()
+            .unwrap()
+            .set_text("first pass");
+        ctx.run_ui(egui::RawInput::default(), |_| {
+            editor.show_save_version(&ctx)
+        })
+        .textures_delta
+        .clear();
+        assert!(editor.save_version_dialog.is_some());
+        ctx.run_ui(key_input(Key::Enter, egui::Modifiers::NONE), |_| {
+            editor.show_save_version(&ctx)
+        })
+        .textures_delta
+        .clear();
+        assert!(editor.save_version_dialog.is_none());
+        assert_eq!(editor.status, "Version #0001 saved");
+        let list = version_list(&path);
+        assert_eq!(
+            list.iter()
+                .map(|entry| (entry.note.as_str(), entry.author.as_str()))
+                .collect::<Vec<_>>(),
+            [("first pass", "user")]
+        );
+        assert_eq!(
+            &list[0].created[..4],
+            &format!("{}", crate::dialogs::versions::now_stamp().year)
+        );
+
+        editor.status.clear();
+        editor.dispatch(Command::SaveVersion, None);
+        ctx.run_ui(key_input(Key::Escape, egui::Modifiers::NONE), |_| {
+            editor.show_save_version(&ctx)
+        })
+        .textures_delta
+        .clear();
+        assert!(editor.save_version_dialog.is_none());
+        assert_eq!(version_list(&path).len(), 1);
+        assert!(editor.status.is_empty());
+
+        // A document whose versions cannot be written reports the failure.
+        let doc_id = editor.view().doc_id;
+        let folder = pixelee_versions::versions_dir(&path);
+        fs::remove_dir_all(&folder).unwrap();
+        fs::write(&folder, b"not a folder").unwrap();
+        editor.finish_save_version(doc_id, &Default::default());
+        assert_eq!(
+            editor.status,
+            pixelee_editor::commands::versions::SAVE_FAILED
+        );
+        editor.finish_save_version(usize::MAX, &Default::default());
+        assert_eq!(
+            editor.status,
+            pixelee_editor::commands::versions::SAVE_FAILED
+        );
+    }
+
+    #[test]
+    fn version_history_restore_confirms() {
+        use crate::dialogs::versions::HistoryAction;
+        let dir = tempfile::tempdir().unwrap();
+        let (path, mut editor) = versioned_editor(dir.path(), &["one frame"]);
+        editor.dispatch(Command::AddFrame, None);
+        assert_eq!(editor.doc().editor.sprite().frames().len(), 2);
+        let mut history = open_history(&mut editor);
+        assert_eq!(history.selected_id(), Some(1));
+        history.ask_restore();
+        assert_eq!(history.answer(false), None);
+        assert_eq!(version_list(&path).len(), 1);
+        history.ask_restore();
+        let action = history.answer(true).unwrap();
+        assert_eq!(action, HistoryAction::Restore(1));
+        assert!(editor.apply_history_action(&mut history, action));
+        assert_eq!(editor.status, "Restored v0001 (backup v0002 created)");
+        assert_eq!(editor.doc().editor.sprite().frames().len(), 1);
+        assert!(editor.doc().dirty());
+        editor.dispatch(Command::Undo, None);
+        assert_eq!(editor.doc().editor.sprite().frames().len(), 2);
+
+        // A missing snapshot keeps the window open and reports the failure.
+        history.reload(&editor.doc().editor).unwrap();
+        let entry = history.entries()[0].clone();
+        fs::remove_file(pixelee_versions::versions_dir(&path).join(&entry.file)).unwrap();
+        assert!(!editor.apply_history_action(&mut history, HistoryAction::Restore(1)));
+        assert_eq!(
+            editor.status,
+            pixelee_editor::commands::versions::RESTORE_FAILED
+        );
+        assert!(!editor.apply_history_action(&mut history, HistoryAction::Restore(0)));
+        assert!(editor.apply_history_action(&mut history, HistoryAction::Close));
+    }
+
+    #[test]
+    fn version_history_delete_confirms() {
+        use crate::dialogs::versions::HistoryAction;
+        let dir = tempfile::tempdir().unwrap();
+        let (path, mut editor) = versioned_editor(dir.path(), &["a", "b"]);
+        let mut history = open_history(&mut editor);
+        history.ask_delete();
+        assert_eq!(history.answer(false), None);
+        assert_eq!(history.entries().len(), 2);
+        history.ask_delete();
+        let action = history.answer(true).unwrap();
+        assert!(!editor.apply_history_action(&mut history, action));
+        assert_eq!(history.labels().len(), 1);
+        assert_eq!(history.selected_id(), Some(1));
+        assert_eq!(version_list(&path).len(), 1);
+        assert_eq!(history.error(), None);
+        assert!(!editor.apply_history_action(&mut history, HistoryAction::Delete(9)));
+        assert!(
+            history
+                .error()
+                .unwrap()
+                .starts_with("Could not delete version #0009.")
+        );
+        assert!(!editor.apply_history_action(&mut history, HistoryAction::Delete(1)));
+        assert_eq!(history.error(), None);
+        assert!(history.entries().is_empty());
+    }
+
+    #[test]
+    fn version_history_open_copy_and_close() {
+        use crate::dialogs::versions::HistoryAction;
+        let dir = tempfile::tempdir().unwrap();
+        let (path, mut editor) = versioned_editor(dir.path(), &["a"]);
+        let original = editor.view().doc_id;
+        let mut history = open_history(&mut editor);
+        let action = history.open_copy().unwrap();
+        assert!(editor.apply_history_action(&mut history, action));
+        assert_eq!(editor.views.len(), 2);
+        assert_ne!(editor.view().doc_id, original);
+        assert_eq!(
+            editor.doc().path.as_deref(),
+            Some(dir.path().join("sprite (v0001).ase").as_path())
+        );
+        assert!(editor.doc().dirty());
+        assert!(!editor.apply_history_action(&mut history, HistoryAction::OpenCopy(0)));
+        assert!(!editor.apply_history_action(&mut history, HistoryAction::OpenCopy(5)));
+        assert_eq!(
+            editor.status,
+            pixelee_editor::commands::versions::OPEN_COPY_FAILED
+        );
+        assert_eq!(history.path(), path.as_path());
+
+        // The window draws, and Close and Escape close it.
+        editor.activate(0);
+        let ctx = egui::Context::default();
+        for input in [
+            egui::RawInput::default(),
+            key_input(Key::Escape, egui::Modifiers::NONE),
+        ] {
+            if editor.version_history.is_none() {
+                editor.dispatch(Command::VersionHistory, None);
+            }
+            ctx.run_ui(input, |_| editor.show_version_history(&ctx))
+                .textures_delta
+                .clear();
+        }
+        assert!(editor.version_history.is_none());
+        editor.dispatch(Command::VersionHistory, None);
+        editor.version_history.as_mut().unwrap().ask_delete();
+        ctx.run_ui(key_input(Key::Escape, egui::Modifiers::NONE), |_| {
+            editor.show_version_history(&ctx)
+        })
+        .textures_delta
+        .clear();
+        let history = editor.version_history.as_ref().unwrap();
+        assert_eq!(history.confirm(), None);
+        assert_eq!(history.entries().len(), 1);
     }
 
     #[test]

@@ -1733,6 +1733,7 @@ dependencies = [
  "pixelee-model3d",
  "pixelee-platform",
  "pixelee-scripting",
+ "pixelee-versions",
  "quick-xml 0.42.0",
  "rfd",
  "sdl3",

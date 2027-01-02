@@ -3,6 +3,7 @@
 pub(crate) mod export;
 pub(crate) mod output;
 pub(crate) mod slice;
+pub(crate) mod versions;
 
 use crate::{
     command::{Command, CommandSpec},

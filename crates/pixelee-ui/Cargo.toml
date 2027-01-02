@@ -11,6 +11,7 @@ pixelee-core = { workspace = true, optional = true }
 pixelee-editor = { workspace = true, optional = true }
 pixelee-model3d = { workspace = true, optional = true }
 pixelee-platform = { workspace = true, optional = true }
+pixelee-versions = { workspace = true, optional = true }
 pixelee-scripting = { path = "../pixelee-scripting", optional = true }
 egui = { workspace = true, optional = true }
 egui_glow = { workspace = true, optional = true }
@@ -26,7 +27,7 @@ tempfile = "3"
 [features]
 desktop = [
     "dep:pixelee-codecs", "dep:pixelee-core", "dep:pixelee-editor", "dep:pixelee-model3d",
-    "dep:pixelee-platform", "dep:egui", "dep:egui_glow", "dep:glow",
+    "dep:pixelee-platform", "dep:pixelee-versions", "dep:egui", "dep:egui_glow", "dep:glow",
     "dep:sdl3", "dep:rfd", "dep:serde_json", "dep:quick-xml",
 ]
 # Script dialogs in the desktop frontend.

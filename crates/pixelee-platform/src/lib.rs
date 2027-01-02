@@ -120,6 +120,38 @@ pub fn gl_info(gl: &glow::Context) -> (String, String, String) {
     }
 }
 
+/// A calendar date and time to the second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+/// The local date and time from SDL, or `None` when SDL cannot give it.
+#[allow(unsafe_code)]
+pub fn local_time() -> Option<LocalTime> {
+    use sdl3::sys::time::{SDL_DateTime, SDL_GetCurrentTime, SDL_TimeToDateTime};
+    let mut ticks = 0;
+    let mut date = SDL_DateTime::default();
+    // SAFETY: both calls only write through the pointers to these locals.
+    let ok =
+        unsafe { SDL_GetCurrentTime(&mut ticks) && SDL_TimeToDateTime(ticks, &mut date, true) };
+    let byte = |value: std::ffi::c_int| u8::try_from(value).ok();
+    ok.then_some(())?;
+    Some(LocalTime {
+        year: date.year,
+        month: byte(date.month)?,
+        day: byte(date.day)?,
+        hour: byte(date.hour)?,
+        minute: byte(date.minute)?,
+        second: byte(date.second)?,
+    })
+}
+
 /// Sets UTF-8 text on the system clipboard.
 #[allow(unsafe_code)]
 pub fn set_clipboard_text(_video: &VideoSubsystem, text: &str) -> Result<(), String> {
@@ -310,5 +342,17 @@ mod tests {
             clipboard_cleanup_callback(raw);
             clipboard_cleanup_callback(ptr::null_mut());
         }
+    }
+}
+
+#[cfg(test)]
+mod time_tests {
+    #[test]
+    fn local_time_is_a_calendar_date() {
+        let now = super::local_time().expect("SDL gives the local time");
+        assert!(now.year >= 2024);
+        assert!((1..=12).contains(&now.month));
+        assert!((1..=31).contains(&now.day));
+        assert!(now.hour < 24 && now.minute < 60 && now.second <= 60);
     }
 }

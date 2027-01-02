@@ -72,17 +72,17 @@ Where aseprite2 names an environment variable `ASEPRITE_*`, the Rust port uses `
 
 | Feature | Option or branch | Planned test | Owning task | Status |
 | --- | --- | --- | --- | --- |
-| List | Each row reads `vNNNN MM-DDTHH:MM - note`, with notes longer than 33 characters cut to 33 plus "...". The newest version is selected on opening. | `version_history_list_labels_and_selection` | V04 | Ignored (awaiting V04) |
-| Diff panels | The three panels are titled "vNNNN [Fk]", "Now [Fk]" and "Diff (Npx)", and the details label shows the changed percentage and `+added/-removed/~modified`. | `version_history_diff_panel_titles` | V04 | Ignored (awaiting V04) |
-| Frame stepper | Shows `n / N` over the larger frame count, wraps at both ends, and is disabled when that count is 1. | `version_history_frame_stepper_wraps` | V04 | Ignored (awaiting V04) |
-| Diff cache | Holds one loaded snapshot and up to 32 diffs keyed by version and frame, evicting the oldest first. A deleted version's entries are dropped. | `version_history_diff_cache_evicts_oldest` | V04 | Ignored (awaiting V04) |
-| Live document | The "Now" panel uses the current unsaved state; an edit made while the window is open shows on the next refresh. | `version_history_uses_unsaved_state` | V04 | Ignored (awaiting V04) |
-| Buttons | Restore asks "Restore version #NNNN? Current unsaved changes will be backed up automatically before restoring." and closes the window on success. Cancel changes nothing. | `version_history_restore_confirms` | V04 | Ignored (awaiting V04) |
-| Buttons | Delete asks "Are you sure you want to delete version #NNNN?" and removes the row on success. Cancel changes nothing. | `version_history_delete_confirms` | V04 | Ignored (awaiting V04) |
-| Buttons | Open Copy opens a new tab and leaves the window open. Close closes it. | `version_history_open_copy_and_close` | V04 | Ignored (awaiting V04) |
-| Empty | A saved document with no versions shows an empty list with the action buttons disabled. | `version_history_empty_store` | V04 | Ignored (awaiting V04) |
-| Save dialog | The Save Version dialog's entry starts empty and accepts up to 256 characters; Cancel saves nothing. | `save_version_dialog_entry_limits` | V04 | Ignored (awaiting V04) |
-| Menus | File > Save Version... (Ctrl+Alt+S, Cmd+Alt+S on macOS) and File > Version History... exist. | `version_menu_items_and_shortcut` | V04 | Ignored (awaiting V04) |
+| List | Each row reads `vNNNN MM-DDTHH:MM - note`, or `vNNNN MM-DDTHH:MM` with no note, and shows the whole note, as the code does; the details line cuts a note longer than 36 characters to 33 plus "...". The newest version is selected on opening. | `version_history_list_labels_and_selection` | V04 | Covered |
+| Diff panels | The three panels are titled "vNNNN [Fk]", "Now [Fk]" and "Diff (Npx)", and the details label shows the changed percentage and `+added/-removed/~modified`. | `version_history_diff_panel_titles` | V04 | Covered |
+| Frame stepper | Starts at the current frame and shows `n / N` over the largest of 1 and the two frame counts, wraps at both ends, is disabled when that count is 1, and clamps the frame when a version is selected. | `version_history_frame_stepper_wraps` | V04 | Covered |
+| Diff cache | Holds one loaded snapshot and up to 32 diffs keyed by version, frame and document revision, evicting the oldest first. Reloading the list, as after a delete, clears it. | `version_history_diff_cache_evicts_oldest` | V04 | Covered |
+| Live document | The "Now" panel uses the current unsaved state; an edit shows on the next draw, and each version is compared with its own snapshot. | `version_history_uses_unsaved_state` | V04 | Covered |
+| Buttons | Restore asks "Restore version #NNNN? Current unsaved changes will be backed up automatically before restoring." and closes the window on success with the restore message; a failure reports "Failed to restore version." and keeps it open. Cancel changes nothing. The restore is one undo step. | `version_history_restore_confirms`, `version_history_confirmations` | V04 | Covered |
+| Buttons | Delete asks "Are you sure you want to delete version #NNNN?" and removes the row on success; a failure is shown in the window. Cancel changes nothing. | `version_history_delete_confirms`, `version_history_confirmations` | V04 | Covered |
+| Buttons | Open Copy opens a new tab and closes the window, as the code does; a failure reports "Failed to open version as copy.". Close and Escape close the window, and Escape first cancels an open question. | `version_history_open_copy_and_close` | V04 | Covered |
+| Empty | A saved document with no versions shows an empty list, "No versions saved for this file yet." and the action buttons disabled. An untitled document reports "Please save this document before viewing version history.". | `version_history_empty_store`, `version_menu_items_and_shortcut` | V04 | Covered |
+| Save dialog | The Save Version dialog's entry starts with the `note` parameter (empty from the menu) and accepts up to 256 characters; OK or Enter saves, Cancel or Escape saves nothing, and a failure reports "Failed to save project version.". | `save_version_dialog_entry_limits`, `save_version_dialog_saves_on_enter_and_cancels_on_escape` | V04 | Covered |
+| Menus | File > Save Version... (Ctrl+Alt+S, Cmd+Alt+S on macOS) and File > Version History... exist, and the shortcut opens the dialog. | `version_menu_items_and_shortcut` | V04 | Covered |
 
 ## Session recorder
 
